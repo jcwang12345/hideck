@@ -26,6 +26,7 @@ import { firstRemainingDeviceId, isPCSCServiceUnavailable, routeDeviceStillManag
 import { isControlOnline, isRecoveryPhase } from '../utils/deviceLifecycle'
 import { createDeviceRequestScope } from '../utils/deviceRequestScope'
 import { browserE911PromptStorage, e911PromptKey, markE911PromptShown, wasE911PromptShown } from '../utils/e911Onboarding'
+import { e911AddressPresentation } from '../utils/e911AddressPresentation'
 import { getMccMncIndex, lookupMccMncRow, mccMncCountryCode, type MccMncRow } from '../utils/mcc-mnc'
 import type { CardPolicy, CarrierWebsheetInfo, DeviceConfigDTO, DeviceMgmtListItem, DeviceOverviewItem, DiscoveredDevice, ModemStatus, PNNRecord, RealtimeTrafficSnapshot } from '../types/api'
 import type { AppError } from '../types/domain'
@@ -187,6 +188,7 @@ const selectedListItem = computed<DeviceMgmtListItem | null>(() => {
 const selectedDevice = computed<DeviceOverviewItem | null>(() => {
   return selectedDetail.value
 })
+const selectedE911Copy = computed(() => e911AddressPresentation(selectedDevice.value?.e911_address_configured))
 
 const RADIO_LIVE_GRACE_MS = 3000
 
@@ -965,12 +967,13 @@ watch(
     selectedDetail.value?.id || '',
     selectedDetail.value?.modem?.iccid || '',
     selectedDetail.value?.e911_setup_available === true,
+    selectedDetail.value?.e911_address_configured === true,
     selectedDetail.value?.running === true,
     selectedDetail.value?.control_online === true
   ] as const,
-  ([deviceID, iccid, setupAvailable, running, controlOnline]) => {
+  ([deviceID, iccid, setupAvailable, addressConfigured, running, controlOnline]) => {
     if (firstQueryValue(route.query.e911).trim() === '1') return
-    if (!deviceID || !iccid || !setupAvailable || !running || !controlOnline) return
+    if (!deviceID || !iccid || !setupAvailable || addressConfigured || !running || !controlOnline) return
     if (e911Starting.value || e911WebsheetOpen.value) return
 
     const promptKey = e911PromptKey(deviceID, iccid)
@@ -1461,15 +1464,15 @@ usePollingScheduler(async () => {
       type="button"
       class="mobile-e911-shortcut"
       :disabled="e911Starting"
-      aria-label="补充 911 紧急地址"
+      :aria-label="selectedE911Copy.ariaLabel"
       @click="() => openE911Websheet()"
     >
       <span class="mobile-e911-shortcut-icon" aria-hidden="true"><Location24Regular /></span>
       <span class="mobile-e911-shortcut-copy">
-        <strong>本卡需要设置 911 紧急地址</strong>
-        <small>补充地址后即可继续完成 Wi-Fi Calling 配置</small>
+        <strong>{{ selectedE911Copy.title }}</strong>
+        <small>{{ selectedE911Copy.detail }}</small>
       </span>
-      <span class="mobile-e911-shortcut-action">{{ e911Starting ? '打开中…' : '现在设置' }}</span>
+      <span class="mobile-e911-shortcut-action">{{ e911Starting ? '打开中…' : selectedE911Copy.compactAction }}</span>
     </button>
 
     <div class="devices-layout">

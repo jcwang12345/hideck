@@ -5,6 +5,7 @@ import type { DeviceOverviewItem } from '../types/api'
 import { useSensitiveVisibility } from '../composables/useSensitiveVisibility'
 import { copyToClipboard } from '../utils/clipboard'
 import { activeEsimProfileDisplayName } from './deviceOverviewActiveEsim'
+import { e911AddressPresentation } from '../utils/e911AddressPresentation'
 import { t } from '../i18n'
 
 type IdentityFact = Readonly<{
@@ -32,6 +33,7 @@ const emit = defineEmits<{
 }>()
 
 const showSensitive = useSensitiveVisibility()
+const e911Copy = computed(() => e911AddressPresentation(props.device?.e911_address_configured))
 
 const backendLabel = computed(() => {
   const backend = props.device?.backend_mode
@@ -146,7 +148,7 @@ function copyFact(fact: IdentityFact) {
             class="identity-e911-action !border-0"
             @click="emit('setup-e911')"
           >
-            补充 911 地址
+            {{ e911Copy.action }}
           </el-button>
         </dd>
       </div>

@@ -12,6 +12,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/yibaiba/hideck/internal/config"
+	"github.com/yibaiba/hideck/internal/db"
+	"github.com/yibaiba/hideck/internal/e911"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/websheet"
 )
@@ -115,6 +117,98 @@ func TestWebsheetCallbackMarksTerminalSessionDone(t *testing.T) {
 	defer cancel()
 	if err := session.WaitDone(waitCtx); err != nil {
 		t.Fatalf("session was not marked done after terminal callback: %v", err)
+	}
+}
+
+func TestSuccessfulE911WebsheetCallbackPersistsAddressState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	openTestDB(t)
+
+	const iccid = "89014103211118510720F"
+	broker := websheet.New(websheet.Config{AllowPrivateHosts: true})
+	session, err := broker.Create(context.Background(), websheet.Request{
+		URL:      "https://203.0.113.10/start",
+		Metadata: map[string]string{e911.WebsheetMetadataICCID: iccid},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &Server{websheets: broker}
+	router := gin.New()
+	server.registerWebsheetRoutes(router.Group("/api"))
+	req := httptest.NewRequest(http.MethodPost, "/api/websheets/"+session.Info().ID+"/callback?token="+websheetToken(session), strings.NewReader(`{
+		"source":"vowifi",
+		"event":"entitlementChanged",
+		"method":"e911AddressValidated",
+		"resultCode":"success"
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("callback status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	state, err := db.GetE911AddressState(iccid)
+	if err != nil {
+		t.Fatalf("GetE911AddressState() error=%v", err)
+	}
+	if !state.Configured || state.ConfirmedAt.IsZero() {
+		t.Fatalf("state=%+v want configured with timestamp", state)
+	}
+}
+
+func TestSuccessfulE911WebsheetCallbackRecognizesCarrierControllerVariants(t *testing.T) {
+	for _, callback := range []websheet.Callback{
+		{Method: "e911AddressValidated", Event: "entitlementChanged", ResultCode: "success"},
+		{Method: "entitlementChanged", Event: "entitlementChanged", ResultCode: "success"},
+		{Method: "phoneServicesAccountStatusChanged", Event: "entitlementChanged", ResultCode: "success"},
+	} {
+		if !isSuccessfulE911WebsheetCallback(callback) {
+			t.Fatalf("callback=%+v should confirm E911 state", callback)
+		}
+	}
+	for _, callback := range []websheet.Callback{
+		{Method: "dismissFlow", Event: "dismissFlow", ResultCode: "cancel"},
+		{Method: "phoneServicesAccountStatusChanged", Event: "entitlementChanged"},
+	} {
+		if isSuccessfulE911WebsheetCallback(callback) {
+			t.Fatalf("callback=%+v must not confirm E911 state", callback)
+		}
+	}
+}
+
+func TestCancelledE911WebsheetCallbackDoesNotPersistAddressState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	openTestDB(t)
+
+	const iccid = "89014103211118510721"
+	broker := websheet.New(websheet.Config{AllowPrivateHosts: true})
+	session, err := broker.Create(context.Background(), websheet.Request{
+		URL:      "https://203.0.113.10/start",
+		Metadata: map[string]string{e911.WebsheetMetadataICCID: iccid},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &Server{websheets: broker}
+	router := gin.New()
+	server.registerWebsheetRoutes(router.Group("/api"))
+	req := httptest.NewRequest(http.MethodPost, "/api/websheets/"+session.Info().ID+"/callback?token="+websheetToken(session), strings.NewReader(`{
+		"source":"vowifi",
+		"event":"dismissFlow",
+		"method":"dismissFlow",
+		"resultCode":"cancel"
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("callback status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := db.GetE911AddressState(iccid); err != db.ErrE911AddressStateNotFound {
+		t.Fatalf("GetE911AddressState() error=%v want not found", err)
 	}
 }
 

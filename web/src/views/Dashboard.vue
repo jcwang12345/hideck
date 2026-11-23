@@ -76,6 +76,10 @@ const selectedE911SetupAvailable = computed(() => (
   selectedDetail.value?.id === selectedDevice.value?.id
   && selectedDetail.value?.e911_setup_available === true
 ))
+const selectedE911AddressConfigured = computed(() => (
+  selectedDetail.value?.id === selectedDevice.value?.id
+  && selectedDetail.value?.e911_address_configured === true
+))
 
 async function fetchDevices() {
   await dashboard.fetchDevices()
@@ -213,6 +217,7 @@ onMounted(() => {
               :key="selectedDevice?.id || 'empty'"
               :device="selectedDevice"
               :e911-setup-available="selectedE911SetupAvailable"
+              :e911-address-configured="selectedE911AddressConfigured"
               @open="openDeviceOverview"
               @open-e911="openE911Setup"
             />

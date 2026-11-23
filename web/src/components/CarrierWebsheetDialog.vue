@@ -44,10 +44,13 @@ async function sendCallback(callback: unknown) {
   }
 }
 
-async function completeWebsheet() {
+async function completeWebsheet(callback?: unknown) {
   if (completing) return
   completing = true
   try {
+    if (callback) {
+      await sendCallback(callback)
+    }
     const id = props.websheet?.id
     if (id) {
       try {
@@ -84,7 +87,7 @@ function isCurrentWebsheetMessage(data: unknown): data is { type: string; token?
 function handleShellMessage(data: unknown) {
   if (!props.modelValue || !isCurrentWebsheetMessage(data)) return
   if (isTerminalCallback(data.callback)) {
-    void completeWebsheet()
+    void completeWebsheet(data.callback)
   } else {
     void sendCallback(data.callback)
   }

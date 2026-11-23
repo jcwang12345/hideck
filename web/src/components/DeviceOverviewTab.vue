@@ -4,6 +4,7 @@ import type { DeviceOverviewItem } from '../types/api'
 import { isControlOnline, isRadioRegistered, isRecoveryPhase, lifecycleStatusLabel } from '../utils/deviceLifecycle'
 import { phoneModeCampsOnCell } from '../utils/phoneMode'
 import { displaySignalDbm, hasValidSignalDbm } from '../utils/signalPresentation'
+import { e911AddressPresentation } from '../utils/e911AddressPresentation'
 import StatusLight from './StatusLight.vue'
 import OperatorSelectionDialog from './OperatorSelectionDialog.vue'
 import { ChevronRight24Regular, Location24Regular, Settings24Regular } from '@vicons/fluent'
@@ -29,6 +30,7 @@ const emit = defineEmits<{
 }>()
 
 const showOperatorSelection = ref(false)
+const e911Copy = computed(() => e911AddressPresentation(props.device?.e911_address_configured))
 
 const trafficStateLabel = computed(() => {
   const status = props.device?.traffic_meta?.status
@@ -142,8 +144,8 @@ const networkPanelMessage = computed(() => {
       </div>
       <div class="e911-setup-copy">
         <span>EMERGENCY ADDRESS</span>
-        <h2 id="e911-setup-title">启用 Wi‑Fi Calling 前需要完成紧急地址设置</h2>
-        <p>当前 SIM 需要补充 911 地址，以便紧急呼叫时向当地服务提供正确的位置。</p>
+        <h2 id="e911-setup-title">{{ e911Copy.title }}</h2>
+        <p>{{ e911Copy.detail }}</p>
       </div>
       <el-button
         type="warning"
@@ -151,7 +153,7 @@ const networkPanelMessage = computed(() => {
         class="e911-setup-action !border-0"
         @click="emit('setup-e911')"
       >
-        补充 911 地址
+        {{ e911Copy.action }}
         <el-icon><ChevronRight24Regular /></el-icon>
       </el-button>
     </section>

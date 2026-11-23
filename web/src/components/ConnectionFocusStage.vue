@@ -14,6 +14,7 @@ import {
   canAnimateDashboardConnection,
   createDashboardDevicePresentation
 } from '../utils/dashboardPresentation'
+import { e911AddressPresentation } from '../utils/e911AddressPresentation'
 import {
   formatHealthAvailability,
   formatHealthDuration,
@@ -29,8 +30,10 @@ type DashboardDeviceRuntime = DashboardDevice & {
 const props = withDefaults(defineProps<{
   device?: DashboardDevice
   e911SetupAvailable?: boolean
+  e911AddressConfigured?: boolean
 }>(), {
-  e911SetupAvailable: false
+  e911SetupAvailable: false,
+  e911AddressConfigured: false
 })
 
 const emit = defineEmits<{
@@ -42,6 +45,7 @@ const emptyStages: readonly DashboardConnectionStage[] = Object.freeze(
   ['SIM', 'Access', 'Tunnel', 'IMS', 'SMS TX', 'SMS RX'].map(key => ({ key, ready: undefined }))
 )
 const presentation = computed(() => props.device ? createDashboardDevicePresentation(props.device) : null)
+const e911Copy = computed(() => e911AddressPresentation(props.e911AddressConfigured))
 const stages = computed(() => presentation.value?.stages || emptyStages)
 const pathIsFlowing = computed(() => !!props.device && canAnimateDashboardConnection(props.device))
 const runtimeDevice = computed(() => props.device as DashboardDeviceRuntime | undefined)
@@ -115,11 +119,11 @@ function stageStatusLabel(stage: DashboardConnectionStage): string {
     >
       <span class="e911-todo-icon" aria-hidden="true"><Location24Regular /></span>
       <span class="e911-todo-copy">
-        <strong>启用 Wi-Fi Calling 前需完成紧急地址设置</strong>
-        <small>当前 SIM 需要补充 911 地址（E911）</small>
+        <strong>{{ e911Copy.title }}</strong>
+        <small>{{ e911Copy.detail }}</small>
       </span>
       <span class="e911-todo-action">
-        补充 911 地址
+        {{ e911Copy.action }}
         <ArrowRight20Regular aria-hidden="true" />
       </span>
     </button>

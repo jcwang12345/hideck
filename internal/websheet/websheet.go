@@ -71,6 +71,7 @@ type Request struct {
 	Transport     http.RoundTripper
 	CookieSeeds   []CookieSeed
 	HeaderProfile string
+	Metadata      map[string]string
 }
 
 type CookieSeed struct {
@@ -110,6 +111,7 @@ type Session struct {
 	contentType       string
 	title             string
 	headerProfile     string
+	metadata          map[string]string
 	expiresAt         time.Time
 	basePath          string
 	client            *http.Client
@@ -175,6 +177,7 @@ func (b *Broker) Create(ctx context.Context, req Request) (*Session, error) {
 		contentType:       strings.TrimSpace(req.ContentType),
 		title:             strings.TrimSpace(req.Title),
 		headerProfile:     strings.TrimSpace(req.HeaderProfile),
+		metadata:          normalizeMetadata(req.Metadata),
 		expiresAt:         b.now().Add(b.ttl),
 		basePath:          b.basePath,
 		now:               b.now,
@@ -205,6 +208,21 @@ func (b *Broker) Create(ctx context.Context, req Request) (*Session, error) {
 	b.sessions[id] = session
 	b.mu.Unlock()
 	return session, nil
+}
+
+func normalizeMetadata(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make(map[string]string, len(values))
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key != "" && value != "" {
+			result[key] = value
+		}
+	}
+	return result
 }
 
 func (b *Broker) Get(id string) (*Session, error) {
@@ -243,6 +261,15 @@ func (s *Session) Info() Info {
 		URL:      s.target.String(),
 		Method:   s.method(),
 	}
+}
+
+// Metadata returns server-side session context. It is intentionally excluded
+// from Info so carrier pages and browser clients cannot read card identifiers.
+func (s *Session) Metadata(key string) string {
+	if s == nil || len(s.metadata) == 0 {
+		return ""
+	}
+	return s.metadata[strings.TrimSpace(key)]
 }
 
 func (s *Session) Authorize(r *http.Request) error {

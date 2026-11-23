@@ -2,6 +2,7 @@ package websheet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -493,6 +494,30 @@ func TestBridgeDetectsATTAddressValidationOnlyForMutationResponses(t *testing.T)
 		if !strings.Contains(script, marker) {
 			t.Fatalf("bridge script missing %q: %s", marker, script)
 		}
+	}
+}
+
+func TestSessionMetadataIsServerSideAndNormalized(t *testing.T) {
+	b := New(Config{AllowPrivateHosts: true})
+	s, err := b.Create(context.Background(), Request{
+		URL:      "https://203.0.113.10/start",
+		Metadata: map[string]string{" e911_iccid ": " 89010001 ", "empty": " "},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Metadata("e911_iccid"); got != "89010001" {
+		t.Fatalf("Metadata()=%q want 89010001", got)
+	}
+	if got := s.Metadata("empty"); got != "" {
+		t.Fatalf("empty metadata=%q want empty", got)
+	}
+	encoded, err := json.Marshal(s.Info())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "89010001") {
+		t.Fatalf("Info leaked server-side metadata: %s", encoded)
 	}
 }
 

@@ -157,6 +157,8 @@ export type DeviceOverviewItem = {
   usb_path?: string
   local_phone?: string
   e911_setup_available?: boolean
+  e911_address_configured?: boolean
+  e911_address_confirmed_at?: string
   active_esim_profile_name?: string
   rf_lock?: string
   lebara_identity_status?: string

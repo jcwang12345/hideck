@@ -173,6 +173,7 @@ func Init(dbPath string) error {
 		&mbn.Asset{}, &mbn.Policy{}, &mbn.Operation{},
 		&Device{},
 		&CardPolicy{},
+		&E911AddressState{},
 		&OutboundUsage{},
 		&SIMCard{},
 		&SIMSubscription{},

@@ -21,6 +21,8 @@ var ErrChallengeIncomplete = errors.New("e911 websheet requires cellular authent
 var ErrCarrierWebsheetAbsent = errors.New("e911 websheet url not provided by carrier")
 var ErrIdentityUnavailable = errors.New("identity information unavailable")
 
+const WebsheetMetadataICCID = "e911_iccid"
+
 type Coordinator struct {
 	DeviceID    string
 	OwnerUserID string
@@ -110,6 +112,7 @@ func (c *Coordinator) StartWebsheet(ctx context.Context, deviceID string) (websh
 	req.Title = websheetReq.Title
 	req.Transport = websheetTransport
 	req.HeaderProfile = websheetReq.WebsheetProfile
+	req.Metadata = map[string]string{WebsheetMetadataICCID: status.ICCID}
 	for _, seed := range websheetReq.CookieSeeds {
 		req.CookieSeeds = append(req.CookieSeeds, websheet.CookieSeed{
 			SourceURL: seed.SourceURL,
