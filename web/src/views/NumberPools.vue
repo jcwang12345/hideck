@@ -4,35 +4,35 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import ResourceCollectionView, { type ResourceColumn, type ResourceRow } from '../components/resources/ResourceCollectionView.vue'
 import ResourceEditorDrawer from '../components/resources/ResourceEditorDrawer.vue'
 import { useResourceCollection } from '../composables/useResourceCollection'
+import { useResourceDeletion } from '../composables/useResourceDeletion'
 import { adminResourcesService } from '../services/admin-resources'
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
 import type {
-  ManagedUserResource,
   NumberPoolMemberResource,
   NumberPoolResource,
-  NumberPoolUserResource,
-  PhoneNumberResource,
-  SubscriptionProfileResource
+  PhoneNumberResource
 } from '../types/admin-resources'
 import {
   e164Error,
   poolDescriptionError,
   poolNameError,
-  validatePoolMembers,
-  validatePoolUsers
+  validatePoolMembers
 } from '../utils/resourceManagement'
 import { displayStatus, displayValue, maskIdentifier, statusTone } from '../utils/resourcePresentation'
 import { t } from '../i18n'
 
-type PoolMemberDraft = Required<Pick<NumberPoolMemberResource, 'phone_number_id' | 'priority' | 'weight' | 'enabled'>>
-type PoolUserDraft = Required<Pick<NumberPoolUserResource, 'user_id' | 'role' | 'enabled'>>
+type DeviceNumberOption = { profileID: string; e164: string; label: string }
+type PoolChoice = { id: string; label: string; source?: DeviceNumberOption; deviceHint?: string }
+type PoolMemberDraft = Required<Pick<NumberPoolMemberResource, 'phone_number_id' | 'priority' | 'weight' | 'enabled'>> & {
+  source?: DeviceNumberOption
+}
 
 const auth = useAuthStore()
 const poolsState = useResourceCollection(adminResourcesService.numberPools)
 const numbersState = useResourceCollection(adminResourcesService.phoneNumbers)
-const usersState = useResourceCollection(adminResourcesService.users)
 const cardsState = useResourceCollection(adminResourcesService.cards)
+const { deletingID, confirmDeletion } = useResourceDeletion()
 
 const poolDrawerOpen = ref(false)
 const numberDrawerOpen = ref(false)
@@ -45,22 +45,19 @@ const poolDraft = reactive({
   name: '',
   description: '',
   enabled: true,
-  members: [] as PoolMemberDraft[],
-  users: [] as PoolUserDraft[]
+  members: [] as PoolMemberDraft[]
 })
 
 const numberDraft = reactive({
-  e164: '',
-  display_number: '',
   label: '',
   subscription_profile_id: '',
-  status: 'available'
+  status: 'available',
+  allowedCallingCodes: ''
 })
 
 const columns = computed<ResourceColumn[]>(() => [
   { key: 'members', label: t('resources.pools.members') },
   { key: 'available', label: t('resources.pools.availability') },
-  { key: 'users', label: t('resources.pools.users') },
   { key: 'updated', label: t('resources.pools.updated'), compact: true }
 ])
 const rows = computed<ResourceRow[]>(() => poolsState.items.value.map((pool, index) => {
@@ -79,7 +76,6 @@ const rows = computed<ResourceRow[]>(() => poolsState.items.value.map((pool, ind
         available: Number(pool.available_count || 0),
         busy: Number(pool.occupied_count || 0)
       }),
-      users: t('resources.common.personCount', { count: Number(pool.authorized_user_count ?? pool.users?.length ?? 0) }),
       updated: displayValue(pool.updated_at)
     }
   }
@@ -87,36 +83,79 @@ const rows = computed<ResourceRow[]>(() => poolsState.items.value.map((pool, ind
 
 const poolByID = computed(() => new Map(poolsState.items.value.map(pool => [String(pool.id || ''), pool])))
 const numberByID = computed(() => new Map(numbersState.items.value.map(number => [number.id, number])))
-const userByID = computed(() => new Map(usersState.items.value.map(user => [user.id, user])))
-const profileOptions = computed(() => {
-  const result: Array<{ profile: SubscriptionProfileResource; label: string }> = []
+const deviceNumberOptions = computed(() => {
+  const result: DeviceNumberOption[] = []
   for (const card of cardsState.items.value) {
-    const cardName = card.device_name || card.device_id || card.active_number || card.id || card.card_id || '未命名卡'
-    for (const profile of card.profiles || []) {
-      const profileName = profile.name || profile.service_provider || `ICCID ${maskIdentifier(profile.iccid)}`
-      result.push({ profile, label: `${cardName} · ${profileName}${profile.present ? '' : ' · 历史'}` })
-    }
+    const profileID = card.active_profile_id || ''
+    const e164 = card.detected_number || ''
+    if (!card.device_id || !profileID || e164Error(e164)) continue
+    const deviceLabel = card.device_name && card.device_name !== card.device_id
+      ? `${card.device_name} (${card.device_id})` : card.device_id
+    result.push({ profileID, e164, label: `${deviceLabel} · ${e164}` })
   }
   return result
 })
 const editingPool = computed(() => poolByID.value.get(selectedPoolID.value))
 const editingNumber = computed(() => numberByID.value.get(selectedNumberID.value))
+const importableDeviceNumbers = computed(() => deviceNumberOptions.value.filter(option =>
+  !numbersState.items.value.some(number => number.e164 === option.e164 &&
+    (number.device_verified || (number.subscription_profile_id && number.subscription_profile_id !== option.profileID)))
+))
+const deviceNumberLabels = {
+  current: 'SIM 在位',
+  not_present: 'SIM 不在位',
+  not_current: '档案未在用',
+  inactive_profile: 'eSIM 未启用',
+  switching: '档案切换中',
+  offline: '设备离线',
+  unknown: '状态待确认',
+  unverified: '号码未核验'
+} as const
+
+function numberStatus(number: PhoneNumberResource) {
+  if (number.status === 'disabled') return { label: '已停用', tone: 'danger' } as const
+  if (number.status === 'suspended') return { label: '已暂停', tone: 'warning' } as const
+  const state = number.device_status ?? (number.device_verified ? 'unknown' : 'unverified')
+  return { label: deviceNumberLabels[state], tone: state === 'current' ? 'success' : 'info' } as const
+}
+
+const numberStatuses = computed(() => new Map(numbersState.items.value.map(number => [number.id, numberStatus(number)])))
+
+function numberDeviceLabel(number: PhoneNumberResource) {
+  if (!number.device_id) return '暂无设备记录'
+  if (number.device_name && number.device_name !== number.device_id) {
+    return `${number.device_name}（${number.device_id}）`
+  }
+  return number.device_id
+}
+
+const poolChoices = computed<PoolChoice[]>(() => {
+  const previouslySelected = new Set((editingPool.value?.members || []).map(member => member.phone_number_id))
+  const choices: PoolChoice[] = numbersState.items.value
+    .filter(number => number.device_verified || previouslySelected.has(number.id))
+    .map(number => ({
+      id: number.id,
+      label: deviceNumberOptions.value.find(option => option.profileID === number.subscription_profile_id)?.label || numberLabel(number),
+      deviceHint: number.device_status === 'current' ? undefined : numberStatus(number).label
+    }))
+  for (const option of importableDeviceNumbers.value) {
+    if (choices.some(choice => numberByID.value.get(choice.id)?.e164 === option.e164)) continue
+    choices.push({ id: `device:${option.profileID}`, label: option.label, source: option })
+  }
+  return choices
+})
 
 function numberLabel(number: PhoneNumberResource | undefined) {
   if (!number) return '未知号码'
-  return [number.e164, number.label || number.display_number].filter(Boolean).join(' · ')
-}
-
-function userLabel(user: ManagedUserResource | undefined) {
-  if (!user) return '未知用户'
-  return `${user.display_name || user.username} · ${user.role === 'admin' ? '管理员' : '普通用户'}`
+  return [number.e164, number.label].filter(Boolean).join(' · ')
 }
 
 function openCreatePool() {
   selectedPoolID.value = ''
-  Object.assign(poolDraft, { name: '', description: '', enabled: true, members: [], users: [] })
+  Object.assign(poolDraft, { name: '', description: '', enabled: true, members: [] })
   formError.value = ''
   poolDrawerOpen.value = true
+  void cardsState.load()
 }
 
 function openEditPool(pool: NumberPoolResource | undefined) {
@@ -131,25 +170,21 @@ function openEditPool(pool: NumberPoolResource | undefined) {
       priority: Number(member.priority || 0),
       weight: Number(member.weight || 1),
       enabled: member.enabled !== false
-    })),
-    users: (pool.users || []).map(grant => ({
-      user_id: grant.user_id,
-      role: String(grant.role || userByID.value.get(grant.user_id)?.role || 'member'),
-      enabled: grant.enabled !== false
     }))
   })
   formError.value = ''
   poolDrawerOpen.value = true
+  void cardsState.load()
 }
 
 function memberSelected(id: string) {
   return poolDraft.members.some(item => item.phone_number_id === id)
 }
 
-function setMemberSelected(number: PhoneNumberResource, value: unknown) {
+function setMemberSelected(choice: PoolChoice, value: unknown) {
   const selected = value === true
-  const index = poolDraft.members.findIndex(item => item.phone_number_id === number.id)
-  if (selected && index < 0) poolDraft.members.push({ phone_number_id: number.id, priority: 0, weight: 1, enabled: true })
+  const index = poolDraft.members.findIndex(item => item.phone_number_id === choice.id)
+  if (selected && index < 0) poolDraft.members.push({ phone_number_id: choice.id, priority: 0, weight: 1, enabled: true, source: choice.source })
   if (!selected && index >= 0) poolDraft.members.splice(index, 1)
 }
 
@@ -157,26 +192,12 @@ function memberDraft(id: string) {
   return poolDraft.members.find(item => item.phone_number_id === id)
 }
 
-function userSelected(id: string) {
-  return poolDraft.users.some(item => item.user_id === id)
-}
-
-function setUserSelected(user: ManagedUserResource, value: unknown) {
-  const selected = value === true
-  const index = poolDraft.users.findIndex(item => item.user_id === user.id)
-  if (selected && index < 0) poolDraft.users.push({ user_id: user.id, role: user.role || 'member', enabled: true })
-  if (!selected && index >= 0) poolDraft.users.splice(index, 1)
-}
-
-function userDraft(id: string) {
-  return poolDraft.users.find(item => item.user_id === id)
-}
-
 function validatePoolDraft() {
+  const numbers = poolDraft.members.map(member => member.source?.e164 || numberByID.value.get(member.phone_number_id)?.e164 || member.phone_number_id)
+  if (new Set(numbers).size !== numbers.length) return '同一个号码不能重复加入号码池'
   return poolNameError(poolDraft.name) ||
     poolDescriptionError(poolDraft.description) ||
-    validatePoolMembers(poolDraft.members) ||
-    validatePoolUsers(poolDraft.users)
+    validatePoolMembers(poolDraft.members)
 }
 
 async function savePool() {
@@ -188,7 +209,7 @@ async function savePool() {
     const disabling = existing.enabled !== false && !poolDraft.enabled
     try {
       await ElMessageBox.confirm(
-        `${disabling ? '将停用该号码池。' : ''}将把「${existing.name || existing.id}」的成员替换为 ${poolDraft.members.length} 个号码，授权替换为 ${poolDraft.users.length} 个用户。`,
+        `${disabling ? '将停用该号码池。' : ''}将把「${existing.name || existing.id}」的成员替换为 ${poolDraft.members.length} 个号码。`,
         `更新号码池：${existing.name || existing.id}`,
         { confirmButtonText: '确认替换', cancelButtonText: '取消', type: disabling ? 'warning' : 'info', closeOnClickModal: false }
       )
@@ -200,6 +221,17 @@ async function savePool() {
   busy.value = true
   formError.value = ''
   try {
+    const members = []
+    for (const draft of poolDraft.members) {
+      const { source, ...member } = draft
+      if (source) {
+        const number = await adminResourcesService.upsertPhoneNumber({ subscription_profile_id: source.profileID, e164: source.e164 })
+        draft.phone_number_id = number.id
+        draft.source = undefined
+        member.phone_number_id = number.id
+      }
+      members.push(member)
+    }
     const pool = existing
       ? await adminResourcesService.updateNumberPool(String(existing.id), {
         name: poolDraft.name.trim(), description: poolDraft.description.trim(), enabled: poolDraft.enabled
@@ -209,8 +241,7 @@ async function savePool() {
       })
     const poolID = String(pool.id || existing?.id || '')
     if (!poolID) throw new Error('服务端未返回号码池 ID')
-    await adminResourcesService.replaceNumberPoolMembers(poolID, poolDraft.members.map(item => ({ ...item })))
-    await adminResourcesService.replaceNumberPoolUsers(poolID, poolDraft.users.map(item => ({ ...item })))
+    await adminResourcesService.replaceNumberPoolMembers(poolID, members)
     await refreshAll()
     poolDrawerOpen.value = false
     ElMessage.success(existing ? '号码池已更新' : '号码池已创建')
@@ -226,31 +257,34 @@ async function savePool() {
 function openCreateNumber() {
   selectedNumberID.value = ''
   Object.assign(numberDraft, {
-    e164: '', display_number: '', label: '', subscription_profile_id: '', status: 'available'
+    label: '', subscription_profile_id: '', status: 'available', allowedCallingCodes: ''
   })
   formError.value = ''
   numberDrawerOpen.value = true
+  void cardsState.load()
 }
 
 function openEditNumber(number: PhoneNumberResource) {
   selectedNumberID.value = number.id
   Object.assign(numberDraft, {
-    e164: number.e164 || '',
-    display_number: number.display_number || '',
     label: number.label || '',
     subscription_profile_id: number.subscription_profile_id || '',
-    status: number.status || 'available'
+    status: number.status || 'available',
+    allowedCallingCodes: number.allowed_calling_codes?.join('、') || ''
   })
   formError.value = ''
   numberDrawerOpen.value = true
 }
 
+const draftCallingCodes = computed(() => [...new Set(numberDraft.allowedCallingCodes.trim().split(/[\s,，、]+/).filter(Boolean))])
+
 function validateNumberDraft() {
-  const e164 = e164Error(numberDraft.e164)
-  if (e164) return e164
-  if ([...numberDraft.display_number.trim()].length > 64) return '显示号码不能超过 64 个字符'
+  if (!editingNumber.value && !importableDeviceNumbers.value.some(option => option.profileID === numberDraft.subscription_profile_id)) {
+    return '请选择已识别号码的设备'
+  }
   if ([...numberDraft.label.trim()].length > 128) return '标签不能超过 128 个字符'
   if (!['available', 'disabled', 'suspended'].includes(numberDraft.status)) return '请选择有效号码状态'
+  if (draftCallingCodes.value.some(code => !/^\+[1-9][0-9]{0,2}$/.test(code))) return '请输入 +1、+44 这样的国际区号'
   return ''
 }
 
@@ -262,7 +296,7 @@ async function saveNumber() {
   if (existing) {
     try {
       await ElMessageBox.confirm(
-        `将覆盖号码资源「${numberLabel(existing)}」的归属 Profile、标签与状态。`,
+        `将更新号码资源「${numberLabel(existing)}」的标签、状态和外呼白名单。`,
         `更新号码：${existing.e164}`,
         { confirmButtonText: '确认更新', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false }
       )
@@ -273,13 +307,14 @@ async function saveNumber() {
   }
   busy.value = true
   try {
+    const option = importableDeviceNumbers.value.find(item => item.profileID === numberDraft.subscription_profile_id)
     await adminResourcesService.upsertPhoneNumber({
       id: existing?.id,
-      e164: numberDraft.e164.trim(),
-      display_number: numberDraft.display_number.trim(),
       label: numberDraft.label.trim(),
-      subscription_profile_id: numberDraft.subscription_profile_id || undefined,
-      status: numberDraft.status
+      subscription_profile_id: existing ? undefined : option?.profileID,
+      e164: existing ? undefined : option?.e164,
+      status: numberDraft.status,
+      allowed_calling_codes: draftCallingCodes.value
     })
     await refreshAll()
     numberDrawerOpen.value = false
@@ -293,7 +328,29 @@ async function saveNumber() {
 }
 
 async function refreshAll() {
-  await Promise.all([poolsState.load(), numbersState.load(), usersState.load(), cardsState.load()])
+  await Promise.all([poolsState.load(), numbersState.load(), cardsState.load()])
+}
+
+function deletePool(pool: NumberPoolResource | undefined) {
+  if (!auth.isAdmin || !pool?.id) return
+  return confirmDeletion({
+    id: pool.id,
+    title: '删除号码池',
+    message: `删除「${pool.name}」会移除池内的号码关联。号码仍可在号码资源中使用。`,
+    remove: adminResourcesService.deleteNumberPool,
+    refresh: refreshAll
+  })
+}
+
+function deleteNumber(number: PhoneNumberResource) {
+  if (!auth.isAdmin || !number.id) return
+  return confirmDeletion({
+    id: number.id,
+    title: '删除号码资源',
+    message: `确定从号码资源删除「${number.e164}」？以后可从设备重新导入。`,
+    remove: adminResourcesService.deletePhoneNumber,
+    refresh: refreshAll
+  })
 }
 </script>
 
@@ -317,7 +374,8 @@ async function refreshAll() {
         <el-button type="primary" @click="openCreatePool">新建号码池</el-button>
       </template>
       <template v-if="auth.isAdmin" #row-actions="{ row }">
-        <el-button type="primary" plain @click="openEditPool(poolByID.get(row.id))">编辑与授权</el-button>
+        <el-button type="primary" plain @click="openEditPool(poolByID.get(row.id))">编辑号码池</el-button>
+        <el-button type="danger" plain :loading="deletingID === row.id" @click="deletePool(poolByID.get(row.id))">删除</el-button>
       </template>
     </ResourceCollectionView>
 
@@ -326,22 +384,32 @@ async function refreshAll() {
         <div>
           <span>PHONE NUMBER INVENTORY</span>
           <strong>号码资源</strong>
-          <p>绑定 Profile 后可加入号码池；号码严格按 E.164 格式保存。</p>
+          <p>号码状态会随设备当前的 SIM 或 eSIM 档案更新。</p>
         </div>
         <el-button v-if="auth.isAdmin" type="primary" plain @click="openCreateNumber">新增号码</el-button>
       </header>
       <p v-if="numbersState.error.value" class="catalog-error" role="alert">{{ numbersState.error.value.message }}</p>
       <div v-else-if="numbersState.loading.value && !numbersState.items.value.length" class="catalog-empty">正在读取号码资源……</div>
-      <div v-else-if="!numbersState.items.value.length" class="catalog-empty">暂无号码资源，请先新增 E.164 号码。</div>
+      <div v-else-if="!numbersState.items.value.length" class="catalog-empty">暂无号码资源。可从设备选择号码，或在号码池内直接勾选。</div>
       <div v-else class="number-grid">
         <article v-for="number in numbersState.items.value" :key="number.id">
           <div>
             <strong>{{ number.e164 }}</strong>
-            <small>{{ number.label || number.display_number || '未设标签' }}</small>
+            <small>{{ number.label || '未设标签' }}</small>
           </div>
-          <el-tag :type="number.status === 'available' ? 'success' : 'warning'">{{ number.status || '状态待同步' }}</el-tag>
+          <el-tag :type="numberStatuses.get(number.id)?.tone">
+            {{ numberStatuses.get(number.id)?.label }}
+          </el-tag>
+          <p class="number-device">
+            <span>{{ !number.device_id || number.device_status === 'current' || number.device_status === 'inactive_profile' ? '所属设备' : '上次所属设备' }}</span>
+            <b>{{ numberDeviceLabel(number) }}</b>
+          </p>
           <p>Profile：{{ number.subscription_profile_id ? maskIdentifier(number.subscription_profile_id) : '未绑定' }}</p>
-          <el-button v-if="auth.isAdmin" @click="openEditNumber(number)">编辑号码</el-button>
+          <p>可拨区号 {{ number.allowed_calling_codes?.join('、') || '不限' }}</p>
+          <div v-if="auth.isAdmin" class="number-actions">
+            <el-button @click="openEditNumber(number)">编辑号码</el-button>
+            <el-button type="danger" plain :loading="deletingID === number.id" @click="deleteNumber(number)">删除</el-button>
+          </div>
         </article>
       </div>
     </section>
@@ -351,7 +419,7 @@ async function refreshAll() {
     v-if="auth.isAdmin"
     v-model="poolDrawerOpen"
     :title="editingPool ? `编辑号码池 · ${editingPool.name}` : '新建号码池'"
-    subtitle="保存时会用当前选择替换该池的全部成员和用户授权。"
+    subtitle="保存时会用当前选择替换池内号码。给用户绑定号码请前往「用户管理 → 套餐设置」。"
     :busy="busy"
   >
     <p v-if="formError" class="resource-form-error" role="alert">{{ formError }}</p>
@@ -369,42 +437,27 @@ async function refreshAll() {
 
     <section class="resource-editor-section">
       <header>
-        <div><strong>号码成员</strong><p>已选 {{ poolDraft.members.length }} 个。优先级为非负整数，权重至少为 1。</p></div>
+        <div><strong>号码成员</strong><p>从已添加的设备选择号码。已选 {{ poolDraft.members.length }} 个。</p></div>
       </header>
       <p v-if="numbersState.error.value" class="resource-form-error">{{ numbersState.error.value.message }}</p>
-      <div v-else-if="numbersState.items.value.length" class="resource-choice-list">
-        <article v-for="number in numbersState.items.value" :key="number.id" class="resource-choice-row">
-          <el-checkbox :model-value="memberSelected(number.id)" @change="setMemberSelected(number, $event)">
-            {{ numberLabel(number) }}
+      <div v-else-if="poolChoices.length" class="resource-choice-list">
+        <article v-for="choice in poolChoices" :key="choice.id" class="resource-choice-row">
+          <el-checkbox :model-value="memberSelected(choice.id)" @change="setMemberSelected(choice, $event)">
+            {{ choice.label }}{{ choice.deviceHint ? ' · ' + choice.deviceHint : '' }}
           </el-checkbox>
-          <div v-if="memberSelected(number.id)" class="resource-choice-options">
-            <el-input-number v-model="memberDraft(number.id)!.priority" :min="0" :step="1" controls-position="right" />
-            <el-input-number v-model="memberDraft(number.id)!.weight" :min="1" :step="1" controls-position="right" />
+          <div v-if="memberSelected(choice.id)" class="resource-choice-options">
+            <el-input-number v-model="memberDraft(choice.id)!.priority" :min="0" :step="1" controls-position="right" />
+            <el-input-number v-model="memberDraft(choice.id)!.weight" :min="1" :step="1" controls-position="right" />
             <small>优先级</small><small>权重</small>
           </div>
         </article>
       </div>
-      <p v-else class="resource-form-hint">暂无可选号码。请先保存号码资源。</p>
+      <p v-else-if="cardsState.error.value" class="resource-form-error">{{ cardsState.error.value.message }}</p>
+      <p v-else class="resource-form-hint">
+        {{ cardsState.loading.value ? '正在读取设备号码……' : '暂无可选号码。请在设备管理中确认 SIM 已识别到本机号码。' }}
+      </p>
     </section>
 
-    <section class="resource-editor-section">
-      <header>
-        <div><strong>用户授权</strong><p>已选 {{ poolDraft.users.length }} 人。普通用户只能使用被授权的号码池。</p></div>
-      </header>
-      <p v-if="usersState.error.value" class="resource-form-error">{{ usersState.error.value.message }}</p>
-      <div v-else-if="usersState.items.value.length" class="resource-choice-list">
-        <article v-for="user in usersState.items.value" :key="user.id" class="resource-choice-row">
-          <el-checkbox :model-value="userSelected(user.id)" :disabled="user.disabled" @change="setUserSelected(user, $event)">
-            {{ userLabel(user) }}{{ user.disabled ? ' · 已停用' : '' }}
-          </el-checkbox>
-          <el-select v-if="userSelected(user.id)" v-model="userDraft(user.id)!.role" aria-label="授权角色">
-            <el-option label="普通用户" value="member" />
-            <el-option label="管理员" value="admin" />
-          </el-select>
-        </article>
-      </div>
-      <p v-else class="resource-form-hint">暂无可授权用户。</p>
-    </section>
     <template #actions>
       <el-button type="primary" :loading="busy" @click="savePool">保存号码池</el-button>
     </template>
@@ -414,24 +467,25 @@ async function refreshAll() {
     v-if="auth.isAdmin"
     v-model="numberDrawerOpen"
     :title="editingNumber ? `编辑号码 · ${editingNumber.e164}` : '新增号码'"
-    subtitle="请使用带 + 和国家码的 E.164 号码，例如 +14155550100。"
+    :subtitle="editingNumber ? '维护号码标签、状态与外呼白名单。' : '从已添加的设备中选择系统识别到的 SIM 号码。'"
     :busy="busy"
   >
     <p v-if="formError" class="resource-form-error" role="alert">{{ formError }}</p>
     <el-form class="resource-editor-form" label-position="top">
-      <el-form-item label="E.164 号码" required>
-        <el-input v-model="numberDraft.e164" inputmode="tel" placeholder="+14155550100" autocomplete="off" />
+      <el-form-item v-if="editingNumber" label="设备号码">
+        <span>{{ editingNumber.e164 }}</span>
       </el-form-item>
-      <el-form-item label="显示号码">
-        <el-input v-model="numberDraft.display_number" maxlength="64" placeholder="可选" />
+      <el-form-item v-else label="设备号码" required>
+        <el-select v-model="numberDraft.subscription_profile_id" filterable :loading="cardsState.loading.value" placeholder="选择设备和号码">
+          <el-option v-for="option in importableDeviceNumbers" :key="option.profileID" :label="option.label" :value="option.profileID" />
+        </el-select>
+        <p v-if="cardsState.error.value" class="resource-form-error">{{ cardsState.error.value.message }}</p>
+        <p v-else-if="!cardsState.loading.value && !importableDeviceNumbers.length" class="resource-form-hint">
+          {{ deviceNumberOptions.length ? '当前识别出的号码均已有目录记录。' : '请在设备管理中确认 SIM 已识别到本机号码。' }}
+        </p>
       </el-form-item>
       <el-form-item label="标签">
         <el-input v-model="numberDraft.label" maxlength="128" placeholder="例如：美国客服线" />
-      </el-form-item>
-      <el-form-item label="归属 Profile">
-        <el-select v-model="numberDraft.subscription_profile_id" clearable filterable placeholder="可稍后绑定">
-          <el-option v-for="option in profileOptions" :key="option.profile.id" :label="option.label" :value="option.profile.id" />
-        </el-select>
       </el-form-item>
       <el-form-item label="号码状态" required>
         <el-select v-model="numberDraft.status">
@@ -439,6 +493,10 @@ async function refreshAll() {
           <el-option label="已停用" value="disabled" />
           <el-option label="已暂停" value="suspended" />
         </el-select>
+      </el-form-item>
+      <el-form-item label="外呼区号白名单">
+        <el-input v-model="numberDraft.allowedCallingCodes" type="textarea" :rows="2" placeholder="+1、+44、+852" aria-label="外呼区号白名单" />
+        <p class="resource-form-hint">多个区号用逗号或空格分开。留空表示不限。+1 包含美国、加拿大等共用此区号的地区。</p>
       </el-form-item>
     </el-form>
     <template #actions>
@@ -461,7 +519,10 @@ async function refreshAll() {
 .number-grid strong { overflow-wrap: anywhere; color: var(--ui-text); font: 650 14px/1.3 var(--ui-font-mono); }
 .number-grid small, .number-grid p { overflow-wrap: anywhere; color: var(--ui-text-muted); font-size: 12px; }
 .number-grid p { margin: 0; grid-column: 1 / -1; }
-.number-grid .el-button { grid-column: 1 / -1; min-height: 40px; margin: 0; }
+.number-grid .number-device { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.number-device b { color: var(--ui-text); font-weight: 600; }
+.number-grid article > .number-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.number-actions .el-button { min-height: 40px; margin: 0; }
 .catalog-empty, .catalog-error { margin: 0; padding: 28px 20px; text-align: center; color: var(--ui-text-muted); font-size: 13px; }
 .catalog-error { color: var(--ui-danger); }
 .resource-choice-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -34,6 +34,7 @@ type reliableProvisionalRegistrar struct {
 	sessionExpires      string
 	provisionalExpires  string
 	provisionalSDP      string
+	separateEarlyMedia  bool
 	updateSDP           string
 	updateDelay         time.Duration
 }
@@ -51,6 +52,7 @@ type reliableRegistrarOptions struct {
 	finalSessionExpires       string
 	provisionalSessionExpires string
 	provisionalSDP            string
+	separateEarlyMedia        bool
 	updateSDP                 string
 	updateDelay               time.Duration
 }
@@ -95,6 +97,7 @@ func startReliableProvisionalRegistrarWithOptions(
 		sessionExpires:      options.finalSessionExpires,
 		provisionalExpires:  options.provisionalSessionExpires,
 		provisionalSDP:      options.provisionalSDP,
+		separateEarlyMedia:  options.separateEarlyMedia,
 		updateSDP:           options.updateSDP,
 		updateDelay:         options.updateDelay,
 	}
@@ -163,6 +166,9 @@ func (r *reliableProvisionalRegistrar) writeProvisional(request string, remote *
 	if r.provisionalExpires != "" {
 		extra += "Session-Expires: " + r.provisionalExpires + "\r\n"
 	}
+	if r.separateEarlyMedia {
+		extra += "Content-Disposition: early-session\r\n"
+	}
 	body := r.provisionalSDP
 	if body == "" {
 		body = reliableEarlyMediaSDP
@@ -178,7 +184,12 @@ func (r *reliableProvisionalRegistrar) writeFinalInvite(request string, remote *
 	if r.sessionExpires != "" {
 		extra += "Session-Expires: " + r.sessionExpires + "\r\n"
 	}
-	r.writeResponse(sipTestResponse{request: request, remote: remote, status: 200, extra: extra})
+	body := ""
+	if r.separateEarlyMedia {
+		extra += "Content-Type: application/sdp\r\n"
+		body = reliableEarlyMediaSDP
+	}
+	r.writeResponse(sipTestResponse{request: request, remote: remote, status: 200, extra: extra, body: body})
 }
 
 func (r *reliableProvisionalRegistrar) writeResponse(cfg sipTestResponse) {
@@ -222,6 +233,44 @@ func TestAgentPRACKsReliableProvisionalBeforeFinalInvite(t *testing.T) {
 	wantACKCSeq := fmt.Sprintf("%d ACK", inviteCSeq)
 	if ack := <-registrar.ack; voiceTestHeader(ack, "CSeq") != wantACKCSeq {
 		t.Fatalf("ACK CSeq = %q, want %s", voiceTestHeader(ack, "CSeq"), wantACKCSeq)
+	}
+}
+
+func TestAgentDeclinesSeparateEarlySessionWithoutUpdatingRegularSession(t *testing.T) {
+	earlyOffer := strings.NewReplacer("33000", "33001", "AMR-WB/16000", "GSM-HR-08/8000").Replace(reliablePreconditionSDP)
+	earlyOffer += "m=video 33002 RTP/AVP 98\r\na=rtpmap:98 H264/90000\r\n"
+	registrar := startReliableProvisionalRegistrarWithOptions(t, reliableRegistrarOptions{
+		prackResponsesAfter: 1, provisionalSDP: earlyOffer, separateEarlyMedia: true,
+	})
+	agent := newVoiceTestAgent(t, registrar.conn)
+	if err := agent.StartCurrent(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Stop() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	call, err := agent.dialContext(ctx, "+447942985429", testClientSDP)
+	if err != nil {
+		t.Fatalf("dialContext: %v", err)
+	}
+	select {
+	case prack := <-registrar.prack:
+		if voiceTestHeader(prack, "Content-Disposition") != "early-session" ||
+			voiceTestHeader(prack, "Content-Type") != "application/sdp" ||
+			!strings.Contains(prack, "m=audio 0 RTP/AVP 104\r\nm=video 0 RTP/AVP 98\r\n") {
+			t.Fatalf("PRACK did not refuse all separate early media streams: %q", prack)
+		}
+	case <-ctx.Done():
+		t.Fatal("no PRACK for separate early media")
+	}
+	if call.CallState() != callstate.StateConnected || call.remoteSDPValue() != reliableEarlyMediaSDP {
+		t.Fatalf("main session did not use the final answer: state=%s SDP=%q", call.CallState(), call.remoteSDPValue())
+	}
+	select {
+	case update := <-registrar.update:
+		t.Fatalf("separate early SDP triggered a regular UPDATE: %q", update)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 

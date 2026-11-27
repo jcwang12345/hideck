@@ -192,6 +192,9 @@ func routeRegisteredBeforeMemberGuard(method, routePath string) bool {
 		memberRouteKey{http.MethodGet, "/api/docs/assets/*filepath"},
 		memberRouteKey{http.MethodPost, "/api/auth/login"},
 		memberRouteKey{http.MethodPost, "/api/login"},
+		memberRouteKey{http.MethodGet, "/api/app-releases/android/latest"},
+		memberRouteKey{http.MethodGet, "/api/app-releases/android/download/:id"},
+		memberRouteKey{http.MethodHead, "/api/app-releases/android/download/:id"},
 		memberRouteKey{http.MethodGet, "/api/phone/ca.crt"},
 		memberRouteKey{http.MethodOptions, "/api/logs/stream"}:
 		return true

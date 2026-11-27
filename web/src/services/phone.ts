@@ -123,7 +123,11 @@ export type PhoneRecord = {
   codec?: string
   recording_name?: string
   recording_error?: string
+  billing?: import('./billing').CallBilling
 }
+
+export type BoundDialLine = { id: string; number: string; label?: string }
+export type PhoneDispatchStatus = { authorized: boolean; managed?: boolean; lines?: BoundDialLine[] }
 
 export type PhoneEvent = {
   id: number
@@ -143,6 +147,10 @@ export const phoneService = {
     const payload = (await api.get<{ number_pools?: PhoneNumberPool[] }>('/number-pools')).data
     if (!Array.isArray(payload?.number_pools)) throw new Error('号码池响应格式无效')
     return payload.number_pools
+  },
+
+  async dispatchStatus() {
+    return (await api.get<PhoneDispatchStatus>('/phone/dispatch-status')).data
   },
 
   async devices(signal?: AbortSignal) {
@@ -180,9 +188,10 @@ export const phoneService = {
     }, { headers: leaseHeaders(lease) })).data
   },
 
-  async requestCall(poolId: string, callee: string, mediaId: string, lease: string) {
+  async requestCall(poolId: string, callee: string, mediaId: string, lease: string, numberId = '') {
     return (await api.post<PhoneCallRequestResult>('/phone/call-requests', {
-      pool_id: poolId,
+      pool_id: poolId || undefined,
+      number_id: numberId || undefined,
       callee,
       media_id: mediaId
     }, { headers: leaseHeaders(lease) })).data
@@ -194,10 +203,8 @@ export const phoneService = {
     }, { headers: leaseHeaders(lease) })).data
   },
 
-  async reject(callId: string, mediaId: string, lease: string) {
-    await api.post(`/phone/calls/${encodeURIComponent(callId)}/reject`, {
-      media_id: mediaId
-    }, { headers: leaseHeaders(lease) })
+  async reject(callId: string) {
+    await api.post(`/phone/calls/${encodeURIComponent(callId)}/reject`, {})
   },
 
   async hangup(callId: string, lease: string) {

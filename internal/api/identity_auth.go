@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yibaiba/hideck/internal/billing"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/identity"
@@ -165,6 +166,7 @@ func (s *Server) registerIdentityAdminRoutes(admin *gin.RouterGroup) {
 	admin.PATCH("/users/:id", s.handleAdminUpdateUser)
 	admin.PUT("/users/:id", s.handleAdminUpdateUser)
 	admin.DELETE("/users/:id", s.handleAdminDisableUser)
+	admin.DELETE("/users/:id/account", s.handleAdminDeleteUser)
 	admin.POST("/users/:id/password", s.handleAdminResetPassword)
 	admin.POST("/users/:id/sessions/revoke", s.handleAdminRevokeSessions)
 }
@@ -237,14 +239,32 @@ func (s *Server) handleAdminListUsers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	users, err := service.ListUsers(c.Request.Context())
+	ctx := c.Request.Context()
+	users, err := service.ListUsersWithLastLogin(ctx)
 	if err != nil {
 		writeIdentityError(c, err)
 		return
 	}
-	views := make([]identity.UserView, 0, len(users))
+	var planSummaries map[string]billing.UserPlanSummary
+	if s.billing != nil {
+		planSummaries, err = s.billing.UserPlanSummaries(ctx)
+		if err != nil {
+			writeIdentityError(c, err)
+			return
+		}
+	}
+	type userRow struct {
+		identity.UserView
+		LastLoginAt *time.Time               `json:"last_login_at,omitempty"`
+		Plan        *billing.UserPlanSummary `json:"plan,omitempty"`
+	}
+	views := make([]userRow, 0, len(users))
 	for _, user := range users {
-		views = append(views, identity.ViewUser(user))
+		row := userRow{UserView: identity.ViewUser(user.User), LastLoginAt: user.LastLoginAt}
+		if plan, ok := planSummaries[user.ID]; ok {
+			row.Plan = &plan
+		}
+		views = append(views, row)
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "users": views})
 }
@@ -330,6 +350,28 @@ func (s *Server) handleAdminDisableUser(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "user": identity.ViewUser(user)})
 }
 
+func (s *Server) handleAdminDeleteUser(c *gin.Context) {
+	service, ok := s.requireIdentityService(c)
+	if !ok {
+		return
+	}
+	principal, _ := CurrentPrincipal(c)
+	id := strings.TrimSpace(c.Param("id"))
+	if s.phone != nil {
+		for _, call := range s.phone.Active("") {
+			if call.UserID == id {
+				writeIdentityError(c, identity.ErrUserInCall)
+				return
+			}
+		}
+	}
+	if err := service.DeleteUser(c.Request.Context(), principal.UserID, id); err != nil {
+		writeIdentityError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (s *Server) handleAdminResetPassword(c *gin.Context) {
 	service, ok := s.requireIdentityService(c)
 	if !ok {
@@ -394,7 +436,11 @@ func writeIdentityError(c *gin.Context, err error) {
 	case errors.Is(err, identity.ErrUsernameTaken):
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "username_taken", "message": "用户名已存在"})
 	case errors.Is(err, identity.ErrLastAdmin):
-		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "last_admin", "message": "不能禁用或降级最后一个可用管理员"})
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "last_admin", "message": "不能禁用、降级或删除最后一个可用管理员"})
+	case errors.Is(err, identity.ErrDeleteSelf):
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "delete_self", "message": "不能删除当前登录账号"})
+	case errors.Is(err, identity.ErrUserInCall):
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "user_in_call", "message": "该用户有正在进行的通话，请稍后再删除"})
 	case errors.Is(err, identity.ErrInvalidUsername), errors.Is(err, identity.ErrInvalidRole), errors.Is(err, identity.ErrInvalidPassword):
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_user", "message": "用户参数无效"})
 	default:

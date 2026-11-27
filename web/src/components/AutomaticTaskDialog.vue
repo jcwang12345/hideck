@@ -10,6 +10,7 @@ import {
   Sim24Regular
 } from '@vicons/fluent'
 import { devicesService } from '../services/devices'
+import { adminResourcesService } from '../services/admin-resources'
 import type { DeviceMgmtListItem } from '../types/api'
 import type { AutomaticTask, AutomaticTaskInput, AutomaticTaskType } from '../types/automation'
 import {
@@ -37,6 +38,8 @@ const emit = defineEmits<{
 }>()
 
 const profileOptions = ref<AutomaticTaskProfileOption[]>([])
+const triggerPools = ref<{ id: string; name: string }[]>([])
+const triggerPoolsLoading = ref(false)
 const profilesLoading = ref(false)
 const deviceBackend = ref('')
 const configLoading = ref(false)
@@ -69,6 +72,22 @@ watch(() => props.modelValue, (open) => {
   void loadDeviceConfig(form.device_id)
   if (form.profile_aid) void loadESIMProfiles()
 })
+
+watch(() => [props.modelValue, form.trigger], ([open, trigger]) => {
+  if (open && trigger === 'remote_decline_threshold') void loadTriggerPools()
+})
+
+async function loadTriggerPools() {
+  triggerPoolsLoading.value = true
+  try {
+    triggerPools.value = (await adminResourcesService.numberPools()).flatMap((pool) =>
+      pool.id ? [{ id: pool.id, name: pool.name || pool.id }] : [])
+  } catch {
+    ElMessage.error('读取触发号码池失败')
+  } finally {
+    triggerPoolsLoading.value = false
+  }
+}
 
 function changeDevice(deviceID: string) {
   formError.value = ''
@@ -286,8 +305,21 @@ function focusNameInput() {
       </section>
 
       <section class="form-section">
-        <header><el-icon><CalendarClock24Regular /></el-icon><div><h3>运行计划</h3><span>按设备所在业务时区计算每次计划时间</span></div></header>
+        <header><el-icon><CalendarClock24Regular /></el-icon><div><h3>运行计划</h3></div></header>
         <div class="form-grid form-grid-schedule">
+          <el-form-item label="触发方式">
+            <el-select v-model="form.trigger" :disabled="saving" class="w-full">
+              <el-option label="按时间计划" value="" />
+              <el-option label="连续拒接达阈值（养号任务）" value="remote_decline_threshold" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="form.trigger === 'remote_decline_threshold'" label="触发号码池" required>
+            <el-select v-model="form.trigger_pool_id" :loading="triggerPoolsLoading" :disabled="saving" filterable class="w-full">
+              <el-option v-for="pool in triggerPools" :key="pool.id" :label="pool.name" :value="pool.id" />
+            </el-select>
+            <small>该池中同一主叫号码连续被拒接达到阈值后，由所选设备执行任务。任务适用外呼额度和短信禁发时段。</small>
+          </el-form-item>
+          <template v-else>
           <el-form-item label="起始日期"><el-date-picker v-model="form.start_date" type="date" value-format="YYYY-MM-DD" :disabled="saving" class="w-full" /></el-form-item>
           <el-form-item label="执行时间"><el-time-picker v-model="form.run_time" format="HH:mm" value-format="HH:mm" :disabled="saving" class="w-full" /></el-form-item>
           <el-form-item label="间隔天数"><el-input-number v-model="form.interval_days" :min="1" :max="365" :disabled="saving" class="w-full" /></el-form-item>
@@ -296,6 +328,7 @@ function focusNameInput() {
               <el-option label="Asia/Shanghai" value="Asia/Shanghai" /><el-option label="Europe/London" value="Europe/London" /><el-option label="UTC" value="UTC" />
             </el-select>
           </el-form-item>
+          </template>
           <el-form-item label="失败重试"><el-input-number v-model="form.retry_count" :min="0" :max="10" :disabled="saving" class="w-full" /></el-form-item>
           <el-form-item label="完成通知"><el-switch v-model="form.notify" :disabled="saving" active-text="发送" inactive-text="关闭" /></el-form-item>
         </div>

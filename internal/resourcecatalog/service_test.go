@@ -317,6 +317,60 @@ func TestSyncObservationUnknownAndRefusesICCIDFallback(t *testing.T) {
 	}
 }
 
+func TestSyncObservationPrimarySlotAfterEUICCCacheClears(t *testing.T) {
+	service := newTestService(t)
+	ctx := context.Background()
+	primary := CardObservation{
+		StableContainerKey: "worker:wwan2/slot:primary",
+		DeviceID:           "wwan2", SlotID: "primary", CardPresent: true, ProfilesComplete: true,
+		Profiles: []ProfileObservation{{ICCID: "8901000000000000071", Active: true}},
+	}
+	initial, err := service.SyncObservation(ctx, primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := primary
+	full.SlotID = "A0000005591010FFFFFFFF8900000100"
+	full.StableContainerKey = "worker:wwan2/slot:" + full.SlotID
+	full.ISDRAID = full.SlotID
+	full.EID = "89049032000001000000113509931071"
+	full.Profiles = []ProfileObservation{
+		{ICCID: "8901000000000000071", Name: "T-Mobile", Active: true},
+		{ICCID: "8901000000000000072", Name: "Travel"},
+	}
+	if _, err := service.SyncObservation(ctx, full); err != nil {
+		t.Fatal(err)
+	}
+	// A modem can append an F padding nibble and report only the current
+	// ICCID until the full eUICC inventory is cached again.
+	primary.Profiles = []ProfileObservation{{ICCID: "8901000000000000071F", Active: true}}
+	afterRestart, err := service.SyncObservation(ctx, primary)
+	if err != nil {
+		t.Fatalf("primary slot after restart: %v", err)
+	}
+	profiles := profilesByICCID(afterRestart.Profiles)
+	active := profiles["8901000000000000071"]
+	if afterRestart.ID != initial.ID || afterRestart.LastSlotID != full.SlotID ||
+		active.ID != initial.Profiles[0].ID || active.Name != "T-Mobile" || !active.Active ||
+		len(profiles) != 2 || !profiles["8901000000000000072"].Present {
+		t.Fatalf("fallback changed the eUICC catalog: %+v", afterRestart)
+	}
+	if _, err := service.ImportDeviceNumber(ctx, "test-admin", PhoneNumberInput{
+		SubscriptionProfileID: active.ID, E164: "+12025550171",
+	}); err != nil {
+		t.Fatalf("active profile cannot import its detected number: %v", err)
+	}
+	primary.PhysicalUICCConfirmed = true
+	primary.Profiles = []ProfileObservation{{ICCID: "8901000000000000073", Active: true}}
+	replacement, err := service.SyncObservation(ctx, primary)
+	if err != nil {
+		t.Fatalf("replacement card in primary slot: %v", err)
+	}
+	if replacement.ID == initial.ID || replacement.Type != CardContainerTypePhysicalUICC {
+		t.Fatalf("replacement reused the eUICC's identity: %+v", replacement)
+	}
+}
+
 func TestListAndGetReturnReadOnlyDTOCopies(t *testing.T) {
 	service := newTestService(t)
 	ctx := context.Background()

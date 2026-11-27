@@ -114,7 +114,7 @@ function selectFromKeyboard(event: KeyboardEvent, task: AutomaticTask) {
         </span>
         <span class="task-cell" role="cell" data-label="计划 · 时区">
           <b class="task-code">{{ automaticTaskScheduleLabel(task) }}</b>
-          <small>{{ task.timezone || '时区未提供' }}</small>
+          <small>{{ task.timezone || (task.trigger === 'remote_decline_threshold' ? 'Asia/Shanghai' : '时区未提供') }}</small>
         </span>
         <span class="task-cell task-next-run" role="cell" data-label="下次运行">
           <b>{{ automaticTaskNextRun(task) }}</b>
@@ -139,7 +139,7 @@ function selectFromKeyboard(event: KeyboardEvent, task: AutomaticTask) {
           />
         </span>
         <span class="task-cell task-actions" role="cell" data-label="操作" @click.stop>
-          <el-tooltip content="立即运行">
+          <el-tooltip v-if="task.trigger !== 'remote_decline_threshold'" content="立即运行">
             <el-button
               circle text
               :loading="runningTaskId === task.id"

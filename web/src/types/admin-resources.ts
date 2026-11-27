@@ -28,6 +28,7 @@ export type CardResource = {
   active_profile_id?: string
   active_profile_name?: string
   active_number?: string
+  detected_number?: string
   status?: string
   occupied_by?: string
   daily_calls?: number
@@ -67,6 +68,11 @@ export type PhoneNumberResource = {
   display_number?: string
   label?: string
   status?: string
+  allowed_calling_codes?: string[]
+  device_verified?: boolean
+  device_status?: 'current' | 'not_present' | 'not_current' | 'inactive_profile' | 'switching' | 'offline' | 'unknown' | 'unverified'
+  device_id?: string
+  device_name?: string
   created_at?: string
   updated_at?: string
 }
@@ -83,14 +89,6 @@ export type NumberPoolMemberResource = {
   card?: { id?: string; type?: string; last_device_id?: string }
 }
 
-export type NumberPoolUserResource = {
-  id?: string
-  number_pool_id?: string
-  user_id: string
-  role?: string
-  enabled?: boolean
-}
-
 export type NumberPoolResource = {
   id?: string
   name?: string
@@ -100,10 +98,8 @@ export type NumberPoolResource = {
   member_count?: number
   available_count?: number
   occupied_count?: number
-  authorized_user_count?: number
   updated_at?: string
   members?: NumberPoolMemberResource[]
-  users?: NumberPoolUserResource[]
   policies?: DispatchPolicyResource[]
 }
 
@@ -129,6 +125,7 @@ export type ManagedUserResource = AuthUser & {
   last_login_at?: string
   active_call_count?: number
   pool_count?: number
+  plan?: { name: string; starts_on: string; number_count: number; pending: boolean }
 }
 
 export type CallRecordResource = {
@@ -146,6 +143,7 @@ export type CallRecordResource = {
   local_number?: string
   device_id?: string
   end_reason?: string
+  billing?: import('../services/billing').CallBilling
 }
 
 export type AuditEventResource = {

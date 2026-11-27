@@ -80,6 +80,27 @@ func TestReserveHonorsPoolPriorityWithinReadinessClass(t *testing.T) {
 	}
 }
 
+func TestReserveAutomaticKeepsSelectedPoolAndUserLimit(t *testing.T) {
+	now := time.Now()
+	service, _ := newTestService(t, &now)
+	first := eligibleCandidate("dev-a", "card-a", "profile-a", "num-a")
+	first.Busy = true
+	second := eligibleCandidate("dev-b", "card-b", "profile-b", "num-b")
+	second.PoolID = "pool-2"
+	candidates := []Candidate{first, second}
+	reservation, err := service.ReserveAutomatic(t.Context(), "user-1", "+12025550100", candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reservation.Request.PoolID != "pool-2" || reservation.Lease.PoolID != "pool-2" || reservation.Lease.DeviceID != "dev-b" {
+		t.Fatalf("reservation did not retain the selected pool: %+v", reservation)
+	}
+	first.Busy = false
+	if _, err := service.ReserveAutomatic(t.Context(), "user-1", "+12025550101", []Candidate{first}); !errors.Is(err, ErrActiveUserLease) {
+		t.Fatalf("concurrent automatic call err=%v", err)
+	}
+}
+
 func TestReserveEnforcesDeviceAndUserLease(t *testing.T) {
 	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	service, _ := newTestService(t, &now)
@@ -160,7 +181,7 @@ func TestRemoteDeclineIsIdempotentAndDisablesThirdTime(t *testing.T) {
 	now := time.Date(2026, 11, 20, 23, 30, 0, 0, time.FixedZone("CST", 8*3600))
 	service, _ := newTestService(t, &now)
 	for index, callID := range []string{"call-1", "call-2", "call-3"} {
-		outcome, stat, inserted, err := service.RecordOutcome(context.Background(), OutcomeInput{CallID: callID, CardID: "card-a", Kind: OutcomeRemoteDeclined, SIPCode: 603, Terminator: "remote", ObservedAt: now})
+		outcome, stat, inserted, err := service.RecordOutcome(context.Background(), OutcomeInput{CallID: callID, CardID: "card-a", NumberID: "num-a", Kind: OutcomeRemoteDeclined, SIPCode: 603, Terminator: "remote", ObservedAt: now})
 		if err != nil || !inserted || !outcome.Counted || stat.RemoteDeclineCount != index+1 {
 			t.Fatalf("index=%d outcome=%+v stat=%+v inserted=%v err=%v", index, outcome, stat, inserted, err)
 		}
@@ -170,7 +191,7 @@ func TestRemoteDeclineIsIdempotentAndDisablesThirdTime(t *testing.T) {
 		t.Fatalf("disabled=%v stat=%+v err=%v", disabled, stat, err)
 	}
 	_, duplicate, inserted, err := func() (CallOutcome, CardDailyStat, bool, error) {
-		return service.RecordOutcome(context.Background(), OutcomeInput{CallID: "call-3", CardID: "card-a", Kind: OutcomeRemoteDeclined, SIPCode: 603, Terminator: "remote", ObservedAt: now})
+		return service.RecordOutcome(context.Background(), OutcomeInput{CallID: "call-3", CardID: "card-a", NumberID: "num-a", Kind: OutcomeRemoteDeclined, SIPCode: 603, Terminator: "remote", ObservedAt: now})
 	}()
 	if err != nil || inserted || duplicate.RemoteDeclineCount != 0 {
 		t.Fatalf("duplicate stat=%+v inserted=%v err=%v", duplicate, inserted, err)
@@ -194,7 +215,7 @@ func TestBusyNoAnswerAndNextDayDoNotStayDisabled(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"decline-1", "decline-2", "decline-3"} {
-		if _, _, _, err := service.RecordOutcome(context.Background(), OutcomeInput{CallID: id, CardID: "card-a", Kind: OutcomeRemoteDeclined, SIPCode: 607, Terminator: "remote", ObservedAt: now}); err != nil {
+		if _, _, _, err := service.RecordOutcome(context.Background(), OutcomeInput{CallID: id, CardID: "card-a", NumberID: "num-a", Kind: OutcomeRemoteDeclined, SIPCode: 607, Terminator: "remote", ObservedAt: now}); err != nil {
 			t.Fatal(err)
 		}
 	}

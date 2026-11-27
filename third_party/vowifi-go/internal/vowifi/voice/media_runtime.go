@@ -103,7 +103,14 @@ func (a *Agent) applyInboundAnswer(call *Call, answer string) (InboundAnswer, er
 		return InboundAnswer{}, err
 	}
 	ExtractAndApplyPTMapping(call, []byte(call.remoteSDPValue()))
-	call.setLocalSDP(answer, string(imsAnswer))
+	selected, err := ParseSDP(imsAnswer)
+	if err != nil {
+		return InboundAnswer{}, err
+	}
+	if err := configureRelayDTMF(relay, selected); err != nil {
+		return InboundAnswer{}, err
+	}
+	call.setLocalSDP(answer, finalizeInboundSDPAnswer(imsAnswer, relay.IMSRTCPPort(), call.StartTime().UnixNano()))
 	markLocalSDPSessionEstablished(call)
 	return InboundAnswer{CallID: call.CallID(), OfferSDP: call.clientRemoteSDPValue(), State: call.CallState().String()}, nil
 }

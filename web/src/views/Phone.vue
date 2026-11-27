@@ -21,7 +21,7 @@ import { t } from '../i18n'
 import PhoneCallHistory from '../components/PhoneCallHistory.vue'
 import PhoneContactsPanel from '../components/PhoneContactsPanel.vue'
 import PhoneDialPad from '../components/PhoneDialPad.vue'
-import type { PhoneCall, PhoneDevice, PhoneNumberPool, PhoneRecord } from '../services/phone'
+import type { BoundDialLine, PhoneCall, PhoneDevice, PhoneNumberPool, PhoneRecord } from '../services/phone'
 import { phoneService } from '../services/phone'
 import { devicesService } from '../services/devices'
 import { usePhoneStore } from '../stores/phone'
@@ -31,6 +31,7 @@ import { usePhoneDeviceSelection } from '../composables/usePhoneDeviceSelection'
 import { phoneContactsService } from '../services/phone-contacts'
 import { dialNumberError, formatCallDuration, phoneCallStatusLabel, phoneErrorMessage } from '../utils/phone'
 import {
+  automaticPhoneState,
   choosePhonePoolID,
   dispatchCallErrorMessage,
   phonePoolState,
@@ -56,11 +57,15 @@ const lastDTMF = ref('')
 const mobileSetupOpen = ref(false)
 const diagnosticDirectDial = ref(false)
 const numberPools = ref<PhoneNumberPool[]>([])
+const automaticDialAuthorized = ref(false)
+const memberManaged = ref(false)
+const boundDialLines = ref<BoundDialLine[]>([])
+const selectedNumberID = ref('')
 const poolsLoading = ref(true)
 const poolsError = ref('')
 let preferredPoolID = ''
 try {
-  preferredPoolID = window.localStorage.getItem('hideck_phone_pool') || ''
+  if (auth.isAdmin) preferredPoolID = window.localStorage.getItem('hideck_phone_pool') || ''
 } catch {
   // Pool selection remains usable when browser storage is restricted.
 }
@@ -71,11 +76,13 @@ function isCurrentUserCall(item: PhoneCall) {
   if (!auth.isAdmin) return true
   if (item.media_id && item.media_id === phone.mediaId) return true
   if (item.user_id) return item.user_id === auth.user?.id
+  if (item.direction === 'inbound' && item.status === 'ringing' && !item.media_id) return true
   return !item.read_only
 }
 const call = computed(() => {
   if (usingDiagnosticDial.value) return phone.currentCall
-  return phone.calls.find((item) => item.media_id === phone.mediaId && isCurrentUserCall(item))
+  return phone.calls.find((item) => !!phone.mediaId && item.media_id === phone.mediaId && isCurrentUserCall(item))
+    || (phone.pendingIncoming?.status === 'ringing' ? phone.pendingIncoming : undefined)
     || phone.calls.find(isCurrentUserCall)
 })
 const callEnding = computed(() => call.value ? phone.isCallEnding(call.value.call_id) : false)
@@ -90,6 +97,7 @@ const waitingCall = computed(() => phone.calls.find((item) =>
   && (usingDiagnosticDial.value || isCurrentUserCall(item))))
 const selected = computed(() => phone.devices.find((device) => device.id === selectedDevice.value))
 const selectedPool = computed(() => numberPools.value.find((pool) => pool.id === selectedPoolID.value))
+const dispatchPoolID = computed(() => auth.isAdmin ? selectedPoolID.value : '')
 const identityDeviceID = computed(() => usingDiagnosticDial.value ? selectedDevice.value : '')
 const dialRegion = computed(() => usingDiagnosticDial.value ? selected.value?.phone_region : selectedPool.value?.phone_region)
 const dialCountryCode = computed(() => usingDiagnosticDial.value ? selected.value?.phone_country_code : selectedPool.value?.phone_country_code)
@@ -104,14 +112,17 @@ const hasCurrentUserCall = computed(() => phone.calls.some((item) => {
   if (!activeCallStatuses.has(item.status)) return false
   return isCurrentUserCall(item)
 }))
-const dispatchState = computed(() => phonePoolState({
-  loading: poolsLoading.value,
-  error: poolsError.value,
-  pools: numberPools.value,
-  selected: selectedPool.value,
-  hasActiveCall: hasCurrentUserCall.value,
-  preparing: !!action.value
-}))
+const dispatchState = computed(() => {
+  const state = { loading: poolsLoading.value, error: poolsError.value, hasActiveCall: hasCurrentUserCall.value, preparing: !!action.value }
+  if (auth.isAdmin) return phonePoolState({ ...state, pools: numberPools.value, selected: selectedPool.value })
+  const memberState = automaticPhoneState({ ...state, authorized: automaticDialAuthorized.value })
+  if (!memberManaged.value || state.loading || state.error || state.hasActiveCall || state.preparing) return memberState
+  if (!automaticDialAuthorized.value) return { ...memberState, title: '套餐线路不可用', detail: '请联系管理员检查套餐和号码绑定。' }
+  const line = boundDialLines.value.find(item => item.id === selectedNumberID.value)
+  return line
+    ? { ...memberState, title: `主叫号码 ${line.number}` }
+    : { ...memberState, title: '请选择主叫号码', canDial: false }
+})
 const canPlaceCall = computed(() => {
   if (!callee.value || !!calleeError.value) return false
   if (!usingDiagnosticDial.value) return dispatchState.value.canDial
@@ -123,7 +134,7 @@ watch(call, (current, previous) => {
   if (!current || current.status !== 'connected') keypadVisible.value = false
   if (current?.peer) void identities.resolve(current.peer, current.device_id)
   if (waitingCall.value?.peer) void identities.resolve(waitingCall.value.peer, waitingCall.value.device_id)
-  if (previous && !current) void loadPools()
+  if (previous && !current) void loadDialAccess()
 })
 watch(() => phone.history.map((item) => `${item.device_id}\u0000${item.peer}`).join('|'), () => {
   for (const record of phone.history) {
@@ -141,24 +152,33 @@ watch(numberPools, (pools) => {
 onMounted(async () => {
   await Promise.all([
     phone.initialize({ includeDevices: auth.isAdmin }),
-    loadPools()
+    loadDialAccess()
   ])
 })
 
-async function loadPools() {
+async function loadDialAccess() {
   poolsLoading.value = true
   poolsError.value = ''
   try {
-    numberPools.value = await phoneService.numberPools()
+    if (auth.isAdmin) numberPools.value = await phoneService.numberPools()
+    else {
+      const access = await phoneService.dispatchStatus()
+      automaticDialAuthorized.value = access.authorized === true
+      memberManaged.value = access.managed === true
+      boundDialLines.value = access.lines ?? []
+      if (!boundDialLines.value.some(line => line.id === selectedNumberID.value)) {
+        selectedNumberID.value = boundDialLines.value.length === 1 ? boundDialLines.value[0]!.id : ''
+      }
+    }
   } catch (error) {
-    poolsError.value = phoneErrorMessage(error, '号码池加载失败')
+    poolsError.value = auth.isAdmin ? phoneErrorMessage(error, '号码池加载失败') : '请稍后重试'
   } finally {
     poolsLoading.value = false
   }
 }
 
 function rememberPool(value: unknown) {
-  if (typeof value !== 'string' || !numberPools.value.some(pool => pool.id === value)) return
+  if (!auth.isAdmin || typeof value !== 'string' || !numberPools.value.some(pool => pool.id === value)) return
   preferredPoolID = value
   selectedPoolID.value = value
   try {
@@ -404,10 +424,10 @@ async function runDispatchAction(name: string, task: () => Promise<unknown>) {
   try {
     await task()
   } catch (error) {
-    phone.error = dispatchCallErrorMessage(error)
+    phone.error = dispatchCallErrorMessage(error, !auth.isAdmin)
   } finally {
     action.value = ''
-    void loadPools()
+    void loadDialAccess()
   }
 }
 
@@ -449,7 +469,7 @@ function enableListenOnlyMedia() {
 function startListenOnlyCall() {
   if (!canPlaceCall.value) return
   if (!usingDiagnosticDial.value) {
-    return runDispatchAction('仅听呼叫', () => phone.startPoolListenOnlyCall(selectedPoolID.value, callee.value))
+    return runDispatchAction('仅听呼叫', () => phone.startPoolListenOnlyCall(dispatchPoolID.value, callee.value, selectedNumberID.value))
   }
   if (selected.value?.phone_mode === 'cellular') {
     return runAction('仅听呼叫', async () => {
@@ -470,7 +490,7 @@ function startListenOnlyCall() {
 function startTwoWayCall() {
   if (!canPlaceCall.value || !phone.secureContext) return
   if (!usingDiagnosticDial.value) {
-    return runDispatchAction('双向呼叫', () => phone.startPoolCall(selectedPoolID.value, callee.value))
+    return runDispatchAction('双向呼叫', () => phone.startPoolCall(dispatchPoolID.value, callee.value, selectedNumberID.value))
   }
   if (selected.value?.phone_mode === 'cellular') {
     return runAction('双向呼叫', async () => {
@@ -501,7 +521,7 @@ function redialRecord(record: PhoneRecord) {
       phone.error = dispatchState.value.detail
       return
     }
-    void runDispatchAction('回拨', () => phone.startPoolCall(selectedPoolID.value, peer))
+    void runDispatchAction('回拨', () => phone.startPoolCall(dispatchPoolID.value, peer, selectedNumberID.value))
     return
   }
   const device = phone.devices.find((item) => item.id === record.device_id)
@@ -561,7 +581,7 @@ async function sendDTMF(digit: string) {
   <div class="app-page phone-page">
     <PageHeader class="phone-page-header" :title="t('phone.title')" :subtitle="t('phone.subtitle')">
       <template #actions>
-        <PhoneMcpConnection />
+        <PhoneMcpConnection v-if="auth.isAdmin" />
         <span class="media-state" :class="`is-${phone.mediaState}`">
           <span aria-hidden="true" />{{ phone.mediaReady
             ? phone.mediaMode === 'listen-only' ? '仅听已连接' : '双向语音已连接'
@@ -592,9 +612,9 @@ async function sendDTMF(digit: string) {
             <h2 id="phone-console-title">{{ call ? '当前电话' : '拨号' }}</h2>
             <p>{{ call
               ? phoneCallStatusLabel(call, callEnding)
-              : usingDiagnosticDial ? '管理员设备直拨诊断' : '选择号码池并输入号码' }}</p>
+              : usingDiagnosticDial ? '管理员设备直拨诊断' : auth.isAdmin ? '选择号码池并输入号码' : memberManaged ? '使用套餐绑定的主叫号码' : '输入被叫号码' }}</p>
           </div>
-          <div v-if="!usingDiagnosticDial" class="pool-selector">
+          <div v-if="auth.isAdmin && !usingDiagnosticDial" class="pool-selector">
             <div class="pool-selector-heading">
               <label for="phone-pool">号码池</label>
               <button
@@ -633,7 +653,7 @@ async function sendDTMF(digit: string) {
                 <strong>{{ poolAvailableCount(selectedPool) }}</strong>
                 <span>可用 / {{ poolMemberCount(selectedPool) }} 总线路</span>
               </div>
-              <button v-if="poolsError" type="button" class="pool-retry" @click="loadPools">重试</button>
+              <button v-if="poolsError" type="button" class="pool-retry" @click="loadDialAccess">重试</button>
             </div>
           </div>
           <div v-else-if="auth.isAdmin" class="device-selector is-diagnostic">
@@ -776,7 +796,7 @@ async function sendDTMF(digit: string) {
           <dl class="call-meta">
             <div>
               <dt>{{ auth.isAdmin ? '设备' : '线路' }}</dt>
-              <dd>{{ auth.isAdmin ? call.device_id : (call.pool_name || selectedPool?.name || '号码池调度') }}</dd>
+              <dd>{{ auth.isAdmin ? call.device_id : '系统分配' }}</dd>
             </div>
             <div><dt>Codec</dt><dd>{{ call.codec || '协商中' }}</dd></div>
             <div>
@@ -916,11 +936,18 @@ async function sendDTMF(digit: string) {
             <span aria-hidden="true" />
             <div>
               <strong>{{ dispatchState.title }}</strong>
-              <small>{{ dispatchState.detail }}</small>
+              <small v-if="dispatchState.detail">{{ dispatchState.detail }}</small>
             </div>
+            <button v-if="!auth.isAdmin && poolsError" type="button" class="pool-retry" @click="loadDialAccess">重试</button>
           </div>
 
           <div class="number-field">
+            <div v-if="memberManaged && boundDialLines.length > 1" class="member-dial-line">
+              <label for="member-dial-line">主叫号码</label>
+              <el-select id="member-dial-line" v-model="selectedNumberID" placeholder="请选择主叫号码" :disabled="!!action" aria-label="主叫号码">
+                <el-option v-for="line in boundDialLines" :key="line.id" :value="line.id" :label="line.number + (line.label ? ' · ' + line.label : '')" />
+              </el-select>
+            </div>
             <div class="number-field-heading">
               <label for="callee">电话号码</label>
               <button

@@ -9,6 +9,49 @@ import (
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 )
 
+func TestScopedIncomingStreamRevokesRingingAfterAnotherUserAnswers(t *testing.T) {
+	service := &Service{events: newEventHub()}
+	_, allowed, stopAllowed, err := service.SubscribeScoped(AccessScope{
+		UserID: "member", AllowIncoming: func(iccid, to string) bool {
+			return iccid == "test-sim" && to == "tel:+12025550123"
+		},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopAllowed()
+	_, denied, stopDenied, err := service.SubscribeScoped(AccessScope{
+		UserID: "other-number", AllowIncoming: func(_, _ string) bool { return false },
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopDenied()
+	call := CallView{CallID: "ring", Direction: "inbound", Peer: "private-caller", Status: StatusRinging}
+	target := incomingTarget{iccid: "test-sim", callee: "tel:+12025550123"}
+	service.events.publish(Event{Type: "incoming_call", Call: call, incoming: target})
+	call.UserID, call.Status, call.MediaID = "answering-user", StatusConnected, "private-media"
+	service.events.publish(Event{Type: "call_claimed", Call: call, incoming: target})
+	for _, kind := range []string{"incoming_call", "call_removed"} {
+		select {
+		case event := <-allowed:
+			if event.Type != kind || event.Call.CallID != "ring" {
+				t.Fatalf("event = %+v, want %s", event, kind)
+			}
+			if kind == "call_removed" && (event.Call.Peer != "" || event.Call.MediaID != "" || event.Call.UserID != "") {
+				t.Fatalf("removal leaked call: %+v", event.Call)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("did not receive %s", kind)
+		}
+	}
+	select {
+	case event := <-denied:
+		t.Fatalf("ungranted subscriber received %+v", event)
+	case <-time.After(30 * time.Millisecond):
+	}
+}
+
 func TestScopedActiveCallsAndControlsEnforceUserOwnership(t *testing.T) {
 	gateway := newFakeVoiceGateway()
 	service := &Service{

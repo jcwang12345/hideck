@@ -30,6 +30,22 @@ func TestCoordinatorDoesNotRunEntitlementProbes(t *testing.T) {
 	}
 }
 
+func TestEntitlementFailureRecordsStatusOfCurrentRequest(t *testing.T) {
+	trace := &startTrace{}
+	initial := &runtimee911.HTTPRequest{Method: "GET"}
+	trace.Request(initial)
+	trace.Response(initial, &runtimee911.HTTPResponse{StatusCode: 200})
+	trace.Request(&runtimee911.HTTPRequest{Method: "POST"})
+
+	var failure *StartFailure
+	if err := trace.fail(context.DeadlineExceeded); !errors.As(err, &failure) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout classification not preserved: %v", err)
+	}
+	if failure.Stage != StageCarrierRequest || failure.Requests != 2 || failure.CarrierStatus != 0 {
+		t.Fatalf("unexpected failed request diagnostics: %+v", failure)
+	}
+}
+
 func TestHTTPClientAdapterUsesConfiguredEntitlementClient(t *testing.T) {
 	client := &fakeEntitlementHTTPClient{
 		body:    []byte(`[{"status":6004,"response-id":3}]`),

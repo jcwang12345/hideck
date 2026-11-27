@@ -117,7 +117,7 @@ func (s *Service) reserveSubscriptionBuildContext() (SIPDialogProfile, registrat
 			s.nextSIPCSeq++
 		}
 	}
-	contactURI, contactHeader := registeredVoiceContact(s.cfg, registeredContactUser, route.serverAddress)
+	contactURI, contactHeader := registeredDialogContact(s.cfg, registeredContactUser, route.serverAddress)
 	return SIPDialogProfile{
 		LocalURI: localURI, FromTag: s.regSession.fromTag,
 		ContactURI: contactURI, ContactHeader: contactHeader,
@@ -220,7 +220,7 @@ func (s *Service) reserveMWISubscriptionBuildContext() (SIPDialogProfile, regist
 			s.nextSIPCSeq++
 		}
 	}
-	contactURI, contactHeader := registeredVoiceContact(s.cfg, registeredContactUser, route.serverAddress)
+	contactURI, contactHeader := registeredDialogContact(s.cfg, registeredContactUser, route.serverAddress)
 	return SIPDialogProfile{
 		LocalURI: localURI, FromTag: s.regSession.fromTag,
 		ContactURI: contactURI, ContactHeader: contactHeader,

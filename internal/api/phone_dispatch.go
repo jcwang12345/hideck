@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yibaiba/hideck/internal/billing"
+	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/identity"
+	"github.com/yibaiba/hideck/internal/outbound"
 	"github.com/yibaiba/hideck/internal/phone"
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
 	"github.com/yibaiba/hideck/pkg/logger"
@@ -20,9 +23,10 @@ import (
 const dispatchPreparationTimeout = 2 * time.Minute
 
 type dispatchCallRequest struct {
-	PoolID  string `json:"pool_id"`
-	Callee  string `json:"callee"`
-	MediaID string `json:"media_id"`
+	PoolID   string `json:"pool_id"`
+	NumberID string `json:"number_id"`
+	Callee   string `json:"callee"`
+	MediaID  string `json:"media_id"`
 }
 
 type dispatchAttemptError struct {
@@ -34,7 +38,50 @@ func (e dispatchAttemptError) Error() string { return e.err.Error() }
 func (e dispatchAttemptError) Unwrap() error { return e.err }
 
 func (s *Server) registerDispatchRoutes(api *gin.RouterGroup) {
+	api.GET("/phone/dispatch-status", s.handlePhoneDispatchStatus)
 	api.POST("/phone/call-requests", s.handleDispatchCallRequest)
+}
+
+func (s *Server) handlePhoneDispatchStatus(c *gin.Context) {
+	principal, ok := CurrentPrincipal(c)
+	if !ok {
+		writeDispatchError(c, http.StatusUnauthorized, "unauthorized", "未授权")
+		return
+	}
+	if s.resourceInitErr != nil || s.resourceCatalog == nil || s.dispatcher == nil || s.phone == nil || s.pool == nil {
+		writeDispatchError(c, http.StatusServiceUnavailable, "dispatch_unavailable", "线路调度服务暂不可用")
+		return
+	}
+	admin := principal.Role == identity.RoleAdmin
+	if !admin && !s.requireBilling(c) {
+		return
+	}
+	access, pools, err := s.memberPoolViews(c.Request.Context(), principal.UserID)
+	if err != nil {
+		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取外呼权限失败")
+		return
+	}
+	type dialLine struct {
+		ID     string `json:"id"`
+		Number string `json:"number"`
+		Label  string `json:"label,omitempty"`
+	}
+	lines := make([]dialLine, 0)
+	if access.Subscription != nil {
+		for _, line := range access.Subscription.Lines {
+			lines = append(lines, dialLine{line.NumberID, line.Number, line.Label})
+		}
+	}
+	authorized := admin && len(pools) > 0
+	if access.Subscription != nil {
+		for _, pool := range pools {
+			if len(pool.Members) > 0 {
+				authorized = true
+				break
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"authorized": authorized, "managed": access.Managed, "lines": lines})
 }
 
 func (s *Server) handleDispatchCallRequest(c *gin.Context) {
@@ -52,41 +99,126 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 		return
 	}
 	request.PoolID = strings.TrimSpace(request.PoolID)
+	request.NumberID = strings.TrimSpace(request.NumberID)
 	request.Callee = strings.TrimSpace(request.Callee)
 	request.MediaID = strings.TrimSpace(request.MediaID)
-	if request.PoolID == "" || request.Callee == "" || request.MediaID == "" {
-		writeDispatchError(c, http.StatusBadRequest, "invalid_request", "号码池、目标号码和媒体会话不能为空")
+	admin := principal.Role == identity.RoleAdmin
+	if request.Callee == "" || request.MediaID == "" {
+		writeDispatchError(c, http.StatusBadRequest, "invalid_request", "目标号码和媒体会话不能为空")
+		return
+	}
+	if admin && request.PoolID == "" {
+		writeDispatchError(c, http.StatusBadRequest, "invalid_request", "请先选择号码池")
 		return
 	}
 
-	admin := principal.Role == identity.RoleAdmin
-	poolView, err := s.resourceCatalog.GetNumberPool(c.Request.Context(), request.PoolID, principal.UserID, admin)
-	if err != nil {
-		if errors.Is(err, resourcecatalog.ErrNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
-			writeDispatchError(c, http.StatusForbidden, "forbidden_pool", "号码池不存在或当前用户无权使用")
+	ctx := c.Request.Context()
+	var poolViews []resourcecatalog.NumberPoolView
+	if admin {
+		pool, err := s.resourceCatalog.GetNumberPool(ctx, request.PoolID, principal.UserID, true)
+		if err != nil {
+			if errors.Is(err, resourcecatalog.ErrNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
+				writeDispatchError(c, http.StatusForbidden, "forbidden_pool", "当前账号暂无可用外呼授权")
+				return
+			}
+			writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取号码池失败")
 			return
 		}
-		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取号码池失败")
-		return
+		poolViews = []resourcecatalog.NumberPoolView{pool}
+	} else {
+		if !s.requireBilling(c) {
+			return
+		}
+		access, pools, err := s.memberPoolViews(ctx, principal.UserID)
+		if err != nil {
+			respondBillingError(c, err)
+			return
+		}
+		if access.Subscription == nil {
+			respondBillingError(c, billing.ErrSubscriptionInactive)
+			return
+		}
+		lines := access.Subscription.Lines
+		if request.NumberID == "" && len(lines) == 1 {
+			request.NumberID = lines[0].NumberID
+		}
+		if request.NumberID == "" {
+			writeDispatchError(c, http.StatusBadRequest, "number_required", "请选择已绑定的主叫号码")
+			return
+		}
+		request.PoolID = ""
+		for _, line := range lines {
+			if line.NumberID == request.NumberID {
+				request.PoolID = line.PoolID
+				break
+			}
+		}
+		if request.PoolID == "" {
+			respondBillingError(c, billing.ErrForbidden)
+			return
+		}
+		poolViews = pools
 	}
 
-	candidates, err := s.dispatchCandidates(c.Request.Context(), poolView)
+	candidates, err := s.dispatchCandidates(ctx, poolViews...)
 	if err != nil {
 		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
 		return
 	}
+	if !admin {
+		selected := candidates[:0]
+		for _, candidate := range candidates {
+			if candidate.NumberID == request.NumberID && candidate.PoolID == request.PoolID {
+				selected = append(selected, candidate)
+			}
+		}
+		candidates = selected
+		if len(candidates) > 0 {
+			line := candidates[0]
+			switch {
+			case line.Busy:
+				writeDispatchError(c, http.StatusConflict, "number_busy", "所选主叫号码正在使用")
+				return
+			case !line.Online || line.Faulted:
+				writeDispatchError(c, http.StatusConflict, "number_unavailable", "所选主叫号码离线或线路异常")
+				return
+			case !line.Enabled:
+				writeDispatchError(c, http.StatusConflict, "number_disabled", "所选主叫号码已停用")
+				return
+			}
+		}
+	}
 	if len(candidates) == 0 {
-		writeDispatchError(c, http.StatusConflict, "no_resource", "号码池当前没有可用线路")
+		writeDispatchError(c, http.StatusConflict, "no_resource", "当前没有可分配的外呼线路")
 		return
 	}
 
 	var lastAttempt dispatchAttemptError
-	for attempt := 0; attempt < 2 && len(candidates) > 0; attempt++ {
-		reservation, reserveErr := s.dispatcher.Reserve(c.Request.Context(), dispatch.ReserveInput{
-			UserID: principal.UserID, PoolID: poolView.ID, Callee: request.Callee,
-			EnforceUserLimit: principal.Role != identity.RoleAdmin,
-		}, candidates)
+	var numberLimit *outbound.LimitedError
+	poolsByID := make(map[string]resourcecatalog.NumberPoolView, len(poolViews))
+	for _, pool := range poolViews {
+		poolsByID[pool.ID] = pool
+	}
+	candidates, err = filterDestinationCandidates(candidates, poolsByID, request.Callee)
+	if err != nil {
+		respondManagedOutboundError(c, err)
+		return
+	}
+	for preparationFailures := 0; preparationFailures < 2 && len(candidates) > 0; {
+		var reservation dispatch.Reservation
+		var reserveErr error
+		if admin {
+			reservation, reserveErr = s.dispatcher.Reserve(ctx, dispatch.ReserveInput{
+				UserID: principal.UserID, PoolID: request.PoolID, Callee: request.Callee,
+			}, candidates)
+		} else {
+			reservation, reserveErr = s.dispatcher.ReserveAutomatic(ctx, principal.UserID, request.Callee, candidates)
+		}
 		if reserveErr != nil {
+			if errors.Is(reserveErr, dispatch.ErrNoResource) && numberLimit != nil {
+				respondOutboundLimit(c, numberLimit)
+				return
+			}
 			writeDispatchReserveError(c, reserveErr)
 			return
 		}
@@ -98,7 +230,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			logger.Warn("记录线路分配审计失败", "request_id", reservation.Request.ID, "err", err)
 		}
 
-		member, found := dispatchMember(poolView, reservation.Lease.NumberID)
+		member, found := dispatchMember(poolsByID[reservation.Lease.PoolID], reservation.Lease.NumberID)
 		if !found {
 			_ = s.dispatcher.Release(c.Request.Context(), reservation.Lease.ID, "no_resource", "selected number is no longer in the pool")
 			writeDispatchError(c, http.StatusConflict, "no_resource", "已选线路不再属于该号码池")
@@ -112,16 +244,49 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			}
 			_ = s.dispatcher.Release(c.Request.Context(), reservation.Lease.ID, lastAttempt.code, lastAttempt.err.Error())
 			candidates = excludeDispatchCard(candidates, reservation.Lease.CardID)
+			preparationFailures++
 			continue
 		}
 
+		destination, err := s.currentOutboundDestination(ctx, lease.NumberID, request.Callee, member.Profile.IMSI)
+		if err != nil {
+			_ = s.dispatcher.Release(ctx, lease.ID, dispatchErrorCode(err), err.Error())
+			respondManagedOutboundError(c, err)
+			return
+		}
+
+		if !admin {
+			if err := s.billing.Capture(ctx, principal.UserID, lease.PoolID, lease.NumberID, lease.RequestID, true); err != nil {
+				_ = s.dispatcher.Release(ctx, lease.ID, "billing_denied", err.Error())
+				respondBillingError(c, err)
+				return
+			}
+		}
+
 		call, dialErr := s.phone.StartCallScoped(phone.AccessScope{UserID: principal.UserID, Administrator: admin}, phone.StartCallRequest{
-			Owner: principal.UserID, DeviceID: lease.DeviceID, Callee: request.Callee,
+			Owner: principal.UserID, DeviceID: lease.DeviceID, Callee: request.Callee, DialDestination: destination,
 			MediaID: request.MediaID, Lease: phoneLease(c), PoolID: lease.PoolID,
 			CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
 			SourceNumber: member.Number.E164, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
 		})
 		if dialErr != nil && strings.TrimSpace(call.CallID) == "" {
+			if !admin {
+				if err := s.billing.DiscardUndialed(ctx, lease.RequestID); err != nil {
+					logger.Warn("清理未拨通的计费预留失败", "request_id", lease.RequestID, "err", err)
+				}
+			}
+			var limited *outbound.LimitedError
+			if errors.As(dialErr, &limited) && limited.Reason == "source_number_daily" {
+				if err := s.dispatcher.Release(ctx, lease.ID, "call_rate_limited", dialErr.Error()); err != nil {
+					writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "释放已达额度的线路失败")
+					return
+				}
+				if numberLimit == nil || limited.RetryAfter < numberLimit.RetryAfter {
+					numberLimit = limited
+				}
+				candidates = excludeDispatchNumber(candidates, lease.NumberID)
+				continue
+			}
 			_ = s.dispatcher.Release(c.Request.Context(), lease.ID, "dial_failed", dialErr.Error())
 			writeDispatchError(c, http.StatusBadGateway, "dial_failed", dialErr.Error())
 			return
@@ -147,10 +312,14 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 		writeDispatchError(c, http.StatusBadGateway, lastAttempt.code, lastAttempt.err.Error())
 		return
 	}
-	writeDispatchError(c, http.StatusConflict, "no_resource", "号码池当前没有可用线路")
+	if numberLimit != nil {
+		respondOutboundLimit(c, numberLimit)
+		return
+	}
+	writeDispatchError(c, http.StatusConflict, "no_resource", "当前没有可分配的外呼线路")
 }
 
-func (s *Server) dispatchCandidates(ctx context.Context, pool resourcecatalog.NumberPoolView) ([]dispatch.Candidate, error) {
+func (s *Server) dispatchCandidates(ctx context.Context, pools ...resourcecatalog.NumberPoolView) ([]dispatch.Candidate, error) {
 	active, err := s.dispatcher.ActiveLeases(ctx)
 	if err != nil {
 		return nil, err
@@ -174,38 +343,48 @@ func (s *Server) dispatchCandidates(ctx context.Context, pool resourcecatalog.Nu
 	if err != nil {
 		return nil, err
 	}
-	result := make([]dispatch.Candidate, 0, len(pool.Members))
-	for _, member := range pool.Members {
-		if member.Profile == nil || member.Card == nil {
-			continue
+	learned, err := db.GetLearnedSIMPhoneNumberIndex()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]dispatch.Candidate, 0)
+	for _, pool := range pools {
+		for _, member := range pool.Members {
+			if member.Profile == nil || member.Card == nil {
+				continue
+			}
+			if learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI) != member.Number.E164 || member.Number.E164 == "" {
+				continue
+			}
+			deviceID := strings.TrimSpace(member.Card.LastDeviceID)
+			worker := s.pool.GetWorker(deviceID)
+			current := worker != nil && sameICCID(worker.CurrentICCID(), member.Profile.ICCID)
+			state, hasState := s.pool.GetVoWiFiRuntimeState(deviceID)
+			voiceReady := state.IMSReady
+			if s.pool.IsNativeVoLTE(deviceID) || s.pool.IsModemVoice(deviceID) {
+				voiceReady = true
+			}
+			status := strings.ToLower(strings.TrimSpace(member.Number.Status))
+			enabled := pool.Enabled && member.Enabled && status != "disabled" && status != "suspended"
+			if !current && member.Card.Type != resourcecatalog.CardContainerTypeEUICC {
+				enabled = false
+			}
+			busy := busyDevices[deviceID]
+			if !busy && s.voiceGW != nil && s.voiceGW.ActiveCall(deviceID) != nil {
+				busy = true
+			}
+			result = append(result, dispatch.Candidate{
+				PoolID: pool.ID, DeviceID: deviceID, CardID: member.Card.ID,
+				ProfileID: member.Profile.ID, NumberID: member.Number.ID, Priority: member.Priority,
+				Online: worker != nil && worker.GetCachedHealthy(), Enabled: enabled,
+				Faulted: hasState && !voiceReady && strings.TrimSpace(state.LastError) != "" && (state.IMSState == "failed" || state.SessionState == "error"),
+				Busy:    busy, Switching: s.pool.IsESIMSwitching(deviceID),
+				Registering:   hasState && !voiceReady && (state.IMSState == "registering" || state.Phase == "registering"),
+				AlreadyActive: current, IMSReady: voiceReady, DailyUseCount: usage[member.Card.ID],
+				LastUsedAt:    lastUsed[member.Number.ID],
+				VerifyCatalog: true,
+			})
 		}
-		deviceID := strings.TrimSpace(member.Card.LastDeviceID)
-		worker := s.pool.GetWorker(deviceID)
-		current := worker != nil && sameICCID(worker.CurrentICCID(), member.Profile.ICCID)
-		state, hasState := s.pool.GetVoWiFiRuntimeState(deviceID)
-		voiceReady := state.IMSReady
-		if s.pool.IsNativeVoLTE(deviceID) || s.pool.IsModemVoice(deviceID) {
-			voiceReady = true
-		}
-		status := strings.ToLower(strings.TrimSpace(member.Number.Status))
-		enabled := pool.Enabled && member.Enabled && status != "disabled" && status != "suspended"
-		if !current && member.Card.Type != resourcecatalog.CardContainerTypeEUICC {
-			enabled = false
-		}
-		busy := busyDevices[deviceID]
-		if !busy && s.voiceGW != nil && s.voiceGW.ActiveCall(deviceID) != nil {
-			busy = true
-		}
-		result = append(result, dispatch.Candidate{
-			PoolID: pool.ID, DeviceID: deviceID, CardID: member.Card.ID,
-			ProfileID: member.Profile.ID, NumberID: member.Number.ID, Priority: member.Priority,
-			Online: worker != nil && worker.GetCachedHealthy(), Enabled: enabled,
-			Faulted: hasState && !voiceReady && strings.TrimSpace(state.LastError) != "" && (state.IMSState == "failed" || state.SessionState == "error"),
-			Busy:    busy, Switching: s.pool.IsESIMSwitching(deviceID),
-			Registering:   hasState && !voiceReady && (state.IMSState == "registering" || state.Phase == "registering"),
-			AlreadyActive: current, IMSReady: voiceReady, DailyUseCount: usage[member.Card.ID],
-			LastUsedAt: lastUsed[member.Number.ID],
-		})
 	}
 	return result, nil
 }
@@ -350,6 +529,16 @@ func excludeDispatchCard(candidates []dispatch.Candidate, cardID string) []dispa
 	return result
 }
 
+func excludeDispatchNumber(candidates []dispatch.Candidate, numberID string) []dispatch.Candidate {
+	result := candidates[:0]
+	for _, candidate := range candidates {
+		if candidate.NumberID != numberID {
+			result = append(result, candidate)
+		}
+	}
+	return result
+}
+
 func sameICCID(left, right string) bool {
 	normalize := func(value string) string {
 		value = strings.TrimSpace(value)
@@ -363,7 +552,7 @@ func writeDispatchReserveError(c *gin.Context, err error) {
 	case errors.Is(err, dispatch.ErrActiveUserLease):
 		writeDispatchError(c, http.StatusConflict, "user_busy", "当前账户已有进行中的通话")
 	case errors.Is(err, dispatch.ErrNoResource):
-		writeDispatchError(c, http.StatusConflict, "no_resource", "号码池当前没有可用线路")
+		writeDispatchError(c, http.StatusConflict, "no_resource", "当前没有可分配的外呼线路")
 	default:
 		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "线路分配失败")
 	}

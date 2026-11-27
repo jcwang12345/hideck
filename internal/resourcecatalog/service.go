@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -73,11 +74,17 @@ func (s *Service) SyncObservation(ctx context.Context, observation CardObservati
 		if err != nil {
 			return err
 		}
-		if err := syncContainer(tx, &container, normalized); err != nil {
-			return err
-		}
-		if err := syncProfiles(tx, container.ID, normalized); err != nil {
-			return err
+		// A partial primary-slot observation can reuse a known eUICC while its
+		// inventory reloads. Keep the verified locator and full profile list.
+		keepCachedEUICC := normalized.eid == "" && container.EID != nil &&
+			container.LocatorID != nil && *container.LocatorID != normalized.locatorID
+		if !keepCachedEUICC {
+			if err := syncContainer(tx, &container, normalized); err != nil {
+				return err
+			}
+			if err := syncProfiles(tx, container.ID, normalized); err != nil {
+				return err
+			}
 		}
 		loaded, err := loadContainer(tx, container.ID)
 		if err != nil {
@@ -238,7 +245,36 @@ func resolveContainer(tx *gorm.DB, observation normalizedObservation) (CardConta
 	if found {
 		return container, nil
 	}
-	return CardContainer{ID: deterministicID("locator", observation.locatorID)}, nil
+	id := deterministicID("locator", observation.locatorID)
+	previous, found, err := findContainer(tx, "id = ?", id)
+	if err != nil {
+		return CardContainer{}, err
+	}
+	if !found {
+		return CardContainer{ID: id}, nil
+	}
+
+	// A container promoted from this locator to an EID keeps its original
+	// primary key. Reuse it only with evidence of the same live profile.
+	if previous.EID != nil && previous.LocatorID != nil && previous.LastDeviceID == observation.DeviceID &&
+		observation.isdrAID == "" && !observation.PhysicalUICCConfirmed &&
+		len(observation.profiles) == 1 && observation.profiles[0].Active {
+		iccid := canonicalVoiceICCID(observation.profiles[0].ICCID)
+		var activeICCIDs []string
+		if err := tx.Model(&SubscriptionProfile{}).
+			Where("card_container_id = ? AND present = ? AND active = ?", previous.ID, true, true).
+			Pluck("iccid", &activeICCIDs).Error; err != nil {
+			return CardContainer{}, err
+		}
+		for _, active := range activeICCIDs {
+			if iccid != "" && iccid == canonicalVoiceICCID(active) {
+				return previous, nil
+			}
+		}
+	}
+	// A different card can claim the now-vacant locator without taking the
+	// previous card's ID or its number and pool bindings.
+	return CardContainer{ID: uuid.NewString()}, nil
 }
 
 func findUniqueContainerByObservedProfile(tx *gorm.DB, observation normalizedObservation) (CardContainer, bool, error) {

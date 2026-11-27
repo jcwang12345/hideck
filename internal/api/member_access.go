@@ -28,9 +28,10 @@ var memberRouteAllowlist = map[memberRouteKey]struct{}{
 	{http.MethodGet, "/api/settings/password"}:  {},
 	{http.MethodPost, "/api/settings/password"}: {},
 
-	{http.MethodGet, "/api/number-pools"}:         {},
-	{http.MethodGet, "/api/call-records"}:         {},
-	{http.MethodPost, "/api/phone/call-requests"}: {},
+	{http.MethodGet, "/api/number-pools"}:          {},
+	{http.MethodGet, "/api/call-records"}:          {},
+	{http.MethodGet, "/api/phone/dispatch-status"}: {},
+	{http.MethodPost, "/api/phone/call-requests"}:  {},
 
 	{http.MethodPost, "/api/phone/media"}:                 {},
 	{http.MethodDelete, "/api/phone/media/:media_id"}:     {},

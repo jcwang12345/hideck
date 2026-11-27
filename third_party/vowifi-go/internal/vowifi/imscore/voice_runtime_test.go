@@ -38,10 +38,10 @@ func TestRegisteredSIPDialogProfileUsesNegotiatedIdentityAndBinding(t *testing.T
 	if profile.Transport != "tcp" {
 		t.Fatalf("TCP IPsec transport = %q", profile.Transport)
 	}
-	if profile.LocalAddress != "[2001:db8::10]:50309" || profile.ContactURI != "sip:binding-uuid@[2001:db8::10]:48554;ob" {
+	if profile.LocalAddress != "[2001:db8::10]:50309" || profile.ContactURI != "sip:binding-uuid@[2001:db8::10]:48554;transport=tcp;ob" {
 		t.Fatalf("TCP Via/Contact = local %q contact %q, want Via=port-c Contact=port-s", profile.LocalAddress, profile.ContactURI)
 	}
-	wantContact := `<sip:binding-uuid@[2001:db8::10]:48554;ob>;+g.3gpp.accesstype="wlan1";audio`
+	wantContact := `<sip:binding-uuid@[2001:db8::10]:48554;transport=tcp;ob>;+g.3gpp.accesstype="wlan1";audio;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"`
 	if profile.ContactHeader != wantContact {
 		t.Fatalf("Contact = %q, want %q", profile.ContactHeader, wantContact)
 	}
@@ -56,6 +56,41 @@ func TestRegisteredSIPDialogProfileUsesNegotiatedIdentityAndBinding(t *testing.T
 	}
 	if nextProfile.InitialCSeq != 7 {
 		t.Fatalf("next registered CSeq = %d, want 7", nextProfile.InitialCSeq)
+	}
+}
+
+func TestRegisteredSIPDialogProfileProtectedTCPViaUsesPortS(t *testing.T) {
+	for _, identity := range []string{
+		"sip:+601100000001@yes.my",
+		"sip:+447400000001@tslt.mvno.ims.ee.co.uk",
+	} {
+		t.Run(identity, func(t *testing.T) {
+			client, server := net.Pipe()
+			t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+			service := &Service{
+				cfg: &IMSConfig{
+					Domain: "ims.mnc152.mcc502.3gppnetwork.org", LocalIP: net.ParseIP("2001:db8::10"),
+				},
+				regState: regRegistered, registrationTCP: client, registrationTCPProtected: true,
+				protectedClientPort: 33221, protectedServerPort: 56761,
+				regSession: &registerSession{
+					contactUser: "binding", cseq: 3,
+					publicID: identity,
+					security: &securityAgreement{verifyHeader: "ipsec-3gpp;alg=hmac-sha-1-96"},
+				},
+			}
+
+			profile, err := service.RegisteredSIPDialogProfile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if profile.LocalAddress != "[2001:db8::10]:56761" || profile.Transport != "tcp" {
+				t.Fatalf("Via = %q/%q, want port-s over TCP", profile.LocalAddress, profile.Transport)
+			}
+			if route := service.registeredSIPRouteLocked(); route.clientAddress != "[2001:db8::10]:33221" {
+				t.Fatalf("TCP client address = %q, want port-c", route.clientAddress)
+			}
+		})
 	}
 }
 
@@ -83,7 +118,7 @@ func TestRegisteredSIPDialogProfileUDPViaUsesPortS(t *testing.T) {
 	if profile.LocalAddress != "192.0.2.10:48554" {
 		t.Fatalf("UDP Via sent-by = %q, want port-s", profile.LocalAddress)
 	}
-	if profile.ContactURI != "sip:binding@192.0.2.10:48554;ob" {
+	if profile.ContactURI != "sip:binding@192.0.2.10:48554;transport=udp;ob" {
 		t.Fatalf("UDP Contact = %q, want port-s", profile.ContactURI)
 	}
 }

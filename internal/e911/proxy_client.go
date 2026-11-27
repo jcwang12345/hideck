@@ -67,5 +67,16 @@ func redactProxyError(err error, proxy *runtimehost.ProxyConfig) error {
 			message = strings.ReplaceAll(message, secret, "[redacted]")
 		}
 	}
-	return errors.New(message)
+	if message == err.Error() {
+		return err
+	}
+	return redactedProxyError{message: message, cause: err}
 }
+
+type redactedProxyError struct {
+	message string
+	cause   error
+}
+
+func (e redactedProxyError) Error() string { return e.message }
+func (e redactedProxyError) Unwrap() error { return e.cause }

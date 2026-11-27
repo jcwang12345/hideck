@@ -365,32 +365,28 @@ func sanitizeVoicePhone(phone string) string {
 	return sanitized.String()
 }
 
-func buildIMSCalledPartyURI(phone, publicIdentity, fallbackDomain string) string {
+func buildIMSCalledPartyURI(phone, publicIdentity, homeDomain string) string {
 	digits := sanitizeVoicePhone(phone)
 	if digits == "" {
 		return ""
 	}
-	user := digits
-	normalized := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(phone), "tel:"))
-	if strings.HasPrefix(normalized, "+") {
-		user = "+" + digits
-	}
+	homeDomain = strings.TrimSpace(homeDomain)
 	domain := publicIdentityDomain(publicIdentity)
 	if domain == "" {
-		domain = strings.TrimSpace(fallbackDomain)
+		domain = homeDomain
 	}
 	if domain == "" {
 		return ""
 	}
-	uri := "sip:" + user + "@" + domain + ";user=phone"
-	// TS 24.229 5.1.2A.1.1: a local number (no leading +) must carry
-	// phone-context. The home network domain is the specified value.
-	if !strings.HasPrefix(normalized, "+") {
-		if context := strings.TrimSpace(domain); context != "" {
-			uri += ";phone-context=" + context
-		}
+	normalized := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(phone), "tel:"))
+	if strings.HasPrefix(normalized, "+") {
+		return "sip:+" + digits + "@" + domain + ";user=phone"
 	}
-	return uri
+	if homeDomain == "" {
+		homeDomain = domain
+	}
+	// IR.92 §2.2.3.2 puts the home network phone-context in the SIP user part.
+	return "sip:" + digits + ";phone-context=" + homeDomain + "@" + domain + ";user=phone"
 }
 
 func publicIdentityDomain(identity string) string {

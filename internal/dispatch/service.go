@@ -20,6 +20,7 @@ var (
 )
 
 const defaultRemoteDeclineThreshold = 3
+const DirectPoolPrefix = "__direct__:"
 
 type Candidate struct {
 	PoolID        string
@@ -38,6 +39,7 @@ type Candidate struct {
 	IMSReady      bool
 	DailyUseCount int64
 	LastUsedAt    time.Time
+	VerifyCatalog bool
 }
 
 type ReserveInput struct {
@@ -108,11 +110,23 @@ func Migrate(database *gorm.DB) error {
 }
 
 func (s *Service) Reserve(ctx context.Context, input ReserveInput, candidates []Candidate) (Reservation, error) {
-	input.UserID = strings.TrimSpace(input.UserID)
 	input.PoolID = strings.TrimSpace(input.PoolID)
+	if input.PoolID == "" {
+		return Reservation{}, errors.New("dispatch: pool is required")
+	}
+	return s.reserve(ctx, input, candidates)
+}
+
+// ReserveAutomatic ranks candidates from the caller's authorized pools together.
+func (s *Service) ReserveAutomatic(ctx context.Context, userID, callee string, candidates []Candidate) (Reservation, error) {
+	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates)
+}
+
+func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []Candidate) (Reservation, error) {
+	input.UserID = strings.TrimSpace(input.UserID)
 	input.Callee = strings.TrimSpace(input.Callee)
-	if input.UserID == "" || input.PoolID == "" || input.Callee == "" {
-		return Reservation{}, errors.New("dispatch: user, pool and callee are required")
+	if input.UserID == "" || input.Callee == "" {
+		return Reservation{}, errors.New("dispatch: user and callee are required")
 	}
 	now := s.now()
 	request := CallRequest{
@@ -137,8 +151,21 @@ func (s *Service) Reserve(ctx context.Context, input ReserveInput, candidates []
 			}
 		}
 		for _, candidate := range ranked {
+			if candidate.VerifyCatalog {
+				var count int64
+				query := tx.Table("resource_phone_numbers").Where("id = ? AND subscription_profile_id = ?", candidate.NumberID, candidate.ProfileID)
+				if !strings.HasPrefix(candidate.PoolID, DirectPoolPrefix) {
+					query = query.Where("EXISTS (SELECT 1 FROM resource_number_pools WHERE id = ?)", candidate.PoolID)
+				}
+				if err := query.Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					continue
+				}
+			}
 			lease := ResourceLease{
-				ID: uuid.NewString(), RequestID: request.ID, UserID: input.UserID, PoolID: input.PoolID,
+				ID: uuid.NewString(), RequestID: request.ID, UserID: input.UserID, PoolID: candidate.PoolID,
 				DeviceID: candidate.DeviceID, CardID: candidate.CardID, ProfileID: candidate.ProfileID,
 				NumberID: candidate.NumberID, State: LeaseReserved, Version: 1,
 				EnforceUserLimit: input.EnforceUserLimit, AcquiredAt: now, HeartbeatAt: now,
@@ -151,6 +178,7 @@ func (s *Service) Reserve(ctx context.Context, input ReserveInput, candidates []
 				return err
 			}
 			reserved = lease
+			request.PoolID = lease.PoolID
 			request.State = RequestAllocated
 			request.LeaseID = lease.ID
 			request.SelectedDeviceID = lease.DeviceID
@@ -223,7 +251,8 @@ func (s *Service) rankCandidates(ctx context.Context, poolID string, candidates 
 	}
 	ranked := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if strings.TrimSpace(candidate.PoolID) != poolID || !validCandidate(candidate) {
+		candidate.PoolID = strings.TrimSpace(candidate.PoolID)
+		if candidate.PoolID == "" || (poolID != "" && candidate.PoolID != poolID) || !validCandidate(candidate) {
 			continue
 		}
 		if _, blocked := disabled[candidate.CardID]; blocked {

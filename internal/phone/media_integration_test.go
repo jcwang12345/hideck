@@ -62,9 +62,13 @@ func testWebRTCBridge(t *testing.T, imsCodec string, imsPayloadType uint8) {
 	for index := range browserPayload {
 		browserPayload[index] = byte(index)
 	}
-	if err := browserTrack.WriteRTP(&rtp.Packet{Header: rtp.Header{
+	browserPacket := &rtp.Packet{Header: rtp.Header{
 		Version: 2, PayloadType: 0, SequenceNumber: 30, Timestamp: 480, SSRC: 0x1010,
-	}, Payload: browserPayload}); err != nil {
+	}, Payload: browserPayload}
+	if err := browserPacket.SetExtension(3, []byte{0x12, 0x34}); err != nil {
+		t.Fatal(err)
+	}
+	if err := browserTrack.WriteRTP(browserPacket); err != nil {
 		t.Fatal(err)
 	}
 	toIMS := readUDPRTP(t, ims)
@@ -73,6 +77,9 @@ func testWebRTCBridge(t *testing.T, imsCodec string, imsPayloadType uint8) {
 	}
 	if got, want := toIMS.Payload[42], browserToIMSSample(browserPayload[42], imsCodec); got != want {
 		t.Fatalf("browser->IMS payload = %#x, want %#x", got, want)
+	}
+	if toIMS.Extension || toIMS.Padding {
+		t.Fatalf("browser RTP framing leaked into the IMS transfer: %+v", toIMS.Header)
 	}
 
 	mediaAddress, err := parseRTPEndpoint(session.PlainSDP())

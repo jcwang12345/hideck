@@ -27,6 +27,15 @@ outbound_limits:
     interval_seconds: 5
     per_hour: 30
     per_day: 100
+  # 启用后，外呼按确认的主叫号码和自然日计次，替代上面的 SIM 滚动外呼限制。
+  # call_number_daily:
+  #   per_day: 100
+  #   timezone: Asia/Shanghai
+  # 禁发时段采用指定时区的当地时间，起点包含，终点不包含。
+  # sms_quiet_hours:
+  #   timezone: America/New_York
+  #   start_hour: 8
+  #   end_hour: 21
   # 按卡覆盖：键必须是加引号的 ICCID，未写字段继承全局配置。
   cards: {}
   # cards:

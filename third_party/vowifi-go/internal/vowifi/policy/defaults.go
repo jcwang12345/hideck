@@ -12,7 +12,7 @@ const (
 	defaultTemporaryRetrySeconds = 60
 	defaultSupportedHeader       = "path,sec-agree,outbound"
 	defaultAllowHeader           = "OPTIONS, NOTIFY, INVITE, ACK, BYE, CANCEL, UPDATE, PRACK, REFER, INFO, MESSAGE"
-	defaultVoiceSupportedHeader  = "100rel, timer, replaces, norefersub, early-session"
+	defaultVoiceSupportedHeader  = "100rel, timer, replaces, norefersub"
 	defaultVoiceAllowHeader      = "OPTIONS, NOTIFY, INVITE, ACK, BYE, CANCEL, UPDATE, PRACK, REFER, INFO, MESSAGE"
 	defaultVoiceAcceptContact    = `*;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"`
 	defaultVoicePreferredService = "urn:urn-7:3gpp-service.ims.icsi.mmtel"

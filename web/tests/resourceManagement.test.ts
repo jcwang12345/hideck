@@ -10,8 +10,7 @@ import {
   dispatchPolicyError,
   e164Error,
   passwordError,
-  validatePoolMembers,
-  validatePoolUsers
+  validatePoolMembers
 } from '../src/utils/resourceManagement'
 
 test('E.164 validation accepts canonical international numbers only', () => {
@@ -23,7 +22,7 @@ test('E.164 validation accepts canonical international numbers only', () => {
   assert.match(e164Error('+1234567890123456'), /E\.164/)
 })
 
-test('pool member and user grants reject duplicate or invalid replacements', () => {
+test('pool members reject duplicate or invalid replacements', () => {
   assert.equal(validatePoolMembers([{ phone_number_id: 'n-1', priority: 0, weight: 1 }]), '')
   assert.match(validatePoolMembers([
     { phone_number_id: 'n-1', priority: 0, weight: 1 },
@@ -31,8 +30,6 @@ test('pool member and user grants reject duplicate or invalid replacements', () 
   ]), /重复/)
   assert.match(validatePoolMembers([{ phone_number_id: 'n-1', priority: -1, weight: 1 }]), /优先级/)
   assert.match(validatePoolMembers([{ phone_number_id: 'n-1', priority: 0, weight: 0 }]), /权重/)
-  assert.equal(validatePoolUsers([{ user_id: 'u-1' }]), '')
-  assert.match(validatePoolUsers([{ user_id: 'u-1' }, { user_id: 'u-1' }]), /重复/)
 })
 
 test('dispatch policy defaults preserve whole-card Shanghai next-day recovery', () => {

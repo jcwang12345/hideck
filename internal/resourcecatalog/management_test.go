@@ -73,6 +73,61 @@ func TestReplacePoolMembersIsAtomicAndAudited(t *testing.T) {
 	}
 }
 
+func TestIncomingNumberAccessRequiresMatchingLiveProfileAndGrant(t *testing.T) {
+	service := newTestService(t)
+	ctx := t.Context()
+	const iccid, imsi = "89010001", "310260100000001"
+	card, err := service.SyncObservation(ctx, CardObservation{
+		StableContainerKey: "reader/slot", CardPresent: true, PhysicalUICCConfirmed: true,
+		ProfilesComplete: true, Profiles: []ProfileObservation{{ICCID: iccid, IMSI: imsi, Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := service.CreateNumberPool(ctx, "admin", CreateNumberPoolInput{Name: "Inbound"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(value string) PhoneNumber {
+		t.Helper()
+		number, err := service.UpsertPhoneNumber(ctx, "admin", PhoneNumberInput{
+			SubscriptionProfileID: card.Profiles[0].ID, E164: value,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return number
+	}
+	number := add("+12025550123")
+	if _, err := service.ReplacePoolMembers(ctx, "admin", pool.ID, []PoolMemberInput{{PhoneNumberID: number.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ReplacePoolUsers(ctx, "admin", pool.ID, []PoolUserInput{{UserID: "member"}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(user, card, destination string, want bool) {
+		t.Helper()
+		got, err := service.CanReceiveIncoming(ctx, user, card, destination)
+		if err != nil || got != want {
+			t.Fatalf("incoming access for %s/%s: allowed=%v err=%v want=%v", user, destination, got, err, want)
+		}
+	}
+	check("member", iccid, "sip:%2B12025550123@ims.invalid;user=phone", true)
+	check("member", iccid, "tel:2025550123", true)
+	check("member", iccid, imsi+"@ims.invalid", true)
+	check("member", iccid, "tel:+12025550124", false)
+	check("other", iccid, "tel:+12025550123", false)
+	check("member", "wrong-card", "tel:+12025550123", false)
+	add("+12025550124")
+	check("member", iccid, imsi+"@ims.invalid", false)
+	check("member", iccid, "", false)
+	check("member", iccid, "tel:+12025550123", true)
+	if _, err := service.ReplacePoolUsers(ctx, "admin", pool.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("member", iccid, "tel:+12025550123", false)
+}
+
 func TestPhoneNumberRequiresE164AndPolicyJSON(t *testing.T) {
 	service := newTestService(t)
 	ctx := context.Background()

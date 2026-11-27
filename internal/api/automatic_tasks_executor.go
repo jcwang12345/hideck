@@ -36,6 +36,11 @@ func (e *automaticTaskExecutor) Execute(
 	if e == nil || e.server == nil || e.server.pool == nil {
 		return "", errors.New("device pool is unavailable")
 	}
+	if task.TaskType == automation.TaskTypeSMS {
+		if err := e.server.pool.CheckSMSWindow(); err != nil {
+			return "", automation.Permanent(err)
+		}
+	}
 	worker := e.server.pool.GetWorker(task.DeviceID)
 	if worker == nil {
 		return "", fmt.Errorf("device %s is offline", task.DeviceID)
@@ -308,6 +313,10 @@ func (e *automaticTaskExecutor) executeCall(
 	if outbound == nil {
 		return "", automation.Permanent(errors.New("call resource lease is unavailable"))
 	}
+	destination, err := e.server.managedOutboundDestination(ctx, outbound)
+	if err != nil {
+		return "", automation.Permanent(err)
+	}
 	callID := fmt.Sprintf("automatic-%d-%s", task.ID, uuid.NewString())
 	if err := e.server.bindManagedOutbound(ctx, outbound, callID); err != nil {
 		return "", automation.Permanent(fmt.Errorf("bind automatic call: %w", err))
@@ -320,7 +329,7 @@ func (e *automaticTaskExecutor) executeCall(
 			return "", errors.New("VoWiFi voice gateway is unavailable")
 		}
 		result, err := e.server.simulateCall(ctx, task.DeviceID, voicehost.SimulateCallRequest{
-			Callee: task.Payload.Phone, HoldSeconds: task.Payload.HoldSeconds,
+			Callee: destination, HoldSeconds: task.Payload.HoldSeconds,
 		})
 		if err != nil {
 			_ = finish(dispatch.OutcomeNetworkFailed, err.Error())
@@ -346,7 +355,7 @@ func (e *automaticTaskExecutor) executeCall(
 		_ = finish(dispatch.OutcomeNetworkFailed, "cellular calling requires an AT modem channel")
 		return "", errors.New("cellular calling requires an AT modem channel")
 	}
-	if err := e.server.pool.DialAuthorizedCellularCall(ctx, worker, task.Payload.Phone); err != nil {
+	if err := e.server.pool.DialAuthorizedCellularCall(ctx, worker, destination); err != nil {
 		_ = finish(dispatch.OutcomeNetworkFailed, err.Error())
 		return "", automation.Permanent(err)
 	}

@@ -45,7 +45,7 @@ func newResourceAPITest(t *testing.T) resourceAPITest {
 		&resourcecatalog.PhoneNumber{}, &resourcecatalog.NumberPool{},
 		&resourcecatalog.NumberPoolMember{}, &resourcecatalog.NumberPoolUser{},
 		&resourcecatalog.DispatchPolicy{}, &resourcecatalog.AuditEvent{},
-		&db.VoiceCallRecord{},
+		&db.VoiceCallRecord{}, &db.SIMSubscription{}, &db.PendingPhoneNumber{},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,111 @@ func newResourceAPITest(t *testing.T) resourceAPITest {
 	// conflicts when resource routes are registered in the production group.
 	api.GET("/cards/:iccid/policy", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	server.registerResourceRoutes(api)
+	server.registerIdentityAdminRoutes(api.Group("/admin", RequireRole(identity.RoleAdmin)))
 	return resourceAPITest{server: server, router: router, db: database, admin: admin, member: member}
+}
+
+func TestResourceDeletionProtectsReferencesAndPreservesHistory(t *testing.T) {
+	test := newResourceAPITest(t)
+	ctx := t.Context()
+	catalog := test.server.resourceCatalog
+	pool, err := catalog.CreateNumberPool(ctx, test.admin.ID, resourcecatalog.CreateNumberPoolInput{Name: "QA delete pool"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := catalog.UpsertPhoneNumber(ctx, test.admin.ID, resourcecatalog.PhoneNumberInput{E164: "+12025550142"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.ReplacePoolMembers(ctx, test.admin.ID, pool.ID, []resourcecatalog.PoolMemberInput{{PhoneNumberID: number.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.ReplacePoolUsers(ctx, test.admin.ID, pool.ID, []resourcecatalog.PoolUserInput{{UserID: test.member.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := catalog.UpsertDispatchPolicy(ctx, test.admin.ID, resourcecatalog.DispatchPolicyInput{
+		NumberPoolID: pool.ID, Name: "QA delete policy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest := func(role, path string, status int) {
+		t.Helper()
+		response := resourceRequest(test.router, role, http.MethodDelete, "/api"+path, "")
+		if response.Code != status {
+			t.Fatalf("DELETE %s as %s: got %d, want %d, body=%s", path, role, response.Code, status, response.Body.String())
+		}
+	}
+	poolPath := "/number-pools/" + pool.ID
+	numberPath := "/phone-numbers/" + number.ID
+	policyPath := "/dispatch-policies/" + policy.ID
+	memberPath := "/admin/users/" + test.member.ID + "/account"
+	for _, path := range []string{poolPath, numberPath, policyPath, memberPath} {
+		deleteRequest("member", path, http.StatusForbidden)
+	}
+	deleteRequest("admin", "/admin/users/"+test.admin.ID+"/account", http.StatusConflict)
+	deleteRequest("admin", numberPath, http.StatusConflict)
+	deleteRequest("admin", poolPath, http.StatusConflict)
+
+	if err := test.db.AutoMigrate(&db.AutomaticTaskRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	task := db.AutomaticTaskRecord{Enabled: true, Trigger: "remote_decline_threshold", TriggerPoolID: pool.ID}
+	if err := test.db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest("admin", policyPath, http.StatusConflict)
+	if err := test.db.Model(&task).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest("admin", policyPath, http.StatusNoContent)
+	deleteRequest("admin", poolPath, http.StatusConflict)
+	if err := test.db.Delete(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	reservation, err := test.server.dispatcher.Reserve(ctx, dispatch.ReserveInput{
+		PoolID: pool.ID, Callee: "+12025550148", UserID: test.member.ID,
+	}, []dispatch.Candidate{{
+		PoolID: pool.ID, CardID: "card", ProfileID: "profile", DeviceID: "wwan0", NumberID: number.ID,
+		Online: true, Enabled: true, IMSReady: true, AlreadyActive: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest("admin", poolPath, http.StatusConflict)
+	deleteRequest("admin", memberPath, http.StatusConflict)
+	if _, err := catalog.ReplacePoolMembers(ctx, test.admin.ID, pool.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest("admin", numberPath, http.StatusConflict)
+	if err := test.server.dispatcher.Release(ctx, reservation.Lease.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest("admin", memberPath, http.StatusNoContent)
+	deleteRequest("admin", memberPath, http.StatusNotFound)
+	var grants int64
+	if err := test.db.Model(&resourcecatalog.NumberPoolUser{}).Where("user_id = ?", test.member.ID).Count(&grants).Error; err != nil || grants != 0 {
+		t.Fatalf("deleted user's grants: %d, %v", grants, err)
+	}
+	if _, err := catalog.ReplacePoolMembers(ctx, test.admin.ID, pool.ID, []resourcecatalog.PoolMemberInput{{PhoneNumberID: number.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	deleteRequest("admin", poolPath, http.StatusNoContent)
+	if _, err := catalog.GetPhoneNumber(ctx, number.ID); err != nil {
+		t.Fatalf("pool deletion removed the number: %v", err)
+	}
+	deleteRequest("admin", numberPath, http.StatusNoContent)
+	deleteRequest("admin", numberPath, http.StatusNotFound)
+	if err := test.db.First(&dispatch.CallRequest{}, "id = ?", reservation.Request.ID).Error; err != nil {
+		t.Fatalf("deletion removed call history: %v", err)
+	}
+	var audits int64
+	if err := test.db.Model(&resourcecatalog.AuditEvent{}).Where("action IN ?", []string{
+		"number_pool.deleted", "phone_number.deleted", "dispatch_policy.deleted", "user.deleted",
+	}).Count(&audits).Error; err != nil || audits != 4 {
+		t.Fatalf("deletion audit count=%d, error=%v", audits, err)
+	}
 }
 
 func resourceRequest(router http.Handler, principal, method, path, body string) *httptest.ResponseRecorder {
@@ -117,7 +221,8 @@ func TestResourceRoutesEnforceRBACAndNumberPoolScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := test.server.resourceCatalog.CreateNumberPool(ctx, test.admin.ID, resourcecatalog.CreateNumberPoolInput{Name: "admin only"}); err != nil {
+	privatePool, err := test.server.resourceCatalog.CreateNumberPool(ctx, test.admin.ID, resourcecatalog.CreateNumberPoolInput{Name: "admin only"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := test.server.resourceCatalog.ReplacePoolUsers(ctx, test.admin.ID, first.ID, []resourcecatalog.PoolUserInput{{UserID: test.member.ID}}); err != nil {
@@ -153,7 +258,6 @@ func TestResourceRoutesEnforceRBACAndNumberPoolScope(t *testing.T) {
 	if len(memberPayload.Pools) != 1 || memberPayload.Pools[0].ID != first.ID {
 		t.Fatalf("member pools=%+v", memberPayload.Pools)
 	}
-
 	adminList := resourceRequest(test.router, "admin", http.MethodGet, "/api/number-pools", "")
 	var adminPayload struct {
 		Pools []resourcecatalog.NumberPool `json:"number_pools"`
@@ -163,6 +267,9 @@ func TestResourceRoutesEnforceRBACAndNumberPoolScope(t *testing.T) {
 	}
 	if len(adminPayload.Pools) != 2 {
 		t.Fatalf("admin pools=%+v", adminPayload.Pools)
+	}
+	if adminPayload.Pools[0].ID != privatePool.ID && adminPayload.Pools[1].ID != privatePool.ID {
+		t.Fatalf("admin cannot see the private pool: %+v", adminPayload.Pools)
 	}
 	cards := resourceRequest(test.router, "admin", http.MethodGet, "/api/cards", "")
 	if cards.Code != http.StatusOK || !strings.Contains(cards.Body.String(), `"card_type":"unknown"`) {
@@ -285,6 +392,124 @@ func TestCardDailyDisableEnableAndStatsMapping(t *testing.T) {
 	}
 }
 
+func TestNumberInventoryUsesCurrentSIMInsteadOfHistoricalVerification(t *testing.T) {
+	fixture := newResourceAPITest(t)
+	ctx := t.Context()
+	catalog := fixture.server.resourceCatalog
+	pool := device.NewPool(&config.Config{})
+	fixture.server.pool = pool
+	t.Cleanup(func() { _ = pool.Shutdown() })
+
+	const liveICCID, oldICCID, offlineICCID = "8901000000000000001", "8901000000000000002", "8901000000000000003"
+	pool.AttachWorkerWithSMSIdentityForTest(&device.Worker{
+		ID: "inventory-dev", Config: config.DeviceConfig{Name: "语音设备"},
+	}, device.SMSIdentity{ICCID: liveICCID})
+	card, err := catalog.SyncObservation(ctx, resourcecatalog.CardObservation{
+		StableContainerKey: "inventory-dev/primary", DeviceID: "inventory-dev",
+		CardPresent: true, PhysicalUICCConfirmed: true, ProfilesComplete: true,
+		// Deliberately keep the stale Profile marked active in the catalog.
+		Profiles: []resourcecatalog.ProfileObservation{{ICCID: oldICCID, Active: true}, {ICCID: liveICCID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineCard, err := catalog.SyncObservation(ctx, resourcecatalog.CardObservation{
+		StableContainerKey: "offline-inventory/primary", DeviceID: "offline-inventory",
+		CardPresent: true, ProfilesComplete: true,
+		Profiles: []resourcecatalog.ProfileObservation{{ICCID: offlineICCID, Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbers := map[string]string{liveICCID: "+12025550131", oldICCID: "+12025550132", offlineICCID: "+12025550133"}
+	for _, profile := range append(card.Profiles, offlineCard.Profiles...) {
+		e164 := numbers[profile.ICCID]
+		if err := fixture.db.Create(&db.PendingPhoneNumber{ICCID: profile.ICCID, PhoneNumber: e164}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := catalog.UpsertPhoneNumber(ctx, fixture.admin.ID, resourcecatalog.PhoneNumberInput{
+			SubscriptionProfileID: profile.ID, E164: e164, Status: "available",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := resourceRequest(fixture.router, "admin", http.MethodGet, "/api/phone-numbers", "")
+	var result struct {
+		PhoneNumbers []struct {
+			E164           string
+			Status         string
+			DeviceVerified bool   `json:"device_verified"`
+			DeviceStatus   string `json:"device_status"`
+			DeviceID       string `json:"device_id"`
+			DeviceName     string `json:"device_name"`
+		} `json:"phone_numbers"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || res.Code != http.StatusOK || len(result.PhoneNumbers) != len(numbers) {
+		t.Fatalf("phone number list: %d %s (%v)", res.Code, res.Body.String(), err)
+	}
+	want := map[string]struct{ status, id, name string }{
+		numbers[liveICCID]:    {"current", "inventory-dev", "语音设备"},
+		numbers[oldICCID]:     {"not_present", "inventory-dev", "语音设备"},
+		numbers[offlineICCID]: {"offline", "offline-inventory", ""},
+	}
+	for _, row := range result.PhoneNumbers {
+		expected := want[row.E164]
+		if row.Status != "available" || !row.DeviceVerified || row.DeviceStatus != expected.status ||
+			row.DeviceID != expected.id || row.DeviceName != expected.name {
+			t.Errorf("phone number list row: %+v, wanted device %+v", row, expected)
+		}
+	}
+}
+
+func TestPhoneNumberCallingCodeSettings(t *testing.T) {
+	test := newResourceAPITest(t)
+	ctx := t.Context()
+	card, err := test.server.resourceCatalog.SyncObservation(ctx, resourcecatalog.CardObservation{
+		StableContainerKey: "calling-code-test", DeviceID: "wwan0", CardPresent: true, ProfilesComplete: true,
+		Profiles: []resourcecatalog.ProfileObservation{{ICCID: "8901001", IMSI: "310260000000001", Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := test.db.Create(&db.SIMSubscription{IMSI: "310260000000001", CurrentICCID: "8901001", PhoneNumber: "+12025550100"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	profileBody := `"subscription_profile_id":"` + card.Profiles[0].ID + `"`
+	create := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{`+profileBody+`,"allowed_calling_codes":[" +44 ","+1","+1"]}`)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", create.Code, create.Body.String())
+	}
+	var payload struct {
+		Number resourcecatalog.PhoneNumber `json:"phone_number"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	idBody := `"id":"` + payload.Number.ID + `"`
+	for _, tt := range []struct {
+		name, principal, body, codes string
+		status                       int
+	}{
+		{"member denied", "member", idBody + `,"allowed_calling_codes":[]`, "+1,+44", http.StatusForbidden},
+		{"unassigned calling code", "admin", idBody + `,"allowed_calling_codes":["+999"]`, "+1,+44", http.StatusBadRequest},
+		{"omitted in update", "admin", idBody + `,"label":"test"`, "+1,+44", http.StatusOK},
+		{"omitted in reimport", "admin", profileBody, "+1,+44", http.StatusCreated},
+		{"explicit update", "admin", idBody + `,"allowed_calling_codes":["+852"]`, "+852", http.StatusOK},
+		{"clear on reimport", "admin", profileBody + `,"allowed_calling_codes":[]`, "", http.StatusCreated},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			response := resourceRequest(test.router, tt.principal, http.MethodPost, "/api/phone-numbers", `{`+tt.body+`}`)
+			if response.Code != tt.status {
+				t.Fatalf("status = %d, want %d, body = %s", response.Code, tt.status, response.Body.String())
+			}
+			stored, err := test.server.resourceCatalog.GetPhoneNumber(ctx, payload.Number.ID)
+			if got := strings.Join(stored.AllowedCallingCodes, ","); err != nil || got != tt.codes {
+				t.Fatalf("stored calling codes = %q, err = %v, want %q", got, err, tt.codes)
+			}
+		})
+	}
+}
+
 func TestResourceMutationValidationAndAudit(t *testing.T) {
 	test := newResourceAPITest(t)
 
@@ -306,11 +531,30 @@ func TestResourceMutationValidationAndAudit(t *testing.T) {
 		t.Fatalf("empty patch status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	invalidNumber := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"e164":"2025550100"}`)
+	invalidNumber := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"e164":"+12025550100"}`)
 	if invalidNumber.Code != http.StatusBadRequest {
 		t.Fatalf("invalid number status=%d body=%s", invalidNumber.Code, invalidNumber.Body.String())
 	}
-	validNumber := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"e164":"+12025550100","status":"available"}`)
+	card, err := test.server.resourceCatalog.SyncObservation(t.Context(), resourcecatalog.CardObservation{
+		StableContainerKey: "wwan7/test", DeviceID: "wwan7", CardPresent: true, ProfilesComplete: true,
+		Profiles: []resourcecatalog.ProfileObservation{{ICCID: "8944000000000000012", IMSI: "234330000000015", Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileID := card.Profiles[0].ID
+	if err := test.db.Create(&db.SIMSubscription{IMSI: "234330000000015", CurrentICCID: "8944000000000000012", PhoneNumber: "+447700900123"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	detected := resourceRequest(test.router, "admin", http.MethodGet, "/api/cards", "")
+	if detected.Code != http.StatusOK || !strings.Contains(detected.Body.String(), `"detected_number":"+447700900123"`) {
+		t.Fatalf("device number options status=%d body=%s", detected.Code, detected.Body.String())
+	}
+	wrongNumber := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"subscription_profile_id":"`+profileID+`","e164":"+12025550100"}`)
+	if wrongNumber.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched device number status=%d body=%s", wrongNumber.Code, wrongNumber.Body.String())
+	}
+	validNumber := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"subscription_profile_id":"`+profileID+`","status":"available"}`)
 	if validNumber.Code != http.StatusCreated {
 		t.Fatalf("valid number status=%d body=%s", validNumber.Code, validNumber.Body.String())
 	}
@@ -320,22 +564,39 @@ func TestResourceMutationValidationAndAudit(t *testing.T) {
 	if err := json.Unmarshal(validNumber.Body.Bytes(), &numberPayload); err != nil {
 		t.Fatal(err)
 	}
+	if numberPayload.Number.E164 != "+447700900123" || numberPayload.Number.SubscriptionProfileID == nil || *numberPayload.Number.SubscriptionProfileID != profileID {
+		t.Fatalf("number did not use the detected profile and number: %+v", numberPayload.Number)
+	}
+	numberAgain := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"subscription_profile_id":"`+profileID+`"}`)
+	if numberAgain.Code != http.StatusCreated || !strings.Contains(numberAgain.Body.String(), numberPayload.Number.ID) {
+		t.Fatalf("repeat import status=%d body=%s", numberAgain.Code, numberAgain.Body.String())
+	}
+	updateNumber := resourceRequest(test.router, "admin", http.MethodPost, "/api/phone-numbers", `{"id":"`+numberPayload.Number.ID+`","e164":"+12025550100"}`)
+	if updateNumber.Code != http.StatusBadRequest {
+		t.Fatalf("number identity update status=%d body=%s", updateNumber.Code, updateNumber.Body.String())
+	}
 
 	missingMember := resourceRequest(test.router, "admin", http.MethodPut, "/api/number-pools/"+created.Pool.ID+"/members", `{"members":[{"phone_number_id":"missing"}]}`)
 	if missingMember.Code != http.StatusBadRequest {
 		t.Fatalf("missing member status=%d body=%s", missingMember.Code, missingMember.Body.String())
 	}
+	legacyNumber, err := test.server.resourceCatalog.UpsertPhoneNumber(t.Context(), test.admin.ID, resourcecatalog.PhoneNumberInput{
+		SubscriptionProfileID: profileID, E164: "+12025550100",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyMember := resourceRequest(test.router, "admin", http.MethodPut, "/api/number-pools/"+created.Pool.ID+"/members", `{"members":[{"phone_number_id":"`+legacyNumber.ID+`"}]}`)
+	if legacyMember.Code != http.StatusBadRequest {
+		t.Fatalf("unverified legacy member status=%d body=%s", legacyMember.Code, legacyMember.Body.String())
+	}
 	validMember := resourceRequest(test.router, "admin", http.MethodPut, "/api/number-pools/"+created.Pool.ID+"/members", `{"members":[{"phone_number_id":"`+numberPayload.Number.ID+`"}]}`)
 	if validMember.Code != http.StatusOK {
 		t.Fatalf("valid member status=%d body=%s", validMember.Code, validMember.Body.String())
 	}
-	missingUser := resourceRequest(test.router, "admin", http.MethodPut, "/api/number-pools/"+created.Pool.ID+"/users", `{"users":[{"user_id":"missing"}]}`)
-	if missingUser.Code != http.StatusBadRequest {
-		t.Fatalf("missing user status=%d body=%s", missingUser.Code, missingUser.Body.String())
-	}
-	duplicateUser := resourceRequest(test.router, "admin", http.MethodPut, "/api/number-pools/"+created.Pool.ID+"/users", `{"users":[{"user_id":"`+test.member.ID+`"},{"user_id":"`+test.member.ID+`"}]}`)
-	if duplicateUser.Code != http.StatusBadRequest {
-		t.Fatalf("duplicate user status=%d body=%s", duplicateUser.Code, duplicateUser.Body.String())
+	retiredGrant := resourceRequest(test.router, "admin", http.MethodPut, "/api/number-pools/"+created.Pool.ID+"/users", `{"users":[{"user_id":"`+test.member.ID+`"}]}`)
+	if retiredGrant.Code != http.StatusGone || !strings.Contains(retiredGrant.Body.String(), "number_pool_grants_retired") {
+		t.Fatalf("legacy grant route status=%d body=%s", retiredGrant.Code, retiredGrant.Body.String())
 	}
 
 	invalidPolicy := resourceRequest(test.router, "admin", http.MethodPost, "/api/dispatch-policies", `{"number_pool_id":"`+created.Pool.ID+`","name":"default","config_json":"{"}`)

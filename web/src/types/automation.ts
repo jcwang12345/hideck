@@ -16,6 +16,8 @@ export type AutomaticTaskInput = {
   profile_aid?: string
   task_type: AutomaticTaskType
   environment: AutomaticTaskEnvironment
+  trigger?: '' | 'remote_decline_threshold'
+  trigger_pool_id?: string
   interval_days: number
   start_date: string
   run_time: string

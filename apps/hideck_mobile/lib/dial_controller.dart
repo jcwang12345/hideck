@@ -1,0 +1,409 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'api.dart';
+import 'call_media.dart';
+import 'call_presentation.dart';
+
+enum DialPhase { idle, preparing, submitting, uncertain, active, ending }
+
+String? validatedCallee(String input) {
+  final number = input.trim().replaceAll(RegExp(r'[ ()\-]'), '');
+  return RegExp(r'^(?:\+[1-9][0-9]{6,14}|[0-9]{7,15})$').hasMatch(number)
+      ? number
+      : null;
+}
+
+String visibleError(Object error, String fallback) {
+  if (error is ApiError) return error.message;
+  if (error is ApiTransportError) return error.message;
+  if (error is StateError) return error.message;
+  return fallback;
+}
+
+class DialController extends ChangeNotifier {
+  DialController(this.api, this.media);
+
+  final HideckApi api;
+  final CallMedia media;
+  DialPhase phase = DialPhase.idle;
+  bool? authorized;
+  bool managed = false;
+  List<BoundDialLine> boundLines = const [];
+  String selectedNumberID = '';
+  bool otherCall = false;
+  bool muted = false;
+  bool loudspeaker = false;
+  String message = '';
+  PhoneCall? call;
+  PhoneCall? incoming;
+  bool incomingAction = false;
+  MediaPackets packetCounts = const MediaPackets();
+
+  Timer? _poller;
+  Timer? _reconnect;
+  StreamSubscription<PhoneEvent>? _subscription;
+  MediaTicket? _ticket;
+  DateTime? _submissionAt;
+  DateTime? _unknownUntil;
+  String? _attemptPeer;
+  String? _answeringId;
+  int _cursor = 0;
+  int _missingSnapshots = 0;
+  bool _syncing = false;
+  bool _disposed = false;
+
+  bool get busy => phase != DialPhase.idle;
+  bool get canDial =>
+      !busy &&
+      !otherCall &&
+      authorized == true &&
+      (!managed || selectedNumberID.isNotEmpty);
+  bool get answering => _answeringId != null;
+  String get currentPeer =>
+      call?.peer.isNotEmpty == true ? call!.peer : _attemptPeer ?? '';
+
+  void start() {
+    unawaited(refreshAvailability());
+    unawaited(sync());
+    _listen();
+    _poller = Timer.periodic(const Duration(seconds: 2), (_) {
+      unawaited(sync());
+    });
+  }
+
+  Future<void> answer(PhoneCall pending) async {
+    if (busy || incomingAction || incoming?.id != pending.id) return;
+    incomingAction = true;
+    phase = DialPhase.preparing;
+    call = null;
+    message = '';
+    packetCounts = const MediaPackets();
+    _answeringId = pending.id;
+    _attemptPeer = pending.peer;
+    _notify();
+    try {
+      final ticket = await media.prepare(microphone: true);
+      if (_disposed) {
+        await media.close();
+        return;
+      }
+      _ticket = ticket;
+      phase = DialPhase.submitting;
+      _notify();
+      final answered = await api.answer(pending, ticket);
+      if (_disposed || _ticket != ticket) return;
+      if (incoming?.id == pending.id) incoming = null;
+      await _applyCall(answered);
+    } catch (error) {
+      if (_disposed || (phase == DialPhase.active && call != null)) return;
+      if (phase == DialPhase.submitting &&
+          (error is ApiTransportError ||
+              error is FormatException ||
+              (error is ApiError && error.status >= 500))) {
+        phase = DialPhase.uncertain;
+        _unknownUntil = DateTime.now().add(const Duration(seconds: 25));
+        message = '正在确认接听结果';
+      } else if (phase == DialPhase.preparing ||
+          phase == DialPhase.submitting) {
+        await _finish(visibleError(error, '接听失败'));
+      }
+      await sync();
+    } finally {
+      incomingAction = false;
+      _notify();
+    }
+  }
+
+  Future<void> reject(PhoneCall pending) async {
+    if (incomingAction || incoming?.id != pending.id) return;
+    incomingAction = true;
+    _notify();
+    try {
+      await api.reject(pending);
+      if (incoming?.id == pending.id) incoming = null;
+    } catch (error) {
+      throw StateError(visibleError(error, '拒接失败'));
+    } finally {
+      incomingAction = false;
+      _notify();
+      await sync();
+    }
+  }
+
+  Future<void> refreshAvailability() async {
+    try {
+      final access = await api.dispatchAccess();
+      authorized = access.authorized;
+      managed = access.managed;
+      boundLines = access.lines;
+      if (!boundLines.any((line) => line.id == selectedNumberID)) {
+        selectedNumberID = boundLines.length == 1 ? boundLines.single.id : '';
+      }
+    } catch (error) {
+      authorized = null;
+      message = visibleError(error, '查询线路授权失败');
+    }
+    _notify();
+  }
+
+  void selectNumber(String? id) {
+    if (busy || !boundLines.any((line) => line.id == id)) return;
+    selectedNumberID = id!;
+    _notify();
+  }
+
+  Future<void> dial(String value) async {
+    if (!canDial) return;
+    final source = selectedNumberID;
+    final number = validatedCallee(value);
+    if (number == null) {
+      message = '请输入有效的被叫号码，国际号码请加 + 和国家区号';
+      _notify();
+      return;
+    }
+    phase = DialPhase.preparing;
+    _attemptPeer = number;
+    message = '';
+    call = null;
+    packetCounts = const MediaPackets();
+    _notify();
+    try {
+      final ticket = await media.prepare(microphone: true);
+      if (_disposed) {
+        await media.close();
+        return;
+      }
+      _ticket = ticket;
+      _submissionAt = DateTime.now();
+      phase = DialPhase.submitting;
+      _notify();
+      final result = await api.dial(number, ticket, numberId: source);
+      if (_disposed || _ticket != ticket) return;
+      if (phase == DialPhase.submitting || call == null) {
+        await _applyCall(result);
+      }
+    } catch (error) {
+      if (_disposed) return;
+      if ((phase == DialPhase.submitting) &&
+          (error is ApiTransportError ||
+              error is FormatException ||
+              (error is ApiError && error.status >= 500))) {
+        _unknownUntil = _submissionAt!.add(const Duration(seconds: 75));
+        phase = DialPhase.uncertain;
+        message = '正在确认本次请求是否已经拨出';
+        _notify();
+        await sync();
+      } else if (phase == DialPhase.preparing ||
+          phase == DialPhase.submitting) {
+        await _finish(visibleError(error, '呼叫准备失败'));
+      }
+    }
+  }
+
+  Future<void> hangup() async {
+    final active = call;
+    final ticket = _ticket;
+    if (active == null || ticket == null || phase != DialPhase.active) return;
+    phase = DialPhase.ending;
+    _notify();
+    try {
+      await api.hangup(active, ticket);
+      if (_ticket == ticket) await _finish('已挂断');
+    } catch (error) {
+      if (_ticket != ticket) return;
+      phase = DialPhase.active;
+      message = visibleError(error, '挂断状态待确认');
+      _notify();
+      await sync();
+    }
+  }
+
+  Future<void> sendDtmf(String digit) async {
+    final active = call;
+    final ticket = _ticket;
+    if (active?.status != 'connected' || ticket == null) return;
+    try {
+      await api.dtmf(active!, ticket, digit);
+    } catch (error) {
+      message = visibleError(error, '按键发送失败');
+      _notify();
+    }
+  }
+
+  Future<void> toggleSpeaker() async {
+    if (phase != DialPhase.active) return;
+    try {
+      await media.speaker(!loudspeaker);
+      loudspeaker = !loudspeaker;
+    } catch (_) {
+      message = '无法切换当前音频输出';
+    }
+    _notify();
+  }
+
+  void toggleMute() {
+    if (phase != DialPhase.active) return;
+    muted = !muted;
+    media.mute(muted);
+    _notify();
+  }
+
+  Future<void> sync() async {
+    if (_disposed || _syncing || phase == DialPhase.preparing) return;
+    _syncing = true;
+    final ticket = _ticket;
+    try {
+      final calls = await api.activeCalls(ticket?.lease);
+      if (_disposed || _ticket != ticket || phase == DialPhase.preparing) {
+        return;
+      }
+      PhoneCall? owned;
+      for (final current in calls) {
+        if (ticket != null &&
+            (current.id == call?.id || current.mediaId == ticket.id)) {
+          owned = current;
+          break;
+        }
+      }
+      final incomingCalls = calls.where((item) => item.isIncoming);
+      incoming =
+          incomingCalls.where((item) => item.id == incoming?.id).firstOrNull ??
+          incomingCalls.firstOrNull;
+      otherCall = calls.any((item) => item.isActive && item.id != owned?.id);
+      if (owned != null) {
+        _missingSnapshots = 0;
+        await _applyCall(owned);
+        if (owned.status == 'connected') {
+          try {
+            final counts = await media.packets();
+            if (_ticket == ticket) packetCounts = counts;
+          } catch (_) {
+            // Native statistics may be unavailable during media shutdown.
+          }
+        }
+      } else if (ticket != null &&
+          (phase == DialPhase.active || phase == DialPhase.ending)) {
+        if (++_missingSnapshots >= 2) await _completeFromHistory();
+      } else if (phase == DialPhase.uncertain) {
+        if (DateTime.now().isAfter(_unknownUntil!)) {
+          await _completeFromHistory();
+        }
+      }
+      _notify();
+    } catch (_) {
+      // A failed snapshot does not imply that the call has ended.
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  Future<void> _completeFromHistory() async {
+    final before = _ticket;
+    final phaseBefore = phase;
+    for (final record in await api.history()) {
+      if (_ticket != before) return;
+      final started = record.startedAt;
+      final matchesSubmission =
+          phaseBefore == DialPhase.uncertain &&
+          _answeringId == null &&
+          record.direction == 'outbound' &&
+          record.peer == _attemptPeer &&
+          started != null &&
+          _submissionAt != null &&
+          !started.isBefore(
+            _submissionAt!.subtract(const Duration(seconds: 4)),
+          );
+      if (record.id == call?.id ||
+          record.id == _answeringId ||
+          matchesSubmission) {
+        await _applyCall(record);
+        return;
+      }
+    }
+    if (_ticket == before) {
+      await _finish(
+        phaseBefore == DialPhase.uncertain
+            ? _answeringId == null
+                  ? '未确认拨号结果，请先检查通话记录'
+                  : '未确认接听结果'
+            : '通话已结束',
+      );
+    }
+  }
+
+  void _listen() {
+    if (_disposed) return;
+    _subscription = api
+        .phoneEvents(_cursor)
+        .listen(
+          (event) {
+            if (event.id <= _cursor) return;
+            _cursor = event.id;
+            final ticket = _ticket;
+            if (ticket != null &&
+                (event.call.id == call?.id ||
+                    event.call.mediaId == ticket.id)) {
+              unawaited(_applyCall(event.call));
+            } else {
+              unawaited(sync());
+            }
+          },
+          onError: (Object _) => _retryEvents(),
+          onDone: _retryEvents,
+          cancelOnError: true,
+        );
+  }
+
+  void _retryEvents() {
+    if (_disposed || _reconnect?.isActive == true) return;
+    _reconnect = Timer(const Duration(seconds: 3), () {
+      // An active snapshot covers gaps in the in-memory server event buffer.
+      unawaited(sync());
+      _listen();
+    });
+  }
+
+  Future<void> _applyCall(PhoneCall update) async {
+    if (_ticket == null) return;
+    call = update;
+    if (update.isActive) {
+      if (phase != DialPhase.ending) phase = DialPhase.active;
+      message = '';
+      _notify();
+    } else {
+      await _finish(callResultLabel(update));
+    }
+  }
+
+  Future<void> _finish(String description) async {
+    _ticket = null;
+    _answeringId = null;
+    _submissionAt = null;
+    _missingSnapshots = 0;
+    phase = DialPhase.ending;
+    message = description;
+    _notify();
+    await media.close();
+    _attemptPeer = null;
+    phase = DialPhase.idle;
+    muted = false;
+    loudspeaker = false;
+    _notify();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _poller?.cancel();
+    _reconnect?.cancel();
+    unawaited(_subscription?.cancel());
+    unawaited(media.close());
+    super.dispose();
+  }
+}

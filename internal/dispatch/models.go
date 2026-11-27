@@ -87,22 +87,23 @@ const (
 )
 
 type CallOutcome struct {
-	ID           string      `gorm:"column:id;primaryKey" json:"id"`
-	CallID       string      `gorm:"column:call_id;uniqueIndex;not null" json:"call_id"`
-	RequestID    string      `gorm:"column:request_id;index" json:"request_id,omitempty"`
-	LeaseID      string      `gorm:"column:lease_id;index" json:"lease_id,omitempty"`
-	UserID       string      `gorm:"column:user_id;index" json:"user_id,omitempty"`
-	CardID       string      `gorm:"column:card_id;index" json:"card_id,omitempty"`
-	ProfileID    string      `gorm:"column:profile_id;index" json:"profile_id,omitempty"`
-	NumberID     string      `gorm:"column:number_id;index" json:"number_id,omitempty"`
-	Kind         OutcomeKind `gorm:"column:kind;index;not null" json:"kind"`
-	SIPCode      int         `gorm:"column:sip_code;index" json:"sip_code,omitempty"`
-	SIPReason    string      `gorm:"column:sip_reason" json:"sip_reason,omitempty"`
-	Terminator   string      `gorm:"column:terminator" json:"terminator,omitempty"`
-	Counted      bool        `gorm:"column:counted;not null" json:"counted"`
-	BusinessDate string      `gorm:"column:business_date;index" json:"business_date,omitempty"`
-	ObservedAt   time.Time   `gorm:"column:observed_at;index;not null" json:"observed_at"`
-	CreatedAt    time.Time   `gorm:"column:created_at" json:"created_at"`
+	ID                  string      `gorm:"column:id;primaryKey" json:"id"`
+	CallID              string      `gorm:"column:call_id;uniqueIndex;not null" json:"call_id"`
+	RequestID           string      `gorm:"column:request_id;index" json:"request_id,omitempty"`
+	LeaseID             string      `gorm:"column:lease_id;index" json:"lease_id,omitempty"`
+	UserID              string      `gorm:"column:user_id;index" json:"user_id,omitempty"`
+	CardID              string      `gorm:"column:card_id;index" json:"card_id,omitempty"`
+	ProfileID           string      `gorm:"column:profile_id;index" json:"profile_id,omitempty"`
+	NumberID            string      `gorm:"column:number_id;index" json:"number_id,omitempty"`
+	Kind                OutcomeKind `gorm:"column:kind;index;not null" json:"kind"`
+	SIPCode             int         `gorm:"column:sip_code;index" json:"sip_code,omitempty"`
+	SIPReason           string      `gorm:"column:sip_reason" json:"sip_reason,omitempty"`
+	Terminator          string      `gorm:"column:terminator" json:"terminator,omitempty"`
+	Counted             bool        `gorm:"column:counted;not null" json:"counted"`
+	ConsecutiveDeclines int         `gorm:"column:consecutive_declines;not null;default:0" json:"consecutive_declines,omitempty"`
+	BusinessDate        string      `gorm:"column:business_date;index" json:"business_date,omitempty"`
+	ObservedAt          time.Time   `gorm:"column:observed_at;index;not null" json:"observed_at"`
+	CreatedAt           time.Time   `gorm:"column:created_at" json:"created_at"`
 }
 
 type CardDailyStat struct {
@@ -113,6 +114,7 @@ type CardDailyStat struct {
 	DisabledAt         *time.Time `gorm:"column:disabled_at" json:"disabled_at,omitempty"`
 	DisabledReason     string     `gorm:"column:disabled_reason" json:"disabled_reason,omitempty"`
 	DisabledBy         string     `gorm:"column:disabled_by" json:"disabled_by,omitempty"`
+	ThresholdOutcomeID string     `gorm:"column:threshold_outcome_id" json:"-"`
 	LastOutcomeID      string     `gorm:"column:last_outcome_id" json:"last_outcome_id,omitempty"`
 	CreatedAt          time.Time  `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt          time.Time  `gorm:"column:updated_at" json:"updated_at"`

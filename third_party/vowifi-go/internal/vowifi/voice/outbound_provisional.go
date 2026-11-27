@@ -51,13 +51,15 @@ func (a *Agent) handleIMS1xxResponse(
 	}
 	call.learnVoiceDialog(response)
 	toTag := voiceHeaderTag(voiceResponseHeader(response.Headers, "To"))
-	if isVoiceSDPContentType(voiceResponseHeader(response.Headers, "Content-Type")) &&
+	separateEarlySession := isEarlySessionDisposition(voiceResponseHeader(response.Headers, "Content-Disposition"))
+	hasSDP := isVoiceSDPContentType(voiceResponseHeader(response.Headers, "Content-Type")) && len(response.Body) > 0
+	if hasSDP && !separateEarlySession &&
 		sipHeaderHasToken(voiceResponseHeader(response.Headers, "Require"), "precondition") {
 		call.noteDialogPrecondition(toTag, true)
 	}
 	call.applyVoiceSessionExpires(voiceResponseHeader(response.Headers, "Session-Expires"))
 	preconditionSDP := ""
-	if isVoiceSDPContentType(voiceResponseHeader(response.Headers, "Content-Type")) && len(response.Body) > 0 {
+	if hasSDP && !separateEarlySession {
 		if err := a.updateRemoteMedia(call, response); err != nil {
 			logging.WarnRate("ims-invite-provisional-sdp", "IMS INVITE 临时响应 SDP 处理失败",
 				"status", response.StatusCode, "err", err)
@@ -81,10 +83,14 @@ func (a *Agent) handleIMS1xxResponse(
 	if !call.markReliableProvisionalRSeq(rseq) {
 		return nil
 	}
-	if call.hasLocalInviteTransaction() && !confirmed {
+	if call.hasLocalInviteTransaction() && !confirmed && !separateEarlySession {
 		return nil
 	}
-	if err := a.sendReliableProvisionalPRACK(ctx, call, rseq); err != nil {
+	var earlySessionAnswer []byte
+	if separateEarlySession && hasSDP {
+		earlySessionAnswer = refuseEarlySessionSDP(string(response.Body))
+	}
+	if err := a.sendReliableProvisionalPRACK(ctx, call, rseq, earlySessionAnswer); err != nil {
 		return err
 	}
 	a.queuePreconditionStatusUpdate(call, preconditionSDP)
@@ -103,6 +109,7 @@ func logOutboundInviteRequest(raw string) {
 	toTag := voiceHeaderTag(voiceRawHeader(raw, "To"))
 	callID := voiceRawHeader(raw, "Call-ID")
 	routes := voiceRawHeaders(raw, "Route")
+	contact := strings.ToLower(voiceRawHeader(raw, "Contact"))
 	logging.Info("IMS INVITE outbound",
 		"ruri_host", inviteRequestURIHost(raw),
 		"ruri_user_kind", inviteRequestURIUserKind(raw),
@@ -113,8 +120,10 @@ func logOutboundInviteRequest(raw string) {
 		"route_orig", voiceRouteHasOrig(routes),
 		"cseq", voiceRawHeader(raw, "CSeq"),
 		"accept", voiceRawHeader(raw, "Accept"),
-		"contact_has_ob", strings.Contains(strings.ToLower(voiceRawHeader(raw, "Contact")), ";ob"),
-		"contact_has_instance", strings.Contains(strings.ToLower(voiceRawHeader(raw, "Contact")), "+sip.instance"),
+		"contact_has_ob", strings.Contains(contact, ";ob"),
+		"contact_has_instance", strings.Contains(contact, "+sip.instance"),
+		"contact_has_mmtel", strings.Contains(contact, "icsi.mmtel"),
+		"contact_has_transport_tcp", strings.Contains(contact, ";transport=tcp"),
 		"session_expires_present", voiceRawHeader(raw, "Session-Expires") != "",
 		"body_bytes", len(body),
 		"content_length", voiceRawHeader(raw, "Content-Length"),
@@ -168,7 +177,7 @@ func inviteRequestURIUserKind(raw string) string {
 	if err := sip.ParseUri(fields[1], &uri); err != nil {
 		return ""
 	}
-	user := strings.TrimSpace(uri.User)
+	user, _, _ := strings.Cut(strings.TrimSpace(uri.User), ";")
 	switch {
 	case user == "":
 		return "empty"
@@ -266,13 +275,14 @@ func inviteTokenSuffix(value string) string {
 
 var inviteLongDigitPattern = regexp.MustCompile(`\d{8,}`)
 
-func (a *Agent) sendReliableProvisionalPRACK(ctx context.Context, call *Call, rseq uint32) error {
+func (a *Agent) sendReliableProvisionalPRACK(ctx context.Context, call *Call, rseq uint32, earlySessionAnswer []byte) error {
 	options := reliableProvisionalPRACKOptions(
 		call,
 		strconv.FormatUint(uint64(rseq), 10),
 		voiceResponseHeaderFromCall(call, "Contact"),
 		voiceResponseRoutesFromCall(call),
 	)
+	options.EarlySessionAnswer = earlySessionAnswer
 	return a.sendReliableProvisionalPRACKWithOptions(ctx, call, options)
 }
 
@@ -291,7 +301,7 @@ func (a *Agent) sendReliableProvisionalPRACKWithOptions(
 	if err != nil {
 		return fmt.Errorf("voice: PRACK transaction failed: %w", err)
 	}
-	logging.Info("IMS PRACK 成功", "rack", options.RAck, "status", 200)
+	logging.Info("IMS PRACK 成功", "rack", options.RAck)
 	return nil
 }
 

@@ -57,10 +57,7 @@ func (s *Service) finishMediaRefresh(current *activeCall, request RefreshRequest
 	call.view.MediaID = request.MediaID
 	delete(s.mediaCalls, oldMediaID)
 	s.clearPendingMediaDropLocked(oldMediaID)
-	if call.disconnectTimer != nil {
-		call.disconnectTimer.Stop()
-		call.disconnectTimer = nil
-	}
+	call.cancelMediaDrop()
 	connected := call.view.Status == StatusConnected
 	s.mu.Unlock()
 	if connected {

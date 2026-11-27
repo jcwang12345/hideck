@@ -1,7 +1,6 @@
 import type {
   CardResource,
-  NumberPoolMemberResource,
-  NumberPoolUserResource
+  NumberPoolMemberResource
 } from '../types/admin-resources'
 
 export const E164_PATTERN = /^\+[1-9][0-9]{1,14}$/
@@ -57,17 +56,11 @@ export function validatePoolMembers(members: Array<Pick<NumberPoolMemberResource
   return ''
 }
 
-export function validatePoolUsers(users: Array<Pick<NumberPoolUserResource, 'user_id'>>): string {
-  const ids = users.map(item => String(item.user_id || '').trim())
-  if (ids.some(id => !id)) return '授权项必须关联用户'
-  return new Set(ids).size === ids.length ? '' : '同一个用户不能重复授权'
-}
-
 export function dispatchPolicyError(input: { name: string; number_pool_id: string; rejection_threshold: number }): string {
   if (!String(input.name || '').trim()) return '请填写策略名称'
   if (!String(input.number_pool_id || '').trim()) return '请选择适用号码池'
   const threshold = Number(input.rejection_threshold)
-  if (!Number.isInteger(threshold) || threshold < 1) return '拒接阈值必须是大于等于 1 的整数'
+  if (!Number.isInteger(threshold) || threshold < 1) return '连续拒接阈值必须是大于等于 1 的整数'
   return ''
 }
 

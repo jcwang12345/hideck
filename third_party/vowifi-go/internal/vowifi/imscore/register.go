@@ -472,7 +472,11 @@ func (s *Service) commitRegisterSuccess(resp *sipResponse, session *registerSess
 	if publicID := associatedPublicIdentity(associatedURI); publicID != "" {
 		session.publicID = publicID
 	}
-	if number := imsheaders.ExtractPhoneFromAssociatedMSISDN(associatedURI); number != "" {
+	associatedURIs := resp.HeaderValues("P-Associated-URI")
+	number := registeredLocalNumber(associatedURIs)
+	logging.Info("IMS REGISTER local number source", "device", s.DeviceID(),
+		"associated_uri_headers", len(associatedURIs), "local_number_found", number != "")
+	if number != "" {
 		s.mu.Lock()
 		s.assocMSISDN = number
 		s.mu.Unlock()
@@ -1207,6 +1211,17 @@ func associatedPublicIdentity(header string) string {
 		return identity[1 : len(identity)-1]
 	}
 	return identity
+}
+
+func registeredLocalNumber(headers []string) string {
+	for _, value := range headers {
+		for _, identity := range splitQuotedSIPHeaderValues(value) {
+			if number := imsheaders.ExtractPhoneFromAssociatedMSISDN(identity); number != "" {
+				return number
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Service) registerLocalAddress(session *registerSession, transport string) string {

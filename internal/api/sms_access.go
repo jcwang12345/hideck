@@ -49,11 +49,12 @@ func (s *Server) smsAccess(c businessContext) (smsRequestAccess, bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "code": "sms_access_unavailable", "message": "短信授权服务暂不可用"})
 		return smsRequestAccess{}, false
 	}
-	identities, err := s.resourceCatalog.ListSMSAccessIdentities(businessRequestContext(c), principal.UserID)
+	_, pools, err := s.memberPoolViews(businessRequestContext(c), principal.UserID)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "code": "sms_access_unavailable", "message": "读取短信授权失败"})
 		return smsRequestAccess{}, false
 	}
+	identities := resourcecatalog.SMSIdentities(pools)
 	dbIdentities := make([]db.SMSAccessIdentity, 0, len(identities))
 	for _, item := range identities {
 		dbIdentities = append(dbIdentities, db.SMSAccessIdentity{ICCID: item.ICCID, IMSI: item.IMSI, LocalPhone: item.LocalPhone})
@@ -87,12 +88,32 @@ func (s *Server) resolveAuthorizedSMSSendWorker(ctx context.Context, access smsR
 	if s.resourceInitErr != nil || s.resourceCatalog == nil || s.pool == nil {
 		return smsSendSelection{}, &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "短信线路服务暂不可用"}
 	}
-	view, err := s.resourceCatalog.GetNumberPool(ctx, poolID, access.principal.UserID, access.principal.Role == identity.RoleAdmin)
+	var view resourcecatalog.NumberPoolView
+	var err error
+	if access.principal.Role == identity.RoleAdmin {
+		view, err = s.resourceCatalog.GetNumberPool(ctx, poolID, access.principal.UserID, true)
+	} else {
+		var pools []resourcecatalog.NumberPoolView
+		_, pools, err = s.memberPoolViews(ctx, access.principal.UserID)
+		if err == nil {
+			err = resourcecatalog.ErrNotFound
+			for _, pool := range pools {
+				if pool.ID == poolID {
+					view, err = pool, nil
+					break
+				}
+			}
+		}
+	}
 	if err != nil {
 		if errors.Is(err, resourcecatalog.ErrNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return smsSendSelection{}, &smsSendResolveError{http.StatusForbidden, "sms_pool_forbidden", "号码池不存在或当前用户无权使用"}
 		}
 		return smsSendSelection{}, &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "读取号码池失败"}
+	}
+	learned, err := db.GetLearnedSIMPhoneNumberIndex()
+	if err != nil {
+		return smsSendSelection{}, &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "读取设备号码失败"}
 	}
 	candidates := make([]resourcecatalog.NumberPoolMemberView, 0, len(view.Members))
 	for _, member := range view.Members {
@@ -100,6 +121,9 @@ func (s *Server) resolveAuthorizedSMSSendWorker(ctx context.Context, access smsR
 			continue
 		}
 		if numberID != "" && member.Number.ID != numberID {
+			continue
+		}
+		if learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI) != member.Number.E164 || member.Number.E164 == "" {
 			continue
 		}
 		candidates = append(candidates, member)

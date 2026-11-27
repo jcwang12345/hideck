@@ -86,10 +86,16 @@ func (s *Service) RecordOutcome(ctx context.Context, input OutcomeInput) (CallOu
 			stat.UpdatedAt = s.now()
 			if outcome.Kind == OutcomeRemoteDeclined {
 				stat.RemoteDeclineCount++
-				if stat.RemoteDeclineCount >= input.Threshold && stat.DisabledAt == nil {
+				streak, err := consecutiveDeclines(tx, outcome, input.Threshold)
+				if err != nil {
+					return err
+				}
+				outcome.ConsecutiveDeclines = streak
+				if streak >= input.Threshold && stat.DisabledAt == nil {
 					disabledAt := input.ObservedAt
 					stat.DisabledAt = &disabledAt
 					stat.DisabledReason = "remote_decline_threshold"
+					stat.ThresholdOutcomeID = outcome.ID
 				}
 			}
 			if err := tx.Save(&stat).Error; err != nil {
@@ -97,7 +103,9 @@ func (s *Service) RecordOutcome(ctx context.Context, input OutcomeInput) (CallOu
 			}
 			if outcome.Kind == OutcomeRemoteDeclined {
 				outcome.Counted = true
-				if err := tx.Model(&CallOutcome{}).Where("id = ?", outcome.ID).Update("counted", true).Error; err != nil {
+				if err := tx.Model(&CallOutcome{}).Where("id = ?", outcome.ID).Updates(map[string]any{
+					"counted": true, "consecutive_declines": outcome.ConsecutiveDeclines,
+				}).Error; err != nil {
 					return err
 				}
 			}
@@ -119,6 +127,26 @@ func (s *Service) RecordOutcome(ctx context.Context, input OutcomeInput) (CallOu
 		return nil
 	})
 	return outcome, stat, inserted, err
+}
+
+// The resource catalog gives the same E.164 source number one ID across
+// profiles and pools. Results for other numbers cannot affect this streak.
+func consecutiveDeclines(tx *gorm.DB, outcome CallOutcome, threshold int) (int, error) {
+	if outcome.NumberID == "" {
+		return 0, nil
+	}
+	var kinds []OutcomeKind
+	if err := tx.Model(&CallOutcome{}).
+		Where("number_id = ? AND business_date = ?", outcome.NumberID, outcome.BusinessDate).
+		Order("rowid DESC").Limit(threshold).Pluck("kind", &kinds).Error; err != nil {
+		return 0, err
+	}
+	for index, kind := range kinds {
+		if kind != OutcomeRemoteDeclined {
+			return index, nil
+		}
+	}
+	return len(kinds), nil
 }
 
 func (s *Service) DisableCardToday(ctx context.Context, cardID, actorID, reason string) (CardDailyStat, error) {

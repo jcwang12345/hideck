@@ -121,6 +121,10 @@ func newSMSAccessFixture(t *testing.T, profileAActive bool) smsAccessFixture {
 			t.Fatal(err)
 		}
 		if index < 2 {
+			// These two profiles share an IMSI but have independently learned numbers.
+			if err := db.DB.Create(&db.PendingPhoneNumber{ICCID: messages[index].ICCID, PhoneNumber: messages[index].LocalPhone}).Error; err != nil {
+				t.Fatal(err)
+			}
 			contact := db.SMSContact{ICCID: messages[index].ICCID, IMSI: messages[index].IMSI, Peer: messages[index].Peer, LastContent: messages[index].Content, LastTimestamp: messages[index].Timestamp, UnreadCount: 1}
 			if err := db.DB.Create(&contact).Error; err != nil {
 				t.Fatal(err)

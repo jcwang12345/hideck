@@ -6,38 +6,43 @@ import (
 	"time"
 
 	"github.com/yibaiba/hideck/internal/automation"
+	"github.com/yibaiba/hideck/internal/resourcecatalog"
 	"gorm.io/gorm"
 )
 
 type AutomaticTaskRecord struct {
-	ID           uint64 `gorm:"primaryKey;autoIncrement"`
-	Name         string `gorm:"not null"`
-	Enabled      bool   `gorm:"not null;index:idx_automatic_tasks_due,priority:1"`
-	DeviceID     string `gorm:"not null;index"`
-	ProfileICCID string `gorm:"not null;index"`
-	ProfileAID   string
-	TaskType     string    `gorm:"not null"`
-	Environment  string    `gorm:"not null"`
-	IntervalDays int       `gorm:"not null"`
-	StartDate    string    `gorm:"not null"`
-	RunTime      string    `gorm:"not null"`
-	Timezone     string    `gorm:"not null"`
-	PayloadJSON  string    `gorm:"column:payload_json;not null"`
-	RetryCount   int       `gorm:"not null"`
-	Notify       bool      `gorm:"not null"`
-	NextRunAt    time.Time `gorm:"not null;index:idx_automatic_tasks_due,priority:2"`
-	LastRunAt    *time.Time
-	LastStatus   string
-	LastError    string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID            uint64 `gorm:"primaryKey;autoIncrement"`
+	Name          string `gorm:"not null"`
+	Enabled       bool   `gorm:"not null;index:idx_automatic_tasks_due,priority:1"`
+	DeviceID      string `gorm:"not null;index"`
+	ProfileICCID  string `gorm:"not null;index"`
+	ProfileAID    string
+	TaskType      string `gorm:"not null"`
+	Environment   string `gorm:"not null"`
+	Trigger       string `gorm:"column:trigger_type;not null;default:'';index"`
+	TriggerPoolID string `gorm:"not null;default:''"`
+	TriggerSince  *time.Time
+	IntervalDays  int       `gorm:"not null"`
+	StartDate     string    `gorm:"not null"`
+	RunTime       string    `gorm:"not null"`
+	Timezone      string    `gorm:"not null"`
+	PayloadJSON   string    `gorm:"column:payload_json;not null"`
+	RetryCount    int       `gorm:"not null"`
+	Notify        bool      `gorm:"not null"`
+	NextRunAt     time.Time `gorm:"not null;index:idx_automatic_tasks_due,priority:2"`
+	LastRunAt     *time.Time
+	LastStatus    string
+	LastError     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 func (AutomaticTaskRecord) TableName() string { return "automatic_tasks" }
 
 type AutomaticTaskRunRecord struct {
 	ID          uint64    `gorm:"primaryKey;autoIncrement"`
-	TaskID      uint64    `gorm:"not null;index"`
+	TaskID      uint64    `gorm:"not null;index;uniqueIndex:idx_automatic_task_trigger"`
+	TriggerKey  *string   `gorm:"uniqueIndex:idx_automatic_task_trigger"`
 	DeviceID    string    `gorm:"not null;index"`
 	ScheduledAt time.Time `gorm:"not null;index"`
 	StartedAt   *time.Time
@@ -67,15 +72,24 @@ func (s *AutomaticTaskStore) SaveTask(ctx context.Context, task automation.Task)
 		return automation.Task{}, err
 	}
 	now := time.Now().UTC()
-	if record.ID == 0 {
-		record.CreatedAt = now
-		record.UpdatedAt = now
-		if err := s.database.WithContext(ctx).Create(&record).Error; err != nil {
-			return automation.Task{}, err
-		}
-		return recordToTask(record)
+	if record.Trigger == automation.TriggerRemoteDecline {
+		record.TriggerSince = &now
 	}
 	err = s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if record.Trigger == automation.TriggerRemoteDecline {
+			var count int64
+			if err := tx.Model(&resourcecatalog.NumberPool{}).Where("id = ?", record.TriggerPoolID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				return automation.ErrInvalidTask
+			}
+		}
+		if record.ID == 0 {
+			record.CreatedAt = now
+			record.UpdatedAt = now
+			return tx.Create(&record).Error
+		}
 		var existing AutomaticTaskRecord
 		if err := tx.First(&existing, record.ID).Error; err != nil {
 			return mapAutomaticTaskError(err)

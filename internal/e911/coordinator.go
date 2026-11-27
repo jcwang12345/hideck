@@ -3,7 +3,6 @@ package e911
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/iniwex5/vowifi-go/runtimehost/carrier"
@@ -67,17 +66,21 @@ func (c *Coordinator) StartWebsheet(ctx context.Context, deviceID string) (websh
 	}
 
 	var req websheet.Request
+	trace := &startTrace{
+		entitlementTraceSink: entitlementTraceSink{deviceID: deviceID},
+		failure:              StartFailure{Stage: StageRoute},
+	}
 	proxy, err := c.Pool.ResolveVoWiFiEntitlementProxy(ctx, deviceID, status.ICCID, mcc)
 	if err != nil {
-		return websheet.Info{}, fmt.Errorf("resolve E911 entitlement route: %w", err)
+		return websheet.Info{}, trace.fail(err)
 	}
 	entitlementHTTPClient, err := entitlementClientForProxy(proxy)
 	if err != nil {
-		return websheet.Info{}, fmt.Errorf("configure E911 entitlement route: %w", err)
+		return websheet.Info{}, trace.fail(err)
 	}
 	websheetTransport, err := websheetTransportForProxy(proxy)
 	if err != nil {
-		return websheet.Info{}, fmt.Errorf("configure E911 websheet route: %w", err)
+		return websheet.Info{}, trace.fail(err)
 	}
 
 	entitlementClient := httpClientAdapter{
@@ -85,25 +88,28 @@ func (c *Coordinator) StartWebsheet(ctx context.Context, deviceID string) (websh
 		client:   entitlementHTTPClient,
 	}
 
+	if akaProvider != nil {
+		akaProvider = tracedAKAProvider{provider: akaProvider, trace: trace}
+	}
+	trace.failure.Stage = StageCarrierRequest
 	websheetReq, err := runtimee911.StartEmergencyAddressUpdateCurrent(ctx, runtimee911.Request{
 		Carrier:     cfg,
 		Identity:    identity,
 		AKAProvider: akaProvider,
 		Client:      entitlementClient,
-		Trace:       entitlementTraceSink{deviceID: deviceID},
+		Trace:       trace,
 		URL:         cfg.E911.EntitlementEndpoint,
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, runtimee911.ErrUnsupportedProvider):
-			return websheet.Info{}, ErrProviderUnavailable
+			err = ErrProviderUnavailable
 		case errors.Is(err, runtimee911.ErrChallengeNotImplemented):
-			return websheet.Info{}, ErrChallengeIncomplete
+			err = ErrChallengeIncomplete
 		case errors.Is(err, runtimee911.ErrWebsheetUnavailable):
-			return websheet.Info{}, ErrCarrierWebsheetAbsent
-		default:
-			return websheet.Info{}, err
+			err = ErrCarrierWebsheetAbsent
 		}
+		return websheet.Info{}, trace.fail(err)
 	}
 
 	req.URL = websheetReq.URL
@@ -120,7 +126,12 @@ func (c *Coordinator) StartWebsheet(ctx context.Context, deviceID string) (websh
 		})
 	}
 
-	return c.createOwnedWebsheet(ctx, req)
+	info, err := c.createOwnedWebsheet(ctx, req)
+	if err != nil {
+		trace.failure.Stage = StageWebsheet
+		return websheet.Info{}, trace.fail(err)
+	}
+	return info, nil
 }
 
 func (c *Coordinator) createOwnedWebsheet(ctx context.Context, req websheet.Request) (websheet.Info, error) {

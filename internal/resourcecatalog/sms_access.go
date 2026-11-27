@@ -26,6 +26,10 @@ func (s *Service) ListSMSAccessIdentities(ctx context.Context, userID string) ([
 	if err != nil {
 		return nil, err
 	}
+	return SMSIdentities(pools), nil
+}
+
+func SMSIdentities(pools []NumberPoolView) []SMSAccessIdentity {
 	result := make([]SMSAccessIdentity, 0)
 	seen := make(map[string]struct{})
 	for _, pool := range pools {
@@ -47,7 +51,7 @@ func (s *Service) ListSMSAccessIdentities(ctx context.Context, userID string) ([
 			})
 		}
 	}
-	return result, nil
+	return result
 }
 
 func smsNumberDisabled(status string) bool {

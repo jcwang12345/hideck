@@ -25,7 +25,7 @@ func (a *Agent) startVoiceClientInvite(
 	if endpoint == nil {
 		return imscore.SIPResponse{}, errors.New("voice: IMS endpoint is unavailable")
 	}
-	var finalObserved atomic.Bool
+	var finalDialogReady atomic.Bool
 	result, err := endpoint.StartClientInvite(ctx, a.deviceID, imsendpoint.ClientInviteOptions{
 		Request: request,
 		Contact: request.Contact(),
@@ -41,7 +41,9 @@ func (a *Agent) startVoiceClientInvite(
 				return a.handleIMSResponseCallback(ctx, call, response)
 			}
 			updateCallDialogFromResponse(call, response)
-			if !finalObserved.Swap(true) {
+			// The transaction can deliver another 2xx before StartClientInvite
+			// returns the confirmed dialog. The caller sends the initial ACK.
+			if !finalDialogReady.Load() {
 				return nil
 			}
 			return a.ackRetransmittedInvite(call, value)
@@ -53,6 +55,8 @@ func (a *Agent) startVoiceClientInvite(
 		}
 		if storeErr := call.storeDialogHandle(result.Dialog); storeErr != nil {
 			err = errors.Join(err, storeErr)
+		} else if result.Dialog != nil {
+			finalDialogReady.Store(true)
 		}
 	}
 	if result == nil || result.Response == nil {

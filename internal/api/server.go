@@ -22,6 +22,7 @@ import (
 
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 	"github.com/yibaiba/hideck/internal/balance"
+	"github.com/yibaiba/hideck/internal/billing"
 	"github.com/yibaiba/hideck/internal/commandcenter"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/data/repo"
@@ -107,6 +108,7 @@ type Server struct {
 	identityService         *identity.Service
 	identityInitErr         error
 	resourceCatalog         *resourcecatalog.Service
+	billing                 *billing.Service
 	dispatcher              *dispatch.Service
 	resourceInitErr         error
 	fs                      http.FileSystem // 静态文件系统
@@ -118,6 +120,8 @@ type Server struct {
 	notificationConfigMu    sync.Mutex
 	phoneSettingsMu         sync.Mutex
 	systemConfigMu          sync.RWMutex
+	appReleaseMu            sync.Mutex
+	appReleaseDirectory     string
 	archiveConfigMu         sync.Mutex
 	weixinQRMu              sync.Mutex
 	wecomQRMu               sync.Mutex
@@ -244,6 +248,12 @@ func (s *Server) initializeResources() {
 		return
 	}
 	s.dispatcher = dispatcher
+	s.billing, err = billing.New(db.DB, time.Now)
+	if err != nil {
+		s.resourceInitErr = err
+		logger.Error("套餐服务初始化失败", "err", err)
+		return
+	}
 	if s.notifyMgr != nil {
 		s.notifyMgr.SetOutboundCallCoordinator(s)
 	}
@@ -457,6 +467,9 @@ func (s *Server) newRouter() *gin.Engine {
 	api.GET("/phone/ca.crt", s.handlePhoneCACertificate)
 	api.POST("/rotateip", s.handleRotate)
 	api.OPTIONS("/logs/stream", s.handleLogStreamOptions)
+	api.GET("/app-releases/android/latest", s.handleLatestAndroidRelease)
+	api.GET("/app-releases/android/download/:id", s.handleDownloadAndroidAPK)
+	api.HEAD("/app-releases/android/download/:id", s.handleDownloadAndroidAPK)
 	s.registerWebsheetRoutes(api)
 
 	// 以下接口需要鉴权
@@ -465,6 +478,8 @@ func (s *Server) newRouter() *gin.Engine {
 	s.registerIdentityRoutes(api)
 	s.registerIdentityAdminRoutes(api.Group("/admin", RequireRole(identity.RoleAdmin)))
 	s.registerResourceRoutes(api)
+	s.registerBillingRoutes(api)
+	api.PUT("/admin/app-releases/android", RequireRole(identity.RoleAdmin), s.handlePublishAndroidRelease)
 	s.registerDispatchRoutes(api)
 	api.Use(s.mbnMutationMiddleware())
 	s.registerMCPManagement(api)

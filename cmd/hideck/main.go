@@ -257,8 +257,9 @@ func main() {
 		PromptDecoder: audioTranscoder,
 		Notifier:      callResultNotifier, RecordingDir: voiceRecordingDirectory,
 		WebRTCUDPAddress: cfg.Server.WebRTCUDPAddress, WebRTCPublicHost: cfg.Server.WebRTCPublicHost,
-		ICEServers:     cfg.Server.ICEServers,
-		RealtimeCodecs: availableRealtimeCodecs(audioTranscoder),
+		WebRTCPublicPort: cfg.Server.WebRTCPublicPort,
+		ICEServers:       cfg.Server.ICEServers,
+		RealtimeCodecs:   availableRealtimeCodecs(audioTranscoder),
 		NewRealtimeCodec: func(codec, fmtp string) (phone.RealtimeCodec, error) {
 			return audioTranscoder.NewRealtimeCodec(codec, fmtp)
 		},

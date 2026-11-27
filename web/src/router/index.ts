@@ -96,9 +96,21 @@ const router = createRouter({
       meta: { requiresAuth: true, roles: ['admin'] }
     },
     {
+      path: '/billing',
+      name: 'Billing',
+      component: () => import('../views/Billing.vue'),
+      meta: { requiresAuth: true, roles: ['admin'] }
+    },
+    {
       path: '/users',
       name: 'Users',
       component: () => import('../views/Users.vue'),
+      meta: { requiresAuth: true, roles: ['admin'] }
+    },
+    {
+      path: '/app-releases',
+      name: 'AppReleases',
+      component: () => import('../views/AppReleases.vue'),
       meta: { requiresAuth: true, roles: ['admin'] }
     },
     {

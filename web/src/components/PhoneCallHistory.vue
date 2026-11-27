@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { cny } from '../services/billing'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -317,12 +318,15 @@ onUnmounted(() => {
             <span :class="`status-${record.status}`">{{ phoneRecordStatusLabel(record) }}</span>
             <span>{{ formatRecordDuration(record) }}</span>
             <span v-if="showDeviceId">{{ record.device_id }}</span>
-            <span v-else>{{ record.source_number || (record.pool_id ? '号码池调度' : '线路已隐藏') }}</span>
+            <span v-else>{{ record.source_number || '系统分配' }}</span>
           </div>
           <p
             class="history-attribution"
             :aria-hidden="identities.subtitleFor(record.peer, record.device_id) ? undefined : 'true'"
           >{{ identities.subtitleFor(record.peer, record.device_id) || '\u00a0' }}</p>
+          <p v-if="record.billing?.ended_at" class="history-attribution">
+            {{ record.billing.plan_name }} · {{ record.billing.billed_seconds }} 秒 · {{ cny(record.billing.charge_cents) }}
+          </p>
           <p v-if="record.recording_error" class="recording-error">录音失败：{{ record.recording_error }}</p>
           <p v-else-if="recordingErrors[record.id]" class="recording-error">{{ recordingErrors[record.id] }}</p>
           <audio

@@ -539,3 +539,10 @@
   .media-state { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
   .number-field, .call-mode-actions, .pool-dispatch-state { width: 100%; }
 }
+.member-dial-line {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+  color: var(--ui-text-muted);
+  font-size: 13px;
+}

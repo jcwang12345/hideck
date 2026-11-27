@@ -76,12 +76,14 @@ const allMenuItems = computed<MenuItem[]>(() => [
   { index: '/call-records', label: t('nav.callRecords'), icon: ContactCard24Regular },
   { index: '/dispatch-policies', label: t('nav.dispatchPolicies'), icon: CalendarClock24Regular, roles: ['admin'] },
   { index: '/users', label: t('nav.users'), icon: People24Regular, roles: ['admin'] },
+  { index: '/billing', label: t('nav.billing'), icon: DocumentText24Regular, roles: ['admin'] },
   { index: '/sms', label: t('nav.sms'), icon: Mail24Regular },
   { index: '/proxy', label: t('nav.proxy'), icon: Globe24Regular, roles: ['admin'] },
   { index: '/commands', label: t('nav.commands'), icon: Chat24Regular, roles: ['admin'] },
   { index: '/automatic-tasks', label: t('nav.tasks'), icon: CalendarClock24Regular, roles: ['admin'] },
   { index: '/audit-log', label: t('nav.auditLog'), icon: ShieldTask24Regular, roles: ['admin'] },
   { index: '/logs', label: t('nav.logs'), icon: DocumentText24Regular, roles: ['admin'] },
+  { index: '/app-releases', label: t('nav.appReleases'), icon: Phone24Regular, roles: ['admin'] },
   { index: '/settings', label: t('nav.settings'), icon: Settings24Regular, roles: ['admin'] }
 ])
 const menuItems = computed(() => allMenuItems.value.filter(item => canAccess(auth.user, item)))

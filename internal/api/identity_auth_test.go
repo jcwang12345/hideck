@@ -93,6 +93,27 @@ func performIdentityRequest(router http.Handler, method, path, token, body strin
 	return recorder
 }
 
+func TestAdminDeletingUserInvalidatesSessionAndReleasesUsername(t *testing.T) {
+	server, router := newIdentityAPITestServer(t)
+	adminToken, _ := loginIdentityAPI(t, router, "admin", "CorrectHorse9!")
+	user, err := server.identityService.CreateUser(t.Context(), "delete-qa", "MemberPassword9!", identity.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberToken, _ := loginIdentityAPI(t, router, user.Username, "MemberPassword9!")
+	path := "/api/admin/users/" + user.ID + "/account"
+	if response := performIdentityRequest(router, http.MethodDelete, path, adminToken, ""); response.Code != http.StatusNoContent {
+		t.Fatalf("delete account: %d %s", response.Code, response.Body.String())
+	}
+	if response := performIdentityRequest(router, http.MethodGet, "/api/auth/me", memberToken, ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted user's session: %d %s", response.Code, response.Body.String())
+	}
+	replacement, err := server.identityService.CreateUser(t.Context(), user.Username, "MemberPassword9!", identity.RoleMember)
+	if err != nil || replacement.ID == user.ID {
+		t.Fatalf("reuse deleted username: %v", err)
+	}
+}
+
 func loginIdentityAPI(t *testing.T, router http.Handler, username, password string) (string, identity.UserView) {
 	t.Helper()
 	recorder := performIdentityRequest(router, http.MethodPost, "/api/login", "", `{"username":"`+username+`","password":"`+password+`"}`)

@@ -2,9 +2,12 @@ package outbound
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"sort"
 	"time"
 )
 
@@ -14,8 +17,9 @@ type Event struct {
 }
 
 type Key struct {
-	ICCID string
-	Kind  Kind
+	ICCID       string
+	Kind        Kind
+	LegacyICCID string
 }
 
 // Update must serialize read-modify-write across callers and persist atomically.
@@ -25,18 +29,23 @@ type Store interface {
 }
 
 type Request struct {
-	ICCID string
-	Kind  Kind
-	Units int
+	ICCID        string
+	SourceNumber string
+	Kind         Kind
+	Units        int
 }
 
 type LimitedError struct {
 	Kind       Kind
 	Reason     string
+	Detail     string
 	RetryAfter time.Duration
 }
 
 func (e *LimitedError) Error() string {
+	if e.Detail != "" {
+		return e.Detail
+	}
 	label := "短信发送"
 	if e.Kind == Call {
 		label = "外呼"
@@ -50,9 +59,13 @@ func (e *LimitedError) Error() string {
 func (e *LimitedError) RetrySeconds() int64 { return int64(math.Ceil(e.RetryAfter.Seconds())) }
 
 type Limiter struct {
-	store  Store
-	config Config
-	now    func() time.Time
+	store     Store
+	config    Config
+	now       func() time.Time
+	callDay   *time.Location
+	callCap   int
+	smsWindow *time.Location
+	smsQuiet  SMSQuietHours
 }
 
 func New(store Store, config Config, now func() time.Time) (*Limiter, error) {
@@ -66,7 +79,75 @@ func New(store Store, config Config, now func() time.Time) (*Limiter, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Limiter{store: store, config: policy, now: now}, nil
+	limiter := &Limiter{store: store, config: policy, now: now}
+	if quota := policy.CallNumberDaily; quota != nil {
+		zone := quota.Zone
+		if zone == "" {
+			zone = "Asia/Shanghai"
+		}
+		limiter.callDay, err = time.LoadLocation(zone)
+		if err != nil || zone == "Local" || quota.PerDay < 0 || quota.PerDay > 100000 {
+			return nil, errors.New("outbound limits: invalid call_number_daily timezone or per_day")
+		}
+		limiter.callCap = quota.PerDay
+		if limiter.callCap == 0 {
+			limiter.callCap = 100
+		}
+	}
+	if hours := policy.SMSQuietHours; hours != nil {
+		limiter.smsWindow, err = time.LoadLocation(hours.Zone)
+		if err != nil || hours.Zone == "" || hours.Zone == "Local" || hours.StartHour < 0 || hours.EndHour > 23 || hours.StartHour >= hours.EndHour {
+			return nil, errors.New("outbound limits: invalid sms_quiet_hours timezone or hours")
+		}
+		limiter.smsQuiet = *hours
+	}
+	return limiter, nil
+}
+
+func (l *Limiter) RequiresSourceNumber() bool { return l.callDay != nil }
+
+var sourceE164 = regexp.MustCompile(`^\+[1-9][0-9]{5,14}$`)
+
+func (l *Limiter) consumeCallNumber(ctx context.Context, request Request, iccid string) error {
+	if !sourceE164.MatchString(request.SourceNumber) {
+		return errors.New("当前 SIM 未确认主叫号码，请在卡策略填写带国家区号的本机号码")
+	}
+	key := Key{ICCID: fmt.Sprintf("number:%x", sha256.Sum256([]byte(request.SourceNumber))), Kind: Call, LegacyICCID: iccid}
+	return l.store.Update(ctx, key, func(events []Event) ([]Event, error) {
+		now := l.now().In(l.callDay)
+		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, l.callDay)
+		end := start.AddDate(0, 0, 1)
+		kept := make([]Event, 0, len(events)+1)
+		used := 0
+		for _, event := range events {
+			if event.Units <= 0 {
+				return nil, errors.New("outbound limits: corrupt usage history")
+			}
+			if !event.At.Before(start) {
+				kept = append(kept, event)
+				used += event.Units
+			}
+		}
+		if request.Units > l.callCap-used {
+			return nil, &LimitedError{Kind: Call, Reason: "source_number_daily", RetryAfter: end.Sub(now), Detail: fmt.Sprintf("本主叫号码今日外呼已达到 %d 次上限，请于 %s 次日 00:00 后重试", l.callCap, l.callDay)}
+		}
+		kept = append(kept, Event{At: now, Units: request.Units})
+		sort.SliceStable(kept, func(i, j int) bool { return kept[i].At.Before(kept[j].At) })
+		return kept, nil
+	})
+}
+
+func (l *Limiter) CheckSMSWindow() error {
+	if l.smsWindow == nil {
+		return nil
+	}
+	now := l.now().In(l.smsWindow)
+	hours := l.smsQuiet
+	if now.Hour() < hours.StartHour || now.Hour() >= hours.EndHour {
+		return nil
+	}
+	end := time.Date(now.Year(), now.Month(), now.Day(), hours.EndHour, 0, 0, 0, l.smsWindow)
+	return &LimitedError{Kind: SMS, Reason: "sms_quiet_hours", RetryAfter: end.Sub(now), Detail: fmt.Sprintf("%s %02d:00–%02d:00 禁止发送短信", l.smsWindow, hours.StartHour, hours.EndHour)}
 }
 
 // Consume records an outbound attempt before dispatch. Failed and uncertain
@@ -82,6 +163,17 @@ func (l *Limiter) Consume(ctx context.Context, request Request) error {
 		return errors.New("outbound limits: units must be positive")
 	}
 	id := CanonicalICCID(request.ICCID)
+	if request.Kind == SMS {
+		if err := l.CheckSMSWindow(); err != nil {
+			return err
+		}
+	}
+	if request.Kind == Call && l.RequiresSourceNumber() {
+		if id == "" {
+			return errors.New("尚未识别 SIM，无法确认主叫号码")
+		}
+		return l.consumeCallNumber(ctx, request, id)
+	}
 	limit := l.limitFor(id, request.Kind)
 	if limit.Disabled != nil && *limit.Disabled {
 		return nil

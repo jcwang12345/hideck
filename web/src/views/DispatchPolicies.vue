@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import ResourceCollectionView, { type ResourceColumn, type ResourceRow } from '../components/resources/ResourceCollectionView.vue'
 import ResourceEditorDrawer from '../components/resources/ResourceEditorDrawer.vue'
 import { useResourceCollection } from '../composables/useResourceCollection'
+import { useResourceDeletion } from '../composables/useResourceDeletion'
 import { adminResourcesService } from '../services/admin-resources'
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
@@ -22,6 +23,7 @@ const DEFAULT_STRATEGY = 'active_registered_least_used'
 const auth = useAuthStore()
 const state = useResourceCollection(adminResourcesService.dispatchPolicies)
 const poolsState = useResourceCollection(adminResourcesService.numberPools)
+const { deletingID, confirmDeletion } = useResourceDeletion()
 const drawerOpen = ref(false)
 const selectedPolicyID = ref('')
 const busy = ref(false)
@@ -131,7 +133,7 @@ async function savePolicy() {
     try {
       const disabling = existing.enabled !== false && !draft.enabled
       await ElMessageBox.confirm(
-        `${disabling ? '将停用该策略。' : ''}将把「${existing.name || existing.id}」设为拒接 ${draft.rejection_threshold} 次后停用整张卡，并在 Asia/Shanghai 次日 00:00 恢复。`,
+        `${disabling ? '将停用该策略。' : ''}将把「${existing.name || existing.id}」设为同一主叫号码连续被拒接 ${draft.rejection_threshold} 次后停用整张卡，并在 Asia/Shanghai 次日 00:00 恢复。`,
         `更新策略：${existing.name || existing.id}`,
         { confirmButtonText: '确认更新', cancelButtonText: '取消', type: disabling ? 'warning' : 'info', closeOnClickModal: false }
       )
@@ -171,6 +173,17 @@ async function savePolicy() {
 async function refreshAll() {
   await Promise.all([state.load(), poolsState.load()])
 }
+
+function deletePolicy(policy: DispatchPolicyResource | undefined) {
+  if (!auth.isAdmin || !policy?.id) return
+  return confirmDeletion({
+    id: policy.id,
+    title: '删除调度策略',
+    message: `确定删除「${policy.name}」？号码池将使用其他适用策略或系统默认规则。`,
+    remove: adminResourcesService.deleteDispatchPolicy,
+    refresh: refreshAll
+  })
+}
 </script>
 
 <template>
@@ -192,6 +205,7 @@ async function refreshAll() {
     </template>
     <template v-if="auth.isAdmin" #row-actions="{ row }">
       <el-button type="primary" plain @click="openEdit(policyByID.get(row.id))">编辑策略</el-button>
+      <el-button type="danger" plain :loading="deletingID === row.id" @click="deletePolicy(policyByID.get(row.id))">删除</el-button>
     </template>
   </ResourceCollectionView>
 
@@ -199,7 +213,7 @@ async function refreshAll() {
     v-if="auth.isAdmin"
     v-model="drawerOpen"
     :title="editingPolicy ? `编辑策略 · ${editingPolicy.name}` : '新建调度策略'"
-    subtitle="拒接达阈值后停用整张卡，并在 Asia/Shanghai 次日 00:00 自动恢复。"
+    subtitle="同一主叫号码连续被拒接达到阈值后停用整张卡，并在 Asia/Shanghai 次日 00:00 自动恢复。"
     :busy="busy"
   >
     <p v-if="formError" class="resource-form-error" role="alert">{{ formError }}</p>
@@ -221,8 +235,9 @@ async function refreshAll() {
         <el-form-item label="策略优先级">
           <el-input-number v-model="draft.priority" :min="0" :step="1" controls-position="right" />
         </el-form-item>
-        <el-form-item label="默认拒接阈值" required>
+        <el-form-item :label="t('resources.policies.sourceThreshold')" required>
           <el-input-number v-model="draft.rejection_threshold" :min="1" :step="1" controls-position="right" />
+          <p class="resource-form-hint">{{ t('resources.policies.thresholdHint') }}</p>
         </el-form-item>
       </div>
       <el-form-item label="策略状态">

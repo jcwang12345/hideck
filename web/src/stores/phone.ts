@@ -61,8 +61,13 @@ export const usePhoneStore = defineStore('phone', {
     now: Date.now()
   }),
   getters: {
+    pendingIncoming(state): PhoneCall | undefined {
+      return state.calls.find((call) => call.direction === 'inbound' &&
+        !call.media_id && (call.status === 'ringing' || call.status === 'waiting'))
+    },
     currentCall(state): PhoneCall | undefined {
-      return state.calls.find((call) => call.media_id === state.mediaId)
+      return state.calls.find((call) => !!state.mediaId && call.media_id === state.mediaId)
+        || state.calls.find((call) => call.direction === 'inbound' && call.status === 'ringing' && !call.media_id)
         || state.calls.find((call) => !call.read_only)
         || state.calls.find((call) => call.status === 'ringing')
         || state.calls[0]
@@ -203,18 +208,19 @@ export const usePhoneStore = defineStore('phone', {
       return this.startCallWithMode(deviceId, callee, 'listen-only')
     },
 
-    async startPoolCall(poolId: string, callee: string) {
-      return this.startPoolCallWithMode(poolId, callee, 'two-way')
+    async startPoolCall(poolId: string, callee: string, numberId = '') {
+      return this.startPoolCallWithMode(poolId, callee, 'two-way', numberId)
     },
 
-    async startPoolListenOnlyCall(poolId: string, callee: string) {
-      return this.startPoolCallWithMode(poolId, callee, 'listen-only')
+    async startPoolListenOnlyCall(poolId: string, callee: string, numberId = '') {
+      return this.startPoolCallWithMode(poolId, callee, 'listen-only', numberId)
     },
 
     async startPoolCallWithMode(
       poolId: string,
       callee: string,
-      mode: Exclude<PhoneMediaMode, 'none'>
+      mode: Exclude<PhoneMediaMode, 'none'>,
+      numberId = ''
     ) {
       this.error = ''
       if (this.calls.some((call) => ACTIVE_STATUSES.has(call.status) && !call.read_only)) {
@@ -224,7 +230,7 @@ export const usePhoneStore = defineStore('phone', {
         ? await this.prepareMedia()
         : await this.prepareReceiveOnlyMedia()
       try {
-        const result = await phoneService.requestCall(poolId, callee, media.mediaId, media.lease)
+        const result = await phoneService.requestCall(poolId, callee, media.mediaId, media.lease, numberId)
         this.upsertCall(result.call)
         return result.call
       } catch (error) {
@@ -278,9 +284,9 @@ export const usePhoneStore = defineStore('phone', {
     },
 
     async reject(call: PhoneCall) {
-      const media = await this.prepareControlMedia()
-      await phoneService.reject(call.call_id, media.mediaId, media.lease)
-      this.releaseMedia()
+      await phoneService.reject(call.call_id)
+      this.removeCall(call.call_id)
+      void this.reloadHistory()
     },
 
     async hangup(call?: PhoneCall) {
@@ -367,10 +373,6 @@ export const usePhoneStore = defineStore('phone', {
         this.error = phoneErrorMessage(error, '听筒和麦克风启用失败')
         throw error
       }
-    },
-
-    async prepareControlMedia() {
-      return this.prepareReceiveOnlyMedia()
     },
 
     async prepareReceiveOnlyMedia() {

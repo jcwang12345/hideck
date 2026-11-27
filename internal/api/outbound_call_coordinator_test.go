@@ -54,6 +54,38 @@ func TestManagedOutboundLeaseEnforcesDeviceLockOutcomeAndDailyDisable(t *testing
 	}
 }
 
+func TestManagedOutboundChecksDestinationBeforeReserving(t *testing.T) {
+	server, dispatcher := newManagedOutboundTestServer(t)
+	ctx := t.Context()
+	if _, err := server.resourceCatalog.UpsertPhoneNumber(ctx, "admin", resourcecatalog.PhoneNumberInput{
+		ID: "number-1", SubscriptionProfileID: "profile-1", E164: "+12025550123", AllowedCallingCodes: []string{"+1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.reserveDirectOutbound(ctx, "admin", "wwan0", "8901001", "", "+442079460100"); !errors.Is(err, resourcecatalog.ErrDestinationNotAllowed) {
+		t.Fatalf("reserve error = %v, want destination not allowed", err)
+	}
+	active, err := dispatcher.ActiveLeases(ctx)
+	if err != nil || len(active) != 0 {
+		t.Fatalf("active leases = %#v, err = %v", active, err)
+	}
+	managed, err := server.reserveDirectOutbound(ctx, "admin", "wwan0", "8901001", "", "2025550199")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dial, err := server.managedOutboundDestination(ctx, managed); err != nil || dial != "+12025550199" {
+		t.Fatalf("destination = %q, err = %v", dial, err)
+	}
+	if _, err := server.resourceCatalog.UpsertPhoneNumber(ctx, "admin", resourcecatalog.PhoneNumberInput{
+		ID: "number-1", SubscriptionProfileID: "profile-1", E164: "+12025550123", AllowedCallingCodes: []string{"+44"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.managedOutboundDestination(ctx, managed); !errors.Is(err, resourcecatalog.ErrDestinationNotAllowed) {
+		t.Fatalf("recheck error = %v, want destination not allowed", err)
+	}
+}
+
 func TestManagedOutboundRequiresCataloguedCurrentNumber(t *testing.T) {
 	server, _ := newManagedOutboundTestServer(t)
 	_, updateErr := server.resourceCatalog.UpsertPhoneNumber(context.Background(), "admin", resourcecatalog.PhoneNumberInput{

@@ -1,0 +1,54 @@
+plugins {
+    id("com.android.application")
+    id("dev.flutter.flutter-gradle-plugin")
+}
+
+android {
+    namespace = "com.ljazg.hideck.hideck_mobile"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        applicationId = "com.ljazg.hideck.hideck_mobile"
+        minSdk = flutter.minSdkVersion
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    val internalKey = rootProject.file("../.signing/debug.keystore")
+    val debugSigning = signingConfigs.getByName("debug")
+    if (internalKey.isFile) {
+        debugSigning.storeFile = internalKey
+    }
+
+    val internalRelease = signingConfigs.create("internalRelease") {
+        // Keep the existing certificate for updates to installed internal APKs.
+        // A release build requires the project key even on a new build machine.
+        storeFile = internalKey
+        storePassword = debugSigning.storePassword
+        keyAlias = debugSigning.keyAlias
+        keyPassword = debugSigning.keyPassword
+    }
+
+    buildTypes {
+        release {
+            signingConfig = internalRelease
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+flutter {
+    source = "../.."
+}

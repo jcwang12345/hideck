@@ -5,7 +5,12 @@ package audiotranscode
 import (
 	"fmt"
 	"runtime"
+	"sync"
 )
+
+// VisualOn does not guarantee concurrent initialization. Keep its native
+// encoder lifecycle and calls serialized across call legs.
+var amrWBEncoderMu sync.Mutex
 
 func loadAMRNBRealtimeAPI() (*amrRealtimeAPI, error) {
 	handle, err := openLibrary([]string{
@@ -57,7 +62,7 @@ func loadAMRWBRealtimeAPI() (*amrRealtimeAPI, error) {
 		return nil, fmt.Errorf("load AMR-WB encoder library on %s: %w", runtime.GOOS, err)
 	}
 	var init func() uintptr
-	var encode func(uintptr, int, []int16, []byte, int) int
+	var encode func(uintptr, int32, *int16, *byte, int32) int32
 	var closeEncoder func(uintptr)
 	if err := bindNativeFunctions(encoderHandle, []nativeBinding{
 		{&init, "E_IF_init"}, {&encode, "E_IF_encode"}, {&closeEncoder, "E_IF_exit"},
@@ -67,11 +72,24 @@ func loadAMRWBRealtimeAPI() (*amrRealtimeAPI, error) {
 		return nil, fmt.Errorf("AMR-WB encoder is unavailable: %w", err)
 	}
 	return &amrRealtimeAPI{decoder: decoder, encoder: &amrEncoderAPI{
-		init: init,
-		encode: func(state uintptr, mode int, pcm []int16, output []byte) int {
-			return encode(state, mode, pcm, output, 0)
+		init: func() uintptr {
+			amrWBEncoderMu.Lock()
+			defer amrWBEncoderMu.Unlock()
+			return init()
 		},
-		close: closeEncoder,
+		encode: func(state uintptr, mode int, pcm []int16, output []byte) int {
+			amrWBEncoderMu.Lock()
+			defer amrWBEncoderMu.Unlock()
+			written := encode(state, int32(mode), &pcm[0], &output[0], 0)
+			runtime.KeepAlive(pcm)
+			runtime.KeepAlive(output)
+			return int(written)
+		},
+		close: func(state uintptr) {
+			amrWBEncoderMu.Lock()
+			defer amrWBEncoderMu.Unlock()
+			closeEncoder(state)
+		},
 	}}, nil
 }
 

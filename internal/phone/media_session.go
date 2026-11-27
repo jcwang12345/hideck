@@ -27,6 +27,8 @@ type mediaSessionOptions struct {
 	// 媒体候选按它裁剪：局域网访问只宣告 LAN 地址，公网 IPv6 访问只宣告
 	// 该 IPv6，域名则用解析结果。零值表示不裁剪。
 	AccessHost string
+	PublicIPs  []string
+	PublicPort int
 }
 
 type MediaSession struct {
@@ -80,7 +82,7 @@ func newMediaSession(ctx context.Context, options mediaSessionOptions) (*MediaSe
 		newRealtimeCodec: options.NewRealtimeCodec, receiveOnly: receiveOnly, accessHost: options.AccessHost,
 		closed: make(chan struct{}),
 	}
-	answer, err := session.negotiate(ctx, options.Offer)
+	answer, err := session.negotiate(ctx, options.Offer, options.PublicIPs, options.PublicPort)
 	if err != nil {
 		_ = session.Close()
 		return nil, "", err
@@ -103,7 +105,7 @@ func newHeadlessMediaSession(options mediaSessionOptions) (*MediaSession, error)
 	return session, nil
 }
 
-func (s *MediaSession) negotiate(ctx context.Context, offer string) (string, error) {
+func (s *MediaSession) negotiate(ctx context.Context, offer string, publicIPs []string, publicPort int) (string, error) {
 	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 		MimeType: webrtc.MimeTypePCMU, ClockRate: 8000, Channels: 1,
 	}, "audio", "hideck-phone")
@@ -138,7 +140,7 @@ func (s *MediaSession) negotiate(ctx context.Context, offer string) (string, err
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	sdp := s.peer.LocalDescription().SDP
+	sdp := rewritePublicCandidatePorts(s.peer.LocalDescription().SDP, publicIPs, publicPort)
 	// 候选按浏览器实际访问的地址裁剪：多网卡/多地址族同时宣告会让 ICE 先
 	// 检查不可达的地址（实测公网 IPv6 对把同网段通话拖到 9 秒才连通）。
 	if allowed := resolveAccessHosts(ctx, s.accessHost); len(allowed) > 0 {
@@ -163,6 +165,18 @@ func (s *MediaSession) PlainSDP() string {
 		return plainSelectedAudioSDP(port, endpoint)
 	}
 	return plainAudioSDP(port, s.realtimeCodecs)
+}
+
+func (s *MediaSession) initialOutboundSDP() string {
+	// The realtime EVS codec implements AMR-WB IO. TS 26.114 disallows
+	// forcing that mode with evs-mode-switch in the terminal's first offer.
+	codecs := make([]string, 0, len(s.realtimeCodecs))
+	for _, codec := range s.realtimeCodecs {
+		if !strings.EqualFold(strings.TrimSpace(codec), "EVS") {
+			codecs = append(codecs, codec)
+		}
+	}
+	return plainAudioSDP(s.rtpConn.LocalAddr().(*net.UDPAddr).Port, codecs)
 }
 
 func (s *MediaSession) Attach(remoteSDP string) error {
@@ -454,4 +468,35 @@ func normalizeCandidateAddress(value string) string {
 		return normalized
 	}
 	return strings.ToLower(strings.TrimSpace(value))
+}
+
+// rewritePublicCandidatePorts advertises the external port of a UDP forward.
+// The underlying ICE socket and local candidates continue to use the bind port.
+func rewritePublicCandidatePorts(sdp string, publicIPs []string, publicPort int) string {
+	if publicPort < 1 || publicPort > 65535 || len(publicIPs) == 0 {
+		return sdp
+	}
+	public := make(map[string]struct{}, len(publicIPs))
+	for _, ip := range publicIPs {
+		public[normalizeCandidateAddress(ip)] = struct{}{}
+	}
+	lines := strings.Split(sdp, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "a=candidate:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 8 || !strings.EqualFold(fields[2], "udp") || fields[6] != "typ" || fields[7] != "host" {
+			continue
+		}
+		if _, ok := public[normalizeCandidateAddress(fields[4])]; !ok {
+			continue
+		}
+		fields[5] = fmt.Sprint(publicPort)
+		lines[i] = strings.Join(fields, " ")
+		if strings.HasSuffix(line, "\r") {
+			lines[i] += "\r"
+		}
+	}
+	return strings.Join(lines, "\n")
 }

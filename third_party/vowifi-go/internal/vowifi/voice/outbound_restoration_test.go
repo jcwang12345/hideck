@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/emiago/sipgo/sip"
+	"github.com/iniwex5/vowifi-go/internal/vowifi/imscore"
+	"github.com/iniwex5/vowifi-go/internal/vowifi/imsendpoint"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/voice/callstate"
 )
 
@@ -27,6 +29,55 @@ type recoveredOutboundGatewayAPI interface {
 }
 
 var _ recoveredOutboundGatewayAPI = (*Gateway)(nil)
+
+type duplicateFinalEndpoint struct {
+	imsendpoint.Endpoint
+	dialog     *imscore.DialogHandle
+	response   *sip.Response
+	onResponse func(*sip.Response) error
+	acks       int
+}
+
+func (e *duplicateFinalEndpoint) StartClientInvite(_ context.Context, _ string, options imsendpoint.ClientInviteOptions) (*imsendpoint.ClientInviteResult, error) {
+	e.onResponse = options.OnResponse
+	e.response = sip.NewResponseFromRequest(options.Request, 200, "OK", nil)
+	for range 2 {
+		if err := e.onResponse(e.response); err != nil {
+			return nil, err
+		}
+	}
+	return &imsendpoint.ClientInviteResult{Dialog: e.dialog, Response: e.response}, nil
+}
+
+func (e *duplicateFinalEndpoint) SendDialogRequest(_ context.Context, _ string, handle imsendpoint.DialogHandle, request *sip.Request, _ imsendpoint.DialogRequestOptions) (*sip.Response, error) {
+	if handle != e.dialog || request.Method != sip.ACK {
+		return nil, fmt.Errorf("expected an ACK using the confirmed dialog, got %s", request.Method)
+	}
+	e.acks++
+	return nil, nil
+}
+
+func TestDuplicateInvite200WaitsForConfirmedDialogBeforeResendingACK(t *testing.T) {
+	endpoint := &duplicateFinalEndpoint{dialog: new(imscore.DialogHandle)}
+	agent := NewAgent("duplicate-final", endpoint, nil)
+	call := NewCall(agent, callstate.DirectionOutbound, "duplicate-200", "+15551234567")
+	t.Cleanup(call.Cancel)
+	call.setVoiceDialog(&voiceSIPDialog{
+		localURI: "sip:local@ims.example", remoteURI: "sip:peer@ims.example",
+		localAddress: "192.0.2.10:5060", transport: "tcp", localTag: "local", inviteCSeq: 1,
+	})
+	request := mustClientRequest(t, sip.INVITE, call.CallID(), testClientSDP, "")
+	result, err := agent.startVoiceClientInvite(t.Context(), call, request.String())
+	if err != nil || endpoint.acks != 0 || call.IMSDialog() != endpoint.dialog {
+		t.Fatalf("INVITE result = %+v, err = %v, premature ACKs = %d", result, err, endpoint.acks)
+	}
+	if err := agent.completeOutboundInvite(t.Context(), call, result); err != nil || endpoint.acks != 1 {
+		t.Fatalf("initial ACK count = %d, error = %v", endpoint.acks, err)
+	}
+	if err := endpoint.onResponse(endpoint.response); err != nil || endpoint.acks != 2 {
+		t.Fatalf("ACK count after retransmission = %d, error = %v", endpoint.acks, err)
+	}
+}
 
 func TestStructuredOutboundInviteUsesIMSAndClientTransactions(t *testing.T) {
 	agent := newTestAgent(t)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/nyaruka/phonenumbers/v2"
+	"github.com/yibaiba/hideck/internal/billing"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/phone"
@@ -218,9 +219,13 @@ func (s *Server) usePhoneStartCall(c businessContext) {
 		respondManagedOutboundError(c, err)
 		return
 	}
-	call, err := s.startManagedPhoneCall(businessRequestContext(c), managed, scope, request.Callee, request.MediaID, phoneLease(c))
+	call, err := s.startManagedPhoneCall(businessRequestContext(c), managed, scope, request.MediaID, phoneLease(c))
 	if err != nil && strings.TrimSpace(call.CallID) == "" {
-		respondManagedOutboundError(c, dispatchAttemptError{code: "dial_failed", err: err})
+		var attempt dispatchAttemptError
+		if !errors.As(err, &attempt) {
+			err = dispatchAttemptError{code: "dial_failed", err: err}
+		}
+		respondManagedOutboundError(c, err)
 		return
 	}
 	response := gin.H{"status": "ok", "request": managed.Reservation.Request, "lease": managed.Reservation.Lease, "call": call}
@@ -484,7 +489,24 @@ func (s *Server) usePhoneHistory(c businessContext) {
 		s.respondPhoneError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"records": records})
+	charges, err := s.chargeDetails(businessRequestContext(c), records)
+	if err != nil {
+		s.respondPhoneError(c, err)
+		return
+	}
+	type historyRow struct {
+		phone.CallRecord
+		Billing *billing.CallCharge `json:"billing,omitempty"`
+	}
+	result := make([]historyRow, 0, len(records))
+	for _, record := range records {
+		row := historyRow{CallRecord: record}
+		if detail, ok := charges[record.RequestID]; ok {
+			row.Billing = &detail
+		}
+		result = append(result, row)
+	}
+	c.JSON(http.StatusOK, gin.H{"records": result})
 }
 
 func (s *Server) handlePhoneHistoryDelete(c *gin.Context) {
@@ -508,6 +530,12 @@ func (s *Server) usePhoneHistoryDelete(c businessContext) {
 	var request phoneHistoryDeleteRequest
 	if !decodePhoneJSON(c, &request) {
 		return
+	}
+	if s.billing != nil {
+		if err := s.billing.Reconcile(businessRequestContext(c)); err != nil {
+			s.respondPhoneError(c, err)
+			return
+		}
 	}
 	deleted, err := s.phone.DeleteHistoryScoped(businessRequestContext(c), scope, request.IDs)
 	if err != nil {
@@ -590,10 +618,36 @@ func (s *Server) phoneAccess(c businessContext) (phone.AccessScope, bool, bool) 
 			abortAuthorization(rest, http.StatusUnauthorized, "unauthorized", "未授权")
 			return phone.AccessScope{}, true, false
 		}
-		return phone.AccessScope{
+		scope := phone.AccessScope{
 			UserID:        strings.TrimSpace(principal.UserID),
 			Administrator: principal.Role == identity.RoleAdmin,
-		}, true, true
+		}
+		if !scope.Administrator && s.resourceInitErr == nil && s.resourceCatalog != nil {
+			ctx, userID := rest.Request.Context(), scope.UserID
+			scope.AllowIncoming = func(iccid, callee string) bool {
+				if s.billing == nil {
+					allowed, err := s.resourceCatalog.CanReceiveIncoming(ctx, userID, iccid, callee)
+					return err == nil && allowed
+				}
+				id, err := s.resourceCatalog.IncomingNumberID(ctx, iccid, callee)
+				if err != nil || id == "" {
+					return false
+				}
+				_, pools, err := s.memberPoolViews(ctx, userID)
+				if err != nil {
+					return false
+				}
+				for _, pool := range pools {
+					for _, member := range pool.Members {
+						if member.Enabled && member.Number.ID == id {
+							return true
+						}
+					}
+				}
+				return false
+			}
+		}
+		return scope, true, true
 	}
 	userID := strings.TrimSpace(s.authSnapshot().Username)
 	if userID == "" {

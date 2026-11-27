@@ -73,6 +73,31 @@ export function phonePoolState(input: {
   }
 }
 
+export function automaticPhoneState(input: {
+  loading: boolean
+  error: string
+  authorized: boolean
+  hasActiveCall: boolean
+  preparing: boolean
+}): PhonePoolState {
+  if (input.hasActiveCall) {
+    return { code: 'user_busy', tone: 'warning', title: '你已有一通正在进行的电话', detail: '请先结束当前通话', canDial: false }
+  }
+  if (input.preparing) {
+    return { code: 'preparing', tone: 'info', title: '正在分配线路', detail: '请稍候', canDial: false }
+  }
+  if (input.loading) {
+    return { code: 'loading', tone: 'info', title: '正在检查外呼权限', detail: '', canDial: false }
+  }
+  if (input.error) {
+    return { code: 'load_failed', tone: 'danger', title: '无法检查外呼权限', detail: input.error, canDial: false }
+  }
+  if (!input.authorized) {
+    return { code: 'no_pool', tone: 'warning', title: '暂未开通外呼', detail: '请联系管理员开通外呼权限', canDial: false }
+  }
+  return { code: 'ready', tone: 'success', title: '线路自动分配', detail: '', canDial: true }
+}
+
 const dispatchErrorMessages: Record<string, string> = {
   no_resource: '当前号码池暂无可用线路，请稍后重试或选择其他号码池',
   user_busy: '你已有一通正在进行的电话，请先结束后再拨号',
@@ -83,9 +108,12 @@ const dispatchErrorMessages: Record<string, string> = {
   forbidden_pool: '当前账号无权使用这个号码池，请重新选择或联系管理员'
 }
 
-export function dispatchCallErrorMessage(error: unknown): string {
+export function dispatchCallErrorMessage(error: unknown, automatic = false): string {
   const data = (error as { response?: { data?: { code?: unknown; message?: unknown } } })?.response?.data
   const code = typeof data?.code === 'string' ? data.code.trim() : ''
+  if (automatic && code === 'forbidden_pool') return '暂未开通外呼，请联系管理员'
+  if (automatic && code === 'no_resource') return '当前没有可用线路，请稍后重试'
+  if (automatic && code === 'dispatch_unavailable') return '线路调度暂不可用，请稍后重试'
   const mapped = dispatchErrorMessages[code]
   if (!mapped) return phoneErrorMessage(error, '发起调度呼叫失败')
   const detail = typeof data?.message === 'string' ? data.message.trim() : ''

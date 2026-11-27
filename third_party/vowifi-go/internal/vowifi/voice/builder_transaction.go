@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	voiceInviteSupported = "100rel, 199, timer, replaces, norefersub, early-session, sec-agree, precondition"
+	voiceInviteSupported = "100rel, 199, timer, replaces, norefersub, sec-agree, precondition"
 	// TS 24.229 5.1.3.1: initial INVITE Accept must include SDP and the 3GPP
 	// IM CN subsystem XML body MIME type.
 	voiceInviteAccept = "application/sdp, application/3gpp-ims+xml"

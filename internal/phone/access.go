@@ -56,20 +56,34 @@ func (s *Service) ActiveScoped(scope AccessScope, lease string) ([]CallView, err
 		return nil, err
 	}
 	userID := strings.TrimSpace(scope.UserID)
+	type candidate struct {
+		view   CallView
+		target incomingTarget
+	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	result := make([]CallView, 0, len(s.calls))
+	var pending []candidate
 	for _, call := range s.calls {
-		if call.terminal || (!scope.Administrator && call.view.UserID != userID) {
+		if call.terminal {
 			continue
 		}
-		result = append(result, call.snapshot(lease))
+		if scope.Administrator || call.view.UserID == userID {
+			result = append(result, call.snapshot(lease))
+		} else if scope.AllowIncoming != nil && isUnclaimedIncoming(call.view) {
+			pending = append(pending, candidate{call.snapshot(lease), call.incomingTarget})
+		}
+	}
+	s.mu.RUnlock()
+	for _, call := range pending {
+		if scope.allowsIncoming(call.target) {
+			result = append(result, call.view)
+		}
 	}
 	return result, nil
 }
 
 func (s *Service) AnswerScoped(ctx context.Context, scope AccessScope, request ControlRequest) (CallView, error) {
-	if err := s.authorizeCall(scope, request.CallID); err != nil {
+	if err := s.authorizeIncoming(scope, request.CallID); err != nil {
 		return CallView{}, err
 	}
 	request.Owner = strings.TrimSpace(scope.UserID)
@@ -77,7 +91,7 @@ func (s *Service) AnswerScoped(ctx context.Context, scope AccessScope, request C
 }
 
 func (s *Service) RejectScoped(scope AccessScope, request ControlRequest) error {
-	if err := s.authorizeCall(scope, request.CallID); err != nil {
+	if err := s.authorizeIncoming(scope, request.CallID); err != nil {
 		return err
 	}
 	request.Owner = strings.TrimSpace(scope.UserID)
@@ -213,8 +227,12 @@ func (s *Service) SubscribeScoped(scope AccessScope, afterID uint64) ([]Event, <
 	}
 	userID := strings.TrimSpace(scope.UserID)
 	backlog, stream, cancel := s.events.subscribeFiltered(afterID, func(event Event) bool {
-		return scope.Administrator || event.Call.UserID == userID
+		return scope.Administrator || event.Call.UserID == userID ||
+			(scope.AllowIncoming != nil && event.incoming.iccid != "")
 	})
+	if !scope.Administrator && scope.AllowIncoming != nil {
+		backlog, stream, cancel = scope.filterIncomingEvents(userID, backlog, stream, cancel)
+	}
 	return backlog, stream, cancel, nil
 }
 

@@ -25,6 +25,8 @@ func TestE911ErrorStatus(t *testing.T) {
 		{name: "challenge incomplete", err: e911.ErrChallengeIncomplete, wantStatus: http.StatusNotImplemented, wantCode: "e911_challenge_not_implemented"},
 		{name: "carrier websheet absent", err: e911.ErrCarrierWebsheetAbsent, wantStatus: http.StatusBadGateway, wantCode: "e911_websheet_unavailable"},
 		{name: "deadline exceeded", err: fmt.Errorf("request failed: %w", context.DeadlineExceeded), wantStatus: http.StatusGatewayTimeout, wantCode: "e911_network_timeout"},
+		{name: "carrier rejected relay", err: &e911.StartFailure{Stage: e911.StageCarrierHTTP, CarrierStatus: 403}, wantStatus: http.StatusBadGateway, wantCode: "e911_carrier_http_error"},
+		{name: "SIM authentication failed", err: &e911.StartFailure{Stage: e911.StageSIMAuth}, wantStatus: http.StatusBadGateway, wantCode: "e911_sim_auth_failed"},
 		{name: "unknown", err: errors.New("boom"), wantStatus: http.StatusInternalServerError, wantCode: "e911_start_failed"},
 	}
 	for _, tt := range tests {

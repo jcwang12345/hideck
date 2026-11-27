@@ -107,18 +107,18 @@ func (s *Service) SetVoiceRequestHandler(handler VoiceRequestHandler) {
 
 // RegisteredSIPDialogProfile returns the active IMS registration binding.
 func (s *Service) RegisteredSIPDialogProfile() (SIPDialogProfile, error) {
-	return s.reserveRegisteredSIPProfile()
+	return s.registeredSIPDialogProfile(true, sip.INVITE)
 }
 
 func (s *Service) reserveRegisteredSIPProfile() (SIPDialogProfile, error) {
-	return s.registeredSIPDialogProfile(true)
+	return s.registeredSIPDialogProfile(true, "")
 }
 
 func (s *Service) snapshotRegisteredSIPProfile() (SIPDialogProfile, error) {
-	return s.registeredSIPDialogProfile(false)
+	return s.registeredSIPDialogProfile(false, "")
 }
 
-func (s *Service) registeredSIPDialogProfile(reserveCSeq bool) (SIPDialogProfile, error) {
+func (s *Service) registeredSIPDialogProfile(reserveCSeq bool, method sip.RequestMethod) (SIPDialogProfile, error) {
 	if s == nil || s.cfg == nil {
 		return SIPDialogProfile{}, errors.New("imscore: service is not configured")
 	}
@@ -150,12 +150,23 @@ func (s *Service) registeredSIPDialogProfile(reserveCSeq bool) (SIPDialogProfile
 	if reserveCSeq {
 		initialCSeq = s.reserveSIPCSeqLocked(session, route.securityVerify != "")
 	}
-	contactURI, contactHeader := registeredVoiceContact(s.cfg, registeredContactUser, route.serverAddress)
-	// LocalAddress is the Via sent-by: TCP/TLS keeps the actual source
-	// (port-c); UDP IPsec uses port-s. Contact stays on port-s.
+	var contactURI, contactHeader string
+	if method == sip.INVITE {
+		contactURI, contactHeader = registeredVoiceContact(s.cfg, registeredContactUser, route.serverAddress, route.transport)
+	} else {
+		contactURI, contactHeader = registeredDialogContact(s.cfg, registeredContactUser, route.serverAddress)
+	}
+	viaAddress := route.clientAddress
+	// TS 24.229 5.1.2A.1.1 advertises port-s for IMS AKA dialogs.
+	// Keep the registered TCP connection bound to port-c.
+	host := sipURIHost(localURI)
+	if s.registrationTCPProtected && route.securityVerify != "" &&
+		(host == "yes.my" || (host == "tslt.mvno.ims.ee.co.uk" && method == sip.INVITE)) {
+		viaAddress = route.serverAddress
+	}
 	return SIPDialogProfile{
 		LocalURI: localURI, Domain: strings.TrimSpace(s.cfg.Domain),
-		FromTag: session.fromTag, LocalAddress: route.clientAddress, RemoteAddress: route.remoteAddress,
+		FromTag: session.fromTag, LocalAddress: viaAddress, RemoteAddress: route.remoteAddress,
 		Transport: route.transport, ServiceRoute: route.serviceRoute,
 		ContactURI: contactURI, ContactHeader: contactHeader,
 		SecurityVerify: route.securityVerify, PANI: s.GetPAccessNetworkInfo(),
@@ -176,7 +187,22 @@ func (s *Service) reserveSIPCSeqLocked(session *registerSession, subscriptionCon
 	return s.nextSIPCSeq
 }
 
-func registeredVoiceContact(cfg *IMSConfig, user, address string) (string, string) {
+func registeredVoiceContact(cfg *IMSConfig, user, address, transport string) (string, string) {
+	uri := fmt.Sprintf("sip:%s@%s;transport=%s;ob", user, address, transport)
+	template := cfg.RegisterTemplate
+	order := dialogContactParamOrder(template.ContactOrder)
+	for _, feature := range []string{"audio", "icsi_ref"} {
+		if !containsContactParamName(order, feature) {
+			order = append(order, feature)
+		}
+	}
+	// TS 24.173 5.2 identifies the voice dialog as MMTel in its Contact.
+	return uri, imsheaders.IMSContactURI(uri, imsheaders.IMSContactOptions{
+		AccessType: template.AccessType, ICSIRef: imsheaders.MMTelICSIRef, ParamOrder: order,
+	})
+}
+
+func registeredDialogContact(cfg *IMSConfig, user, address string) (string, string) {
 	// TS 24.229 5.1.2A.1.1: dialog Contact uses the registered address and
 	// the "ob" URI parameter so subsequent in-dialog requests stay on this
 	// flow. Registration-only parameters such as +sip.instance, expires and

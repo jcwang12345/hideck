@@ -1,9 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yibaiba/hideck/internal/billing"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/esim"
@@ -34,14 +35,32 @@ func (s *Server) registerResourceRoutes(api *gin.RouterGroup) {
 	api.GET("/number-pools", authenticated, s.handleListNumberPools)
 	api.POST("/number-pools", admin, s.handleCreateNumberPool)
 	api.PATCH("/number-pools/:id", admin, s.handleUpdateNumberPool)
+	api.DELETE("/number-pools/:id", admin, s.deleteResource((*resourcecatalog.Service).DeleteNumberPool))
 	api.PUT("/number-pools/:id/members", admin, s.handleReplaceNumberPoolMembers)
-	api.PUT("/number-pools/:id/users", admin, s.handleReplaceNumberPoolUsers)
+	api.PUT("/number-pools/:id/users", admin, rejectLegacyNumberPoolGrant)
 	api.GET("/phone-numbers", admin, s.handleListPhoneNumbers)
 	api.POST("/phone-numbers", admin, s.handleUpsertPhoneNumber)
+	api.DELETE("/phone-numbers/:id", admin, s.deleteResource((*resourcecatalog.Service).DeletePhoneNumber))
 	api.GET("/dispatch-policies", admin, s.handleListDispatchPolicies)
 	api.POST("/dispatch-policies", admin, s.handleUpsertDispatchPolicy)
+	api.DELETE("/dispatch-policies/:id", admin, s.deleteResource((*resourcecatalog.Service).DeleteDispatchPolicy))
 	api.GET("/call-records", authenticated, s.handleResourceCallRecords)
 	api.GET("/audit-events", admin, s.handleResourceAuditEvents)
+}
+
+func (s *Server) deleteResource(remove func(*resourcecatalog.Service, context.Context, string, string) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		service, ok := s.requireResourceCatalog(c)
+		if !ok {
+			return
+		}
+		principal, _ := CurrentPrincipal(c)
+		if err := remove(service, c.Request.Context(), principal.UserID, c.Param("id")); err != nil {
+			writeResourceError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	}
 }
 
 func (s *Server) requireResourceCatalog(c *gin.Context) (*resourcecatalog.Service, bool) {
@@ -66,6 +85,7 @@ type cardResourceResponse struct {
 	ActiveProfileID   string                                   `json:"active_profile_id,omitempty"`
 	ActiveProfileName string                                   `json:"active_profile_name,omitempty"`
 	ActiveNumber      string                                   `json:"active_number,omitempty"`
+	DetectedNumber    string                                   `json:"detected_number,omitempty"`
 	Status            string                                   `json:"status"`
 	OccupiedBy        string                                   `json:"occupied_by,omitempty"`
 	DailyCalls        int64                                    `json:"daily_calls"`
@@ -92,6 +112,11 @@ func (s *Server) handleResourceCards(c *gin.Context) {
 		return
 	}
 	cards, err := service.List(c.Request.Context())
+	if err != nil {
+		writeResourceError(c, err)
+		return
+	}
+	learned, err := db.GetLearnedSIMPhoneNumberIndex()
 	if err != nil {
 		writeResourceError(c, err)
 		return
@@ -186,6 +211,10 @@ func (s *Server) handleResourceCards(c *gin.Context) {
 			response.ActiveProfileName = profile.Name
 			response.ICCID = profile.ICCID
 			response.ActiveNumber = numberByProfile[profile.ID]
+			response.DetectedNumber = s.currentDeviceNumber(learned, card, profile)
+			if response.DetectedNumber != "" {
+				response.ActiveNumber = response.DetectedNumber
+			}
 		}
 		response.CanSwitchProfile = card.Type == resourcecatalog.CardContainerTypeEUICC && presentProfiles > 1
 		result = append(result, response)
@@ -399,11 +428,10 @@ func (s *Server) cachedDeviceResources() map[string]cachedDeviceResource {
 
 type numberPoolResponse struct {
 	resourcecatalog.NumberPoolView
-	Status              string `json:"status"`
-	MemberCount         int    `json:"member_count"`
-	AvailableCount      int    `json:"available_count"`
-	OccupiedCount       int    `json:"occupied_count"`
-	AuthorizedUserCount int    `json:"authorized_user_count"`
+	Status         string `json:"status"`
+	MemberCount    int    `json:"member_count"`
+	AvailableCount int    `json:"available_count"`
+	OccupiedCount  int    `json:"occupied_count"`
 }
 
 func (s *Server) mapNumberPool(c *gin.Context, view resourcecatalog.NumberPoolView, admin bool) numberPoolResponse {
@@ -412,8 +440,8 @@ func (s *Server) mapNumberPool(c *gin.Context, view resourcecatalog.NumberPoolVi
 		status = "enabled"
 	}
 	response := numberPoolResponse{NumberPoolView: view, Status: status, MemberCount: len(view.Members)}
+	response.Users = nil
 	if !admin {
-		response.Users = nil
 		response.Policies = nil
 		for index := range response.Members {
 			if response.Members[index].Profile != nil {
@@ -442,11 +470,6 @@ func (s *Server) mapNumberPool(c *gin.Context, view resourcecatalog.NumberPoolVi
 			}
 		}
 	}
-	for _, user := range view.Users {
-		if user.Enabled {
-			response.AuthorizedUserCount++
-		}
-	}
 	return response
 }
 
@@ -461,7 +484,13 @@ func (s *Server) handleListNumberPools(c *gin.Context) {
 		return
 	}
 	admin := principal.Role == identity.RoleAdmin
-	views, err := service.ListNumberPools(c.Request.Context(), principal.UserID, admin)
+	var views []resourcecatalog.NumberPoolView
+	var err error
+	if admin {
+		views, err = service.ListNumberPools(c.Request.Context(), principal.UserID, true)
+	} else {
+		_, views, err = s.memberPoolViews(c.Request.Context(), principal.UserID)
+	}
 	if err != nil {
 		writeResourceError(c, err)
 		return
@@ -547,6 +576,10 @@ func (s *Server) handleReplaceNumberPoolMembers(c *gin.Context) {
 		return
 	}
 	principal, _ := CurrentPrincipal(c)
+	if err := validateNewPoolNumbers(c.Request.Context(), service, c.Param("id"), principal.UserID, request.Members); err != nil {
+		writeResourceError(c, err)
+		return
+	}
 	members, err := service.ReplacePoolMembers(c.Request.Context(), principal.UserID, c.Param("id"), request.Members)
 	if err != nil {
 		writeResourceError(c, err)
@@ -555,51 +588,11 @@ func (s *Server) handleReplaceNumberPoolMembers(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "members": members})
 }
 
-type replacePoolUsersRequest struct {
-	Users []resourcecatalog.PoolUserInput `json:"users"`
-}
-
-func (s *Server) handleReplaceNumberPoolUsers(c *gin.Context) {
-	service, ok := s.requireResourceCatalog(c)
-	if !ok {
-		return
-	}
-	var request replacePoolUsersRequest
-	if !decodeResourceJSON(c, &request) {
-		return
-	}
-	if request.Users == nil {
-		writeResourceRequestError(c, errors.New("users is required"))
-		return
-	}
-	if s.identityInitErr != nil || s.identityService == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"status": "error", "code": "identity_unavailable", "message": "身份服务不可用", "request_id": requestID(c),
-		})
-		return
-	}
-	for index, grant := range request.Users {
-		userID := strings.TrimSpace(grant.UserID)
-		if userID == "" {
-			writeResourceRequestError(c, fmt.Errorf("user grant %d has no user", index))
-			return
-		}
-		if _, err := s.identityService.GetUser(c.Request.Context(), userID); err != nil {
-			if errors.Is(err, identity.ErrUserNotFound) {
-				writeResourceRequestError(c, fmt.Errorf("user %s does not exist", userID))
-				return
-			}
-			writeIdentityError(c, err)
-			return
-		}
-	}
-	principal, _ := CurrentPrincipal(c)
-	users, err := service.ReplacePoolUsers(c.Request.Context(), principal.UserID, c.Param("id"), request.Users)
-	if err != nil {
-		writeResourceError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "users": users})
+func rejectLegacyNumberPoolGrant(c *gin.Context) {
+	c.JSON(http.StatusGone, gin.H{
+		"status": "error", "code": "number_pool_grants_retired",
+		"message": "请在用户管理的套餐设置中绑定号码", "request_id": requestID(c),
+	})
 }
 
 func (s *Server) handleListPhoneNumbers(c *gin.Context) {
@@ -612,16 +605,43 @@ func (s *Server) handleListPhoneNumbers(c *gin.Context) {
 		writeResourceError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "phone_numbers": numbers})
+	profiles, err := catalogNumberProfiles(c.Request.Context(), service)
+	if err != nil {
+		writeResourceError(c, err)
+		return
+	}
+	type phoneNumberResponse struct {
+		resourcecatalog.PhoneNumber
+		DeviceVerified bool   `json:"device_verified"`
+		DeviceStatus   string `json:"device_status"`
+		DeviceID       string `json:"device_id,omitempty"`
+		DeviceName     string `json:"device_name,omitempty"`
+	}
+	devices := s.cachedDeviceResources()
+	result := make([]phoneNumberResponse, 0, len(numbers))
+	for _, number := range numbers {
+		source, verified := verifiedCatalogNumber(profiles, number)
+		row := phoneNumberResponse{PhoneNumber: number, DeviceVerified: verified, DeviceStatus: "unverified"}
+		if verified {
+			row.DeviceStatus = s.catalogNumberDeviceStatus(source)
+		}
+		if source.card != nil {
+			row.DeviceID = source.card.LastDeviceID
+			row.DeviceName = devices[row.DeviceID].name
+		}
+		result = append(result, row)
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "phone_numbers": result})
 }
 
 type upsertPhoneNumberRequest struct {
-	ID                    string `json:"id"`
-	SubscriptionProfileID string `json:"subscription_profile_id"`
-	E164                  string `json:"e164"`
-	DisplayNumber         string `json:"display_number"`
-	Label                 string `json:"label"`
-	Status                string `json:"status"`
+	ID                    string   `json:"id"`
+	SubscriptionProfileID string   `json:"subscription_profile_id"`
+	E164                  string   `json:"e164"`
+	DisplayNumber         string   `json:"display_number"`
+	Label                 *string  `json:"label"`
+	Status                string   `json:"status"`
+	AllowedCallingCodes   []string `json:"allowed_calling_codes"`
 }
 
 func (s *Server) handleUpsertPhoneNumber(c *gin.Context) {
@@ -634,17 +654,28 @@ func (s *Server) handleUpsertPhoneNumber(c *gin.Context) {
 		return
 	}
 	principal, _ := CurrentPrincipal(c)
-	number, err := service.UpsertPhoneNumber(c.Request.Context(), principal.UserID, resourcecatalog.PhoneNumberInput{
-		ID: request.ID, SubscriptionProfileID: request.SubscriptionProfileID,
-		E164: request.E164, DisplayNumber: request.DisplayNumber, Label: request.Label, Status: request.Status,
-	})
+	request.ID, request.SubscriptionProfileID, request.E164 = strings.TrimSpace(request.ID), strings.TrimSpace(request.SubscriptionProfileID), strings.TrimSpace(request.E164)
+	request.Status = strings.TrimSpace(request.Status)
+	if request.Status != "" && request.Status != "available" && request.Status != "disabled" && request.Status != "suspended" {
+		writeResourceRequestError(c, errors.New("请选择有效号码状态"))
+		return
+	}
+	if request.Label != nil && len([]rune(strings.TrimSpace(*request.Label))) > 128 {
+		writeResourceRequestError(c, errors.New("标签不能超过 128 个字符"))
+		return
+	}
+	var number resourcecatalog.PhoneNumber
+	var err error
+	status := http.StatusCreated
+	if request.ID == "" {
+		number, err = s.importCurrentDeviceNumber(c, service, principal.UserID, request)
+	} else {
+		status = http.StatusOK
+		number, err = updateNumberMetadata(c.Request.Context(), service, principal.UserID, request)
+	}
 	if err != nil {
 		writeResourceError(c, err)
 		return
-	}
-	status := http.StatusCreated
-	if strings.TrimSpace(request.ID) != "" {
-		status = http.StatusOK
 	}
 	c.JSON(status, gin.H{"status": "ok", "phone_number": number})
 }
@@ -753,20 +784,21 @@ func mapDispatchPolicy(policy resourcecatalog.DispatchPolicy, poolName string) d
 }
 
 type callRecordResponse struct {
-	ID              uint64     `json:"id"`
-	CallID          string     `json:"call_id"`
-	UserID          string     `json:"user_id,omitempty"`
-	Username        string     `json:"username,omitempty"`
-	Direction       string     `json:"direction"`
-	Peer            string     `json:"peer"`
-	Status          string     `json:"status"`
-	StartedAt       time.Time  `json:"started_at"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
-	DurationSeconds int64      `json:"duration_seconds"`
-	PoolName        string     `json:"pool_name,omitempty"`
-	LocalNumber     string     `json:"local_number,omitempty"`
-	DeviceID        string     `json:"device_id"`
-	EndReason       string     `json:"end_reason,omitempty"`
+	ID              uint64              `json:"id"`
+	CallID          string              `json:"call_id"`
+	UserID          string              `json:"user_id,omitempty"`
+	Username        string              `json:"username,omitempty"`
+	Direction       string              `json:"direction"`
+	Peer            string              `json:"peer"`
+	Status          string              `json:"status"`
+	StartedAt       time.Time           `json:"started_at"`
+	EndedAt         *time.Time          `json:"ended_at,omitempty"`
+	DurationSeconds int64               `json:"duration_seconds"`
+	PoolName        string              `json:"pool_name,omitempty"`
+	LocalNumber     string              `json:"local_number,omitempty"`
+	DeviceID        string              `json:"device_id"`
+	EndReason       string              `json:"end_reason,omitempty"`
+	Billing         *billing.CallCharge `json:"billing,omitempty"`
 }
 
 func (s *Server) handleResourceCallRecords(c *gin.Context) {
@@ -797,10 +829,19 @@ func (s *Server) handleResourceCallRecords(c *gin.Context) {
 		writeResourceError(c, err)
 		return
 	}
+	charges, err := s.chargeDetails(c.Request.Context(), records)
+	if err != nil {
+		respondBillingError(c, err)
+		return
+	}
 	userNames := s.resourceUserNames(c)
 	poolNames, numberValues := s.resourceNames(c)
 	result := make([]callRecordResponse, 0, len(records))
 	for _, record := range records {
+		var charge *billing.CallCharge
+		if detail, ok := charges[record.RequestID]; ok {
+			charge = &detail
+		}
 		localNumber := record.SourceNumber
 		if localNumber == "" {
 			localNumber = numberValues[record.NumberID]
@@ -810,7 +851,7 @@ func (s *Server) handleResourceCallRecords(c *gin.Context) {
 			Direction: record.Direction, Peer: record.Peer, Status: record.Status,
 			StartedAt: record.StartedAt, EndedAt: record.EndedAt, DurationSeconds: record.DurationSeconds,
 			PoolName: poolNames[record.PoolID], LocalNumber: localNumber,
-			DeviceID: record.DeviceID, EndReason: record.EndReason,
+			DeviceID: record.DeviceID, EndReason: record.EndReason, Billing: charge,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "call_records": result})
@@ -934,6 +975,8 @@ func writeResourceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, resourcecatalog.ErrNotFound), errors.Is(err, gorm.ErrRecordNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"status": "error", "code": "resource_not_found", "message": "资源不存在", "request_id": requestID(c)})
+	case errors.Is(err, resourcecatalog.ErrResourceInUse):
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "resource_in_use", "message": err.Error(), "request_id": requestID(c)})
 	case isResourceConflict(err):
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "resource_conflict", "message": "资源已存在或正在使用", "request_id": requestID(c)})
 	case isResourceValidationError(err):

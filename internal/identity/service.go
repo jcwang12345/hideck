@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/yibaiba/hideck/internal/resourcecatalog"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
@@ -27,6 +28,8 @@ var (
 	ErrInvalidPassword    = errors.New("invalid password")
 	ErrInvalidRole        = errors.New("invalid role")
 	ErrLastAdmin          = errors.New("cannot disable or demote the last enabled administrator")
+	ErrDeleteSelf         = errors.New("cannot delete your own account")
+	ErrUserInCall         = errors.New("cannot delete a user with an active call")
 )
 
 const (
@@ -357,6 +360,23 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 	return users, err
 }
 
+type UserWithLastLogin struct {
+	User
+	LastLoginAt *time.Time
+}
+
+func (s *Service) ListUsersWithLastLogin(ctx context.Context) ([]UserWithLastLogin, error) {
+	var users []UserWithLastLogin
+	err := s.db.WithContext(ctx).Table("users").
+		Select("users.*, latest.created_at AS last_login_at").
+		Joins(`LEFT JOIN web_sessions AS latest ON latest.id = (
+			SELECT session.id FROM web_sessions AS session
+			WHERE session.user_id = users.id ORDER BY session.created_at DESC, session.id DESC LIMIT 1
+		)`).
+		Order("users.created_at ASC, users.id ASC").Scan(&users).Error
+	return users, err
+}
+
 func (s *Service) GetUser(ctx context.Context, id string) (User, error) {
 	var user User
 	if err := s.db.WithContext(ctx).Where("id = ?", strings.TrimSpace(id)).First(&user).Error; err != nil {
@@ -481,6 +501,68 @@ func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (U
 func (s *Service) DisableUser(ctx context.Context, id string) (User, error) {
 	disabled := true
 	return s.UpdateUser(ctx, id, UserPatch{Disabled: &disabled})
+}
+
+func (s *Service) DeleteUser(ctx context.Context, actorID, id string) error {
+	id = strings.TrimSpace(id)
+	if id == strings.TrimSpace(actorID) {
+		return ErrDeleteSelf
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize this check with demotions, account deletion and new leases.
+		lock := tx.Exec("UPDATE users SET updated_at = updated_at WHERE id = ?", id)
+		if lock.Error != nil {
+			return lock.Error
+		}
+		if lock.RowsAffected == 0 {
+			return ErrUserNotFound
+		}
+		var user User
+		if err := tx.First(&user, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if user.Role == RoleAdmin && user.DisabledAt == nil {
+			var others int64
+			if err := tx.Model(&User{}).Where("id <> ? AND role = ? AND disabled_at IS NULL", id, RoleAdmin).Count(&others).Error; err != nil {
+				return err
+			}
+			if others == 0 {
+				return ErrLastAdmin
+			}
+		}
+		if tx.Migrator().HasTable("resource_leases") {
+			var active int64
+			if err := tx.Table("resource_leases").Where("user_id = ? AND released_at IS NULL", id).Count(&active).Error; err != nil {
+				return err
+			}
+			if active > 0 {
+				return ErrUserInCall
+			}
+		}
+		if tx.Migrator().HasTable(&resourcecatalog.NumberPoolUser{}) {
+			if err := tx.Where("user_id = ?", id).Delete(&resourcecatalog.NumberPoolUser{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&WebSession{}).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable("billing_subscriptions") {
+			nextDay := s.now().UTC().Add(8*time.Hour).AddDate(0, 0, 1).Format("2006-01-02")
+			if err := tx.Exec("UPDATE billing_subscriptions SET ends_on = max(starts_on, ?), cancelled = (starts_on >= ?) WHERE user_id = ? AND (ends_on = '' OR ends_on > max(starts_on, ?))",
+				nextDay, nextDay, id, nextDay).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Delete(&user).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasTable(&resourcecatalog.AuditEvent{}) {
+			return resourcecatalog.NewService(tx).RecordAudit(ctx, actorID, "user.deleted", "user", id,
+				map[string]string{"username": user.Username, "role": string(user.Role)})
+		}
+		return nil
+	})
 }
 
 func (s *Service) ResetPassword(ctx context.Context, id, password string) (User, error) {

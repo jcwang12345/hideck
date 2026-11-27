@@ -75,6 +75,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 	}
 	media, err := NewMediaManager(MediaOptions{
 		UDPAddress: options.WebRTCUDPAddress, PublicHost: options.WebRTCPublicHost,
+		PublicPort:     options.WebRTCPublicPort,
 		ICEServers:     buildICEServers(options.ICEServers),
 		RealtimeCodecs: options.RealtimeCodecs, NewRealtimeCodec: options.NewRealtimeCodec,
 		OnState: service.handleMediaState,
@@ -347,8 +348,9 @@ func (s *Service) publish(kind string, call *activeCall) {
 	// SSE is shared by all authenticated browsers, so it must never confer the
 	// controller's lease-specific writable view. Clients match their media ID.
 	view := call.snapshot("")
+	incoming := call.incomingTarget
 	s.mu.RUnlock()
-	s.events.publish(Event{Type: kind, Call: view, Time: time.Now()})
+	s.events.publish(Event{Type: kind, Call: view, Time: time.Now(), incoming: incoming})
 }
 
 func (s *Service) callView(callID, lease string) CallView {

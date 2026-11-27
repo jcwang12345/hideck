@@ -122,7 +122,7 @@ func (s *Server) useCreateAutomaticTask(c businessContext) {
 		return
 	}
 	task.ID = 0
-	if err := validateAutomaticTaskDevice(task); err != nil {
+	if err := s.validateAutomaticTaskTarget(businessRequestContext(c), task); err != nil {
 		writeAutomaticTaskError(c, err)
 		return
 	}
@@ -155,7 +155,7 @@ func (s *Server) useUpdateAutomaticTask(c businessContext) {
 		return
 	}
 	task.ID = id
-	if err := validateAutomaticTaskDevice(task); err != nil {
+	if err := s.validateAutomaticTaskTarget(businessRequestContext(c), task); err != nil {
 		writeAutomaticTaskError(c, err)
 		return
 	}
@@ -244,6 +244,23 @@ func normalizeAutomaticTaskPagination(limit, offset int) (int, int) {
 		offset = 0
 	}
 	return limit, offset
+}
+
+func (s *Server) validateAutomaticTaskTarget(ctx context.Context, task automation.Task) error {
+	if err := validateAutomaticTaskDevice(task); err != nil {
+		return err
+	}
+	if strings.TrimSpace(task.Trigger) != automation.TriggerRemoteDecline {
+		return nil
+	}
+	if s.resourceCatalog == nil {
+		return errors.New("号码池服务暂不可用")
+	}
+	poolID := strings.TrimSpace(task.TriggerPoolID)
+	if _, err := s.resourceCatalog.GetNumberPool(ctx, poolID, "", true); err != nil {
+		return fmt.Errorf("%w: 请选择有效的触发号码池", automation.ErrInvalidTask)
+	}
+	return nil
 }
 
 func validateAutomaticTaskDevice(task automation.Task) error {

@@ -171,13 +171,14 @@ type RetryPolicy struct {
 
 // ReliableProvisionalOptions contains the context needed to construct PRACK.
 type ReliableProvisionalOptions struct {
-	Invite       InviteHandle
-	Dialog       DialogHandle
-	RSeq         string
-	RAck         string
-	Contact      string
-	RecordRoutes []string
-	Retry        RetryPolicy
+	Invite             InviteHandle
+	Dialog             DialogHandle
+	RSeq               string
+	RAck               string
+	Contact            string
+	RecordRoutes       []string
+	EarlySessionAnswer []byte
+	Retry              RetryPolicy
 }
 
 // ClientInviteResult retains transaction context even when the INVITE fails.

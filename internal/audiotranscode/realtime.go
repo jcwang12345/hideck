@@ -42,7 +42,7 @@ type RealtimeCodec struct {
 	octetAligned bool
 	decoderState uintptr
 	encoderState uintptr
-	mu           sync.RWMutex
+	mu           sync.Mutex
 	closed       bool
 }
 
@@ -99,8 +99,8 @@ func newRealtimeCodec(config realtimeCodecConfig, mode int) (*RealtimeCodec, err
 func (codec *RealtimeCodec) SampleRate() int { return codec.config.sampleRate }
 
 func (codec *RealtimeCodec) decodeStorageFrame(frame []byte, badFrame int) ([]int16, error) {
-	codec.mu.RLock()
-	defer codec.mu.RUnlock()
+	codec.mu.Lock()
+	defer codec.mu.Unlock()
 	if codec.closed {
 		return nil, errors.New("realtime codec is closed")
 	}
@@ -110,8 +110,8 @@ func (codec *RealtimeCodec) decodeStorageFrame(frame []byte, badFrame int) ([]in
 }
 
 func (codec *RealtimeCodec) encodeStorageFrame(pcm []int16) ([]byte, error) {
-	codec.mu.RLock()
-	defer codec.mu.RUnlock()
+	codec.mu.Lock()
+	defer codec.mu.Unlock()
 	if codec.closed {
 		return nil, errors.New("realtime codec is closed")
 	}
@@ -153,8 +153,8 @@ func (codec *RealtimeCodec) applyCMR(cmr int) {
 }
 
 func (codec *RealtimeCodec) Encode(pcm []int16) ([]byte, error) {
-	codec.mu.RLock()
-	defer codec.mu.RUnlock()
+	codec.mu.Lock()
+	defer codec.mu.Unlock()
 	if codec.closed {
 		return nil, errors.New("realtime codec is closed")
 	}

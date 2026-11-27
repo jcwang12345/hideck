@@ -89,8 +89,57 @@ func TestPlainAudioSDPAdvertisesOnlySupportedIMSCodecsAndDTMF(t *testing.T) {
 	}
 	answer := plainSelectedAudioSDP(42000, rtpEndpoint{
 		Codec: "PCMU", PayloadType: 0, ClockRate: 8000,
+		DTMF: &rtpEventFormat{PayloadType: 101, ClockRate: 8000, Fmtp: "0-15"},
 	})
 	if !strings.Contains(answer, "RTP/AVP 0 101") || strings.Contains(answer, "PCMA") {
 		t.Fatalf("selected answer SDP = %s", answer)
+	}
+}
+
+func TestSDPAnswerPreservesOfferedTelephoneEventPayload(t *testing.T) {
+	const audio = "v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio 41000 RTP/AVP 101 96\r\na=rtpmap:101 AMR-WB/16000\r\n"
+	offer := audio + "a=rtpmap:96 telephone-event/8000\r\na=fmtp:96 0-15\r\n"
+	endpoint, err := parseRTPEndpoint(offer, "AMR-WB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := plainSelectedAudioSDP(42000, endpoint)
+	if !strings.Contains(answer, "RTP/AVP 101 96\r\n") || !strings.Contains(answer, "a=rtpmap:96 telephone-event/8000") ||
+		strings.Count(answer, "a=rtpmap:101 ") != 1 {
+		t.Fatalf("answer changed or reused an offered payload identifier: %s", answer)
+	}
+	offer = strings.Replace(offer, "RTP/AVP 101 96", "RTP/AVP 101 96 106", 1) + "a=rtpmap:106 telephone-event/16000\r\n"
+	endpoint, err = parseRTPEndpoint(offer, "AMR-WB")
+	if err != nil || endpoint.DTMF == nil || endpoint.DTMF.PayloadType != 106 {
+		t.Fatalf("answer did not select the offered wideband telephone-event format: %+v, %v", endpoint, err)
+	}
+	endpoint, err = parseRTPEndpoint(audio, "AMR-WB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer = plainSelectedAudioSDP(42000, endpoint); strings.Contains(answer, "telephone-event") {
+		t.Fatalf("answer advertised an unoffered format: %s", answer)
+	}
+}
+
+func TestInitialOutboundSDPOmitsEVSIO(t *testing.T) {
+	media, err := newHeadlessMediaSession(mediaSessionOptions{
+		RealtimeCodecs: []string{"AMR-WB", "AMR", " evs "},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = media.Close() })
+	offer := media.initialOutboundSDP()
+	for _, value := range []string{"RTP/AVP 104 110 102 114 0 8 101", "AMR-WB/16000", "AMR/8000", "a=ptime:20"} {
+		if !strings.Contains(offer, value) {
+			t.Fatalf("offer missing %q: %s", value, offer)
+		}
+	}
+	if strings.Contains(offer, "EVS") || strings.Contains(offer, "evs-mode-switch") {
+		t.Fatalf("initial offer still advertises EVS AMR-WB IO: %s", offer)
+	}
+	if !strings.Contains(media.PlainSDP(), "EVS/16000") {
+		t.Fatal("creating an initial offer modified the media session's codec capabilities")
 	}
 }

@@ -22,6 +22,7 @@ const (
 type MediaOptions struct {
 	UDPAddress       string
 	PublicHost       string
+	PublicPort       int
 	LookupIPAddr     func(context.Context, string) ([]net.IPAddr, error)
 	ICEServers       []webrtc.ICEServer
 	RealtimeCodecs   []string
@@ -45,6 +46,8 @@ type MediaManager struct {
 	api              *webrtc.API
 	mux              ice.UDPMux
 	publicHost       *webRTCPublicHost
+	publicPort       int
+	initialPublicIPs []string
 	iceServers       []webrtc.ICEServer
 	realtimeCodecs   []string
 	newRealtimeCodec RealtimeCodecFactory
@@ -87,6 +90,7 @@ func NewMediaManager(options MediaOptions) (*MediaManager, error) {
 	}
 	return &MediaManager{
 		api: api, mux: mux, publicHost: publicHost, iceServers: options.ICEServers,
+		publicPort: options.PublicPort, initialPublicIPs: publicIPs,
 		realtimeCodecs:   append([]string(nil), options.RealtimeCodecs...),
 		newRealtimeCodec: options.NewRealtimeCodec,
 		onState:          options.OnState, sessions: make(map[string]*MediaSession),
@@ -121,15 +125,16 @@ func newWebRTCAPI(mux ice.UDPMux, publicIPs []string) (*webrtc.API, error) {
 // callAPI returns the API for one call. With webrtc_public_host set it is built
 // from a fresh lookup, so a dynamic-DNS name follows the WAN address after a
 // redial instead of keeping the address resolved at startup (hideck#93).
-func (m *MediaManager) callAPI(ctx context.Context) (*webrtc.API, error) {
+func (m *MediaManager) callAPI(ctx context.Context) (*webrtc.API, []string, error) {
 	if m.publicHost == nil {
-		return m.api, nil
+		return m.api, m.initialPublicIPs, nil
 	}
 	publicIPs, err := m.publicHost.resolve(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return newWebRTCAPI(m.mux, publicIPs)
+	api, err := newWebRTCAPI(m.mux, publicIPs)
+	return api, publicIPs, err
 }
 
 func (m *MediaManager) Create(ctx context.Context, owner, offer, accessHost string) (MediaAnswer, error) {
@@ -144,12 +149,13 @@ func (m *MediaManager) Create(ctx context.Context, owner, offer, accessHost stri
 	if err != nil {
 		return MediaAnswer{}, err
 	}
-	api, err := m.callAPI(ctx)
+	api, publicIPs, err := m.callAPI(ctx)
 	if err != nil {
 		return MediaAnswer{}, err
 	}
 	session, answer, err := newMediaSession(ctx, mediaSessionOptions{
 		ID: mediaID, Lease: lease, Owner: owner, Offer: offer, AccessHost: accessHost,
+		PublicIPs: publicIPs, PublicPort: m.publicPort,
 		API: api, ICEServers: m.iceServers, RealtimeCodecs: m.realtimeCodecs,
 		NewRealtimeCodec: m.newRealtimeCodec, OnState: m.onState,
 	})

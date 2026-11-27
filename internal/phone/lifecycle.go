@@ -107,8 +107,9 @@ func (s *Service) newIncomingCall(incoming voicehost.IncomingCall, startedAt tim
 	}
 	return &activeCall{
 		view: view, record: record, incomingSDP: incoming.OfferSDP,
-		recordingBase: s.captureBase(incoming.DeviceID, startedAt),
-		terminalDone:  make(chan struct{}), finalizedDone: make(chan struct{}),
+		incomingTarget: incomingTarget{iccid: record.ICCID, callee: incoming.Callee},
+		recordingBase:  s.captureBase(incoming.DeviceID, startedAt),
+		terminalDone:   make(chan struct{}), finalizedDone: make(chan struct{}),
 	}
 }
 
@@ -291,9 +292,7 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	call.view.SIPReason, call.record.SIPReason = event.SIPReason, event.SIPReason
 	call.view.Terminator, call.record.Terminator = event.Terminator, event.Terminator
 	call.record.DurationSeconds = callDurationSeconds(call.record, endedAt)
-	if call.disconnectTimer != nil {
-		call.disconnectTimer.Stop()
-	}
+	call.cancelMediaDrop()
 	if call.autoAnswerTimer != nil {
 		call.autoAnswerTimer.Stop()
 		call.autoAnswerTimer = nil
@@ -327,6 +326,9 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 }
 
 func terminalStatus(call *activeCall, event voicehost.CallEvent) string {
+	if event.OutcomeKind == "network_failed" && event.SIPCode >= 400 {
+		return StatusFailed
+	}
 	if call.view.AnsweredAt != nil || call.view.Status == StatusConnected {
 		return StatusCompleted
 	}

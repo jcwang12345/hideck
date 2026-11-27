@@ -12,7 +12,6 @@ const views = await Promise.all([
   'Cards.vue',
   'NumberPools.vue',
   'DispatchPolicies.vue',
-  'Users.vue',
   'CallRecords.vue',
   'AuditLog.vue'
 ].map(name => readFile(new URL(`../src/views/${name}`, import.meta.url), 'utf8')))
@@ -25,13 +24,16 @@ test('all resource pages use the production API contracts', () => {
     assert.match(source, /useResourceCollection/)
     assert.match(source, /ResourceCollectionView/)
   }
+  assert.match(users, /useResourceCollection\(adminResourcesService\.users\)/)
 })
 
 test('resource collection exposes loading error empty and responsive states', () => {
-  assert.match(collection, /<ErrorState/)
-  assert.match(collection, /<ListSkeleton/)
-  assert.match(collection, /<EmptyState/)
-  assert.match(collection, /role="table"/)
+  for (const source of [collection, users]) {
+    assert.match(source, /<ErrorState/)
+    assert.match(source, /<ListSkeleton/)
+    assert.match(source, /<EmptyState/)
+    assert.match(source, /role="table"/)
+  }
   assert.match(collection, /@media \(max-width: 900px\)/)
   assert.match(collection, /@media \(max-width: 480px\)/)
   assert.match(collection, /minmax\(0, 1fr\)/)
@@ -42,7 +44,6 @@ test('admin resource service exposes every management endpoint', () => {
     "'/phone-numbers'",
     "'/dispatch-policies'",
     '/members`, { members }',
-    '/users`, { users }',
     '/disable`, { reason }',
     '/enable`, {})',
     '/actions/activate`, {})',
@@ -61,7 +62,7 @@ test('admin controls are role gated and dangerous operations name their target',
   assert.match(cards, /ElMessageBox\.(confirm|prompt)/)
   assert.match(cards, /cardIsTransitioning/)
   assert.match(pools, /成员替换为/)
-  assert.match(pools, /授权替换为/)
+  assert.doesNotMatch(pools, /编辑与授权|replaceNumberPoolUsers|授权替换为/)
   assert.match(policies, /Asia\/Shanghai/)
   assert.match(policies, /次日 00:00/)
   assert.match(users, /撤销「.*」的全部登录会话/)
@@ -70,7 +71,7 @@ test('admin controls are role gated and dangerous operations name their target',
 test('number and policy editors keep required management defaults visible', () => {
   assert.match(pools, /e164Error/)
   assert.match(pools, /validatePoolMembers/)
-  assert.match(pools, /validatePoolUsers/)
+  assert.match(pools, /用户管理 → 套餐设置/)
   assert.match(policies, /DEFAULT_REJECTION_THRESHOLD/)
   assert.match(policies, /DEFAULT_DISABLE_SCOPE/)
   assert.match(policies, /DEFAULT_POLICY_TIMEZONE/)

@@ -58,6 +58,34 @@ func rewriteBasicSDPLine(line, localIP string, localPort int) string {
 	}
 }
 
+func finalizeInboundSDPAnswer(raw []byte, rtcpPort int, sessionID int64) string {
+	lines := splitSDPLines(raw)
+	answer := make([]string, 0, len(lines)+1)
+	inAudio := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "o=") && sessionID > 0 {
+			origin := strings.Fields(line)
+			if len(origin) == 6 && origin[1] == "0" {
+				origin[0], origin[1], origin[2] = "o=-", strconv.FormatInt(sessionID, 10), "1"
+				line = strings.Join(origin, " ")
+			}
+		}
+		if strings.HasPrefix(line, "m=") {
+			if inAudio && rtcpPort > 0 {
+				answer = append(answer, sdpRTCPPrefix+strconv.Itoa(rtcpPort))
+			}
+			inAudio = strings.HasPrefix(line, "m=audio ")
+			answer = append(answer, line)
+		} else if line != "" && !(inAudio && rtcpPort > 0 && strings.HasPrefix(line, sdpRTCPPrefix)) {
+			answer = append(answer, line)
+		}
+	}
+	if inAudio && rtcpPort > 0 {
+		answer = append(answer, sdpRTCPPrefix+strconv.Itoa(rtcpPort))
+	}
+	return strings.Join(answer, "\r\n") + "\r\n"
+}
+
 // RewriteSDPForClient restores codec/PT translation against a client offer.
 func RewriteSDPForClient(
 	raw []byte,

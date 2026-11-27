@@ -7,7 +7,6 @@ import type {
   ManagedUserResource,
   NumberPoolResource,
   NumberPoolMemberResource,
-  NumberPoolUserResource,
   PhoneNumberResource
 } from '../types/admin-resources'
 
@@ -53,21 +52,24 @@ export const adminResourcesService = {
   async updateNumberPool(id: string, input: { name: string; description: string; enabled: boolean }) {
     return (await api.patch<{ number_pool: NumberPoolResource }>(`/number-pools/${encodeURIComponent(id)}`, input)).data.number_pool
   },
+  async deleteNumberPool(id: string) {
+    await api.delete(`/number-pools/${encodeURIComponent(id)}`)
+  },
   async replaceNumberPoolMembers(id: string, members: Array<{ phone_number_id: string; priority: number; weight: number; enabled: boolean }>) {
     return (await api.put<{ members: NumberPoolMemberResource[] }>(`/number-pools/${encodeURIComponent(id)}/members`, { members })).data.members
-  },
-  async replaceNumberPoolUsers(id: string, users: Array<{ user_id: string; role: string; enabled: boolean }>) {
-    return (await api.put<{ users: NumberPoolUserResource[] }>(`/number-pools/${encodeURIComponent(id)}/users`, { users })).data.users
   },
   async upsertPhoneNumber(input: {
     id?: string
     subscription_profile_id?: string
-    e164: string
-    display_number?: string
+    e164?: string
     label?: string
     status?: string
+    allowed_calling_codes?: string[]
   }) {
     return (await api.post<{ phone_number: PhoneNumberResource }>('/phone-numbers', input)).data.phone_number
+  },
+  async deletePhoneNumber(id: string) {
+    await api.delete(`/phone-numbers/${encodeURIComponent(id)}`)
   },
   async upsertDispatchPolicy(input: {
     id?: string
@@ -79,6 +81,9 @@ export const adminResourcesService = {
     config: { rejection_threshold: number; disable_scope: string; timezone: string; restore_time: string }
   }) {
     return (await api.post<{ dispatch_policy: DispatchPolicyResource }>('/dispatch-policies', input)).data.dispatch_policy
+  },
+  async deleteDispatchPolicy(id: string) {
+    await api.delete(`/dispatch-policies/${encodeURIComponent(id)}`)
   },
   async disableCard(id: string, reason: string) {
     await api.post(`/cards/${encodeURIComponent(id)}/disable`, { reason })
@@ -94,6 +99,9 @@ export const adminResourcesService = {
   },
   async updateUser(id: string, input: { username: string; role: 'admin' | 'member'; disabled: boolean }) {
     return (await api.patch<{ user: ManagedUserResource }>(`/admin/users/${encodeURIComponent(id)}`, input)).data.user
+  },
+  async deleteUser(id: string) {
+    await api.delete(`/admin/users/${encodeURIComponent(id)}/account`)
   },
   async resetUserPassword(id: string, password: string) {
     return (await api.post<{ user: ManagedUserResource }>(`/admin/users/${encodeURIComponent(id)}/password`, { password })).data.user

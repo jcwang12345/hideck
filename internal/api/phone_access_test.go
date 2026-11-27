@@ -9,12 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/phone"
+	"github.com/yibaiba/hideck/internal/resourcecatalog"
 )
 
 type scopedPhoneStore struct {
@@ -95,6 +98,137 @@ func (store *scopedPhoneStore) FindRecording(_ context.Context, name, userID str
 }
 
 func (*scopedPhoneStore) AbandonIncomplete(context.Context, time.Time, string) error { return nil }
+
+type inboundRouteGateway struct {
+	phoneRouteGatewayStub
+	answered atomic.Int32
+	rejected atomic.Int32
+}
+
+func (g *inboundRouteGateway) AnswerIncomingCall(_ context.Context, req voicehost.AnswerRequest) (voicehost.AnswerResult, error) {
+	g.answered.Add(1)
+	g.emit(voicehost.CallEvent{Type: "CallAnswered", CallID: req.CallID, DeviceID: req.DeviceID, Time: time.Now()})
+	return voicehost.AnswerResult{CallID: req.CallID}, nil
+}
+
+func (g *inboundRouteGateway) RejectIncomingCall(voicehost.RejectRequest) error {
+	g.rejected.Add(1)
+	return nil
+}
+
+func (g *inboundRouteGateway) HangupCall(ctx context.Context, deviceID, callID string) error {
+	if err := g.phoneRouteGatewayStub.HangupCall(ctx, deviceID, callID); err != nil {
+		return err
+	}
+	g.emit(voicehost.CallEvent{Type: "CallFinalized", DeviceID: deviceID, CallID: callID})
+	return nil
+}
+
+func TestPhonePoolIncomingRoutesAndExclusiveControl(t *testing.T) {
+	fixture := newResourceAPITest(t)
+	catalog := fixture.server.resourceCatalog
+	ctx := t.Context()
+	const iccid, callee = "89010000001", "+12025550123"
+	card, err := catalog.SyncObservation(ctx, resourcecatalog.CardObservation{
+		StableContainerKey: "reader", CardPresent: true, PhysicalUICCConfirmed: true, ProfilesComplete: true,
+		Profiles: []resourcecatalog.ProfileObservation{{ICCID: iccid, Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := catalog.UpsertPhoneNumber(ctx, fixture.admin.ID, resourcecatalog.PhoneNumberInput{
+		SubscriptionProfileID: card.Profiles[0].ID, E164: callee,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := catalog.CreateNumberPool(ctx, fixture.admin.ID, resourcecatalog.CreateNumberPoolInput{Name: "incoming"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.ReplacePoolMembers(ctx, fixture.admin.ID, pool.ID, []resourcecatalog.PoolMemberInput{{PhoneNumberID: number.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	secondMember, err := fixture.server.identityService.CreateUser(ctx, "member-b", "MemberPassword9!", identity.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.ReplacePoolUsers(ctx, fixture.admin.ID, pool.ID, []resourcecatalog.PoolUserInput{
+		{UserID: fixture.member.ID}, {UserID: secondMember.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gateway := &inboundRouteGateway{}
+	service, err := phone.NewService(phone.ServiceOptions{
+		Gateway: gateway, Store: newScopedPhoneStore(), WebRTCUDPAddress: "127.0.0.1:0",
+		ResolveICCID: func(string) string { return iccid },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := service.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	fixture.server.phone = service
+	member := phonePrincipalRouter(fixture.server, identity.Principal{UserID: fixture.member.ID, Role: identity.RoleMember})
+	other := phonePrincipalRouter(fixture.server, identity.Principal{UserID: secondMember.ID, Role: identity.RoleMember})
+	denied := phonePrincipalRouter(fixture.server, identity.Principal{UserID: "no-grant", Role: identity.RoleMember})
+	ring := func(id string) {
+		gateway.incoming(voicehost.IncomingCall{
+			CallID: id, DeviceID: "radio", Callee: "tel:" + callee, Caller: "+12025550199", OfferSDP: apiPhonePlainSDP,
+		})
+	}
+	ring("ring-1")
+	for _, check := range []struct {
+		router  http.Handler
+		visible bool
+	}{{member, true}, {other, true}, {denied, false}} {
+		got := performPrincipalPhoneRequest(check.router, http.MethodGet, "/api/phone/calls/active", nil)
+		if got.Code != http.StatusOK || bytes.Contains(got.Body.Bytes(), []byte("ring-1")) != check.visible {
+			t.Fatalf("active status=%d body=%s expected visibility=%v", got.Code, got.Body.String(), check.visible)
+		}
+	}
+	if got := performPrincipalPhoneRequest(denied, http.MethodPost, "/api/phone/calls/ring-1/reject", map[string]string{}); got.Code != http.StatusForbidden {
+		t.Fatalf("ungranted reject = %d", got.Code)
+	}
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for _, router := range []http.Handler{member, other} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- performPrincipalPhoneRequest(router, http.MethodPost, "/api/phone/calls/ring-1/reject", map[string]string{}).Code
+		}()
+	}
+	wg.Wait()
+	first, second := <-codes, <-codes
+	if first+second != http.StatusNoContent+http.StatusForbidden || gateway.rejected.Load() != 1 {
+		t.Fatalf("competing rejects: %d %d, gateway=%d", first, second, gateway.rejected.Load())
+	}
+	ring("ring-2")
+	offer, closePeer := browserPhoneOffer(t)
+	defer closePeer()
+	response := performPrincipalPhoneRequest(member, http.MethodPost, "/api/phone/media", map[string]string{"sdp": offer})
+	var media phone.MediaAnswer
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &media) != nil {
+		t.Fatalf("media status=%d body=%s", response.Code, response.Body.String())
+	}
+	answer := httptest.NewRequest(http.MethodPost, "/api/phone/calls/ring-2/answer", bytes.NewReader([]byte(`{"media_id":"`+media.MediaID+`"}`)))
+	answer.Header.Set("Content-Type", "application/json")
+	answer.Header.Set("X-Phone-Lease", media.Lease)
+	answered := httptest.NewRecorder()
+	member.ServeHTTP(answered, answer)
+	if answered.Code != http.StatusOK || gateway.answered.Load() != 1 || !bytes.Contains(answered.Body.Bytes(), []byte(`"status":"connected"`)) {
+		t.Fatalf("answer status=%d body=%s", answered.Code, answered.Body.String())
+	}
+	if got := performPrincipalPhoneRequest(other, http.MethodGet, "/api/phone/calls/active", nil); got.Code != http.StatusOK || bytes.Contains(got.Body.Bytes(), []byte("ring-2")) {
+		t.Fatalf("call owned by other member: status=%d body=%s", got.Code, got.Body.String())
+	}
+}
 
 func TestPhoneRESTMembersCannotSelectLegacyDevicesOrDialDirectly(t *testing.T) {
 	server, closeServer := newScopedPhoneServer(t, newScopedPhoneStore())

@@ -6,7 +6,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/outbound"
+	"github.com/yibaiba/hideck/internal/phonelookup"
 	"github.com/yibaiba/hideck/pkg/smscodec"
 )
 
@@ -116,11 +118,29 @@ func (p *Pool) consumeOutbound(ctx context.Context, w *Worker, request outbound.
 	}
 	sim := currentSIMOwnership(w)
 	attempt := outbound.Request{ICCID: sim.iccid, Kind: request.Kind, Units: request.Units}
+	if scope, ok := limiter.(interface{ RequiresSourceNumber() bool }); request.Kind == outbound.Call && ok && scope.RequiresSourceNumber() {
+		imsi := w.GetCachedIMSI()
+		source, err := db.GetOutboundSourceNumber(db.SMSIdentity{ICCID: sim.iccid, IMSI: imsi})
+		if err != nil {
+			return err
+		}
+		attempt.SourceNumber = phonelookup.CanonicalWithRegion(source, PhoneNumberRegionForIMSI(imsi))
+	}
 	if err := limiter.Consume(contextOrBackground(ctx), attempt); err != nil {
 		return err
 	}
 	if p.GetWorker(w.ID) != w || currentSIMOwnership(w) != sim || p.IsESIMSwitching(w.ID) {
 		return errors.New("记录额度期间设备或 SIM 已变更，请重新操作")
+	}
+	return nil
+}
+
+func (p *Pool) CheckSMSWindow() error {
+	p.mu.RLock()
+	limiter := p.outboundLimiter
+	p.mu.RUnlock()
+	if window, ok := limiter.(interface{ CheckSMSWindow() error }); ok {
+		return window.CheckSMSWindow()
 	}
 	return nil
 }

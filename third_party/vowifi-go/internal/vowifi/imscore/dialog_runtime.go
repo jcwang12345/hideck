@@ -297,7 +297,7 @@ func dialogContactUserShape(user string) string {
 }
 
 func dialogRequestURIUserKind(uri sip.Uri) string {
-	user := strings.TrimSpace(uri.User)
+	user, _, _ := strings.Cut(strings.TrimSpace(uri.User), ";")
 	switch {
 	case user == "":
 		return "empty"

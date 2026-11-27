@@ -17,8 +17,6 @@ import (
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
-const directDispatchPoolPrefix = "__direct__:"
-
 type managedOutboundLease struct {
 	Reservation dispatch.Reservation
 	Resource    resourcecatalog.CurrentVoiceResource
@@ -61,6 +59,9 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 		}
 		return nil, dispatchAttemptError{code: "dispatch_unavailable", err: err}
 	}
+	if _, err := checkOutboundDestination(resource.Number, callee, resource.Profile.IMSI); err != nil {
+		return nil, err
+	}
 	worker := s.pool.GetWorker(deviceID)
 	if worker == nil {
 		return nil, dispatchAttemptError{code: "no_resource", err: errors.New("线路设备已离线")}
@@ -102,7 +103,7 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 	if !current && resource.Card.Type != resourcecatalog.CardContainerTypeEUICC {
 		enabled = false
 	}
-	poolID, priority := directDispatchPoolPrefix+resource.Number.ID, 0
+	poolID, priority := dispatch.DirectPoolPrefix+resource.Number.ID, 0
 	if resource.Pool != nil && resource.Member != nil {
 		poolID, priority = resource.Pool.ID, resource.Member.Priority
 	}
@@ -114,6 +115,7 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 		Busy:    busy, Switching: s.pool.IsESIMSwitching(deviceID),
 		Registering:   hasState && !voiceReady && (state.IMSState == "registering" || state.Phase == "registering"),
 		AlreadyActive: current, IMSReady: voiceReady, DailyUseCount: usage[resource.Card.ID],
+		VerifyCatalog: true,
 	}
 	reservation, err := s.dispatcher.Reserve(ctx, dispatch.ReserveInput{
 		UserID: actorID, PoolID: poolID, Callee: callee, EnforceUserLimit: false,
@@ -219,24 +221,31 @@ func (s *Server) completeManagedOutbound(ctx context.Context, managed *managedOu
 			"request_id": lease.RequestID, "lease_id": lease.ID, "card_id": lease.CardID,
 			"profile_id": lease.ProfileID, "number_id": lease.NumberID, "outcome": outcome.Kind,
 		})
-		if outcome.Kind == dispatch.OutcomeRemoteDeclined && stat.DisabledAt != nil && stat.DisabledReason == "remote_decline_threshold" && stat.RemoteDeclineCount == s.dispatchRemoteDeclineThreshold(ctx, lease.PoolID) {
+		if stat.ThresholdOutcomeID == outcome.ID {
 			_ = s.resourceCatalog.RecordAudit(ctx, lease.UserID, "card.auto_disabled", "card", lease.CardID, map[string]any{
 				"business_date": stat.BusinessDate, "remote_declines": stat.RemoteDeclineCount,
+				"consecutive_declines": outcome.ConsecutiveDeclines,
 			})
 		}
 	}
 	return nil
 }
 
-func (s *Server) startManagedPhoneCall(ctx context.Context, managed *managedOutboundLease, scope phone.AccessScope, callee, mediaID, controlLease string) (phone.CallView, error) {
+func (s *Server) startManagedPhoneCall(ctx context.Context, managed *managedOutboundLease, scope phone.AccessScope, mediaID, controlLease string) (phone.CallView, error) {
 	if err := s.prepareManagedOutbound(ctx, managed); err != nil {
+		s.releaseManagedOutbound(ctx, managed, dispatchErrorCode(err), err)
+		return phone.CallView{}, err
+	}
+	destination, err := s.managedOutboundDestination(ctx, managed)
+	if err != nil {
 		s.releaseManagedOutbound(ctx, managed, dispatchErrorCode(err), err)
 		return phone.CallView{}, err
 	}
 	lease := managed.Reservation.Lease
 	call, dialErr := s.phone.StartCallScoped(scope, phone.StartCallRequest{
-		Owner: scope.UserID, DeviceID: lease.DeviceID, Callee: callee, MediaID: mediaID, Lease: controlLease,
-		PoolID: lease.PoolID, CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
+		Owner: scope.UserID, DeviceID: lease.DeviceID, Callee: managed.Reservation.Request.Callee, MediaID: mediaID, Lease: controlLease,
+		DialDestination: destination,
+		PoolID:          lease.PoolID, CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
 		SourceNumber: managed.Resource.Number.E164, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
 	})
 	if strings.TrimSpace(call.CallID) == "" {
@@ -268,8 +277,10 @@ func respondManagedOutboundError(c businessContext, err error) {
 	code := dispatchErrorCode(err)
 	status := http.StatusInternalServerError
 	switch code {
-	case "invalid_request":
+	case "invalid_request", "invalid_destination":
 		status = http.StatusBadRequest
+	case "destination_not_allowed":
+		status = http.StatusForbidden
 	case "resource_unmapped", "no_resource":
 		status = http.StatusConflict
 	case "profile_switch_failed", "ims_not_ready", "dial_failed":
@@ -292,13 +303,18 @@ func (s *Server) RunManagedSimulatedCall(ctx context.Context, request notify.Man
 		s.releaseManagedOutbound(ctx, managed, dispatchErrorCode(err), err)
 		return notify.ManagedCallResult{}, err
 	}
+	destination, err := s.managedOutboundDestination(ctx, managed)
+	if err != nil {
+		s.releaseManagedOutbound(ctx, managed, dispatchErrorCode(err), err)
+		return notify.ManagedCallResult{}, err
+	}
 	callID := "managed-" + uuid.NewString()
 	if err := s.bindManagedOutbound(ctx, managed, callID); err != nil {
 		s.releaseManagedOutbound(ctx, managed, "dispatch_bind_failed", err)
 		return notify.ManagedCallResult{}, err
 	}
 	result, callErr := s.simulateCall(ctx, request.DeviceID, voicehost.SimulateCallRequest{
-		Callee: request.Callee, HoldSeconds: request.HoldSeconds, OnConnected: request.OnConnected,
+		Callee: destination, HoldSeconds: request.HoldSeconds, OnConnected: request.OnConnected,
 	})
 	kind, reason := dispatch.OutcomeCompleted, ""
 	if callErr != nil {

@@ -1,7 +1,9 @@
 package e911
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -26,7 +28,7 @@ func TestEntitlementClientForProxyBuildsDirectAndSOCKS5Clients(t *testing.T) {
 func TestEntitlementProxyErrorsRedactCredentials(t *testing.T) {
 	proxy := &runtimehost.ProxyConfig{Username: "private-user", Password: "private-pass"}
 	client := redactingHTTPClient{
-		client: failingEntitlementClient{err: errors.New("private-user:private-pass authentication failed")},
+		client: failingEntitlementClient{err: fmt.Errorf("private-user:private-pass proxy error: %w", context.DeadlineExceeded)},
 		proxy:  proxy,
 	}
 	_, err := client.Do(&runtimee911.HTTPRequest{})
@@ -35,6 +37,9 @@ func TestEntitlementProxyErrorsRedactCredentials(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), proxy.Username) || strings.Contains(err.Error(), proxy.Password) {
 		t.Fatalf("credentials leaked in %q", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("proxy redaction must preserve the timeout classification")
 	}
 }
 

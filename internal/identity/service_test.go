@@ -178,7 +178,7 @@ func TestSessionVersionRevokesExistingSessions(t *testing.T) {
 	}
 }
 
-func TestLastEnabledAdminCannotBeDisabledOrDemoted(t *testing.T) {
+func TestLastEnabledAdminCannotBeDisabledDemotedOrDeleted(t *testing.T) {
 	service, _, _ := newTestService(t)
 	ctx := context.Background()
 	admin, _, err := service.EnsureBootstrapAdmin(ctx, "admin", "CorrectHorse9!")
@@ -193,12 +193,40 @@ func TestLastEnabledAdminCannotBeDisabledOrDemoted(t *testing.T) {
 	if _, err := service.UpdateUser(ctx, admin.ID, UserPatch{Role: &memberRole}); !errors.Is(err, ErrLastAdmin) {
 		t.Fatalf("demote last admin err=%v", err)
 	}
+	if err := service.DeleteUser(ctx, admin.ID, admin.ID); !errors.Is(err, ErrDeleteSelf) {
+		t.Fatalf("delete self err=%v", err)
+	}
+	if err := service.DeleteUser(ctx, "concurrent-admin", admin.ID); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("delete last admin err=%v", err)
+	}
 	if _, err := service.CreateUser(ctx, "second-admin", "SecondAdminPassword9!", RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := service.UpdateUser(ctx, admin.ID, UserPatch{Disabled: &disabled})
 	if err != nil || updated.DisabledAt == nil {
 		t.Fatalf("disable with another admin user=%+v err=%v", updated, err)
+	}
+}
+
+func TestUserListShowsLatestLoginCreationTime(t *testing.T) {
+	service, _, now := newTestService(t)
+	ctx := t.Context()
+	member, err := service.CreateUser(ctx, "member-activity", "MemberPassword9!", RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Login(ctx, member.Username, "MemberPassword9!"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Hour)
+	result, err := service.Login(ctx, member.Username, "MemberPassword9!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := service.ListUsersWithLastLogin(ctx)
+	if err != nil || len(users) != 1 || users[0].ID != member.ID || users[0].LastLoginAt == nil ||
+		!users[0].LastLoginAt.Equal(result.Session.CreatedAt) {
+		t.Fatalf("latest login list=%+v err=%v", users, err)
 	}
 }
 

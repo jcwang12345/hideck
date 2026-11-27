@@ -16,6 +16,8 @@ import (
 
 var e164Pattern = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
 
+func ValidE164(number string) bool { return e164Pattern.MatchString(number) }
+
 type NumberPoolView struct {
 	NumberPool
 	Members  []NumberPoolMemberView `json:"members"`
@@ -62,6 +64,7 @@ type PhoneNumberInput struct {
 	DisplayNumber         string
 	Label                 string
 	Status                string
+	AllowedCallingCodes   []string
 }
 
 type DispatchPolicyInput struct {
@@ -233,6 +236,13 @@ func (s *Service) ReplacePoolMembers(ctx context.Context, actorID, poolID string
 			}
 			result = append(result, NumberPoolMember{ID: uuid.NewString(), NumberPoolID: poolID, PhoneNumberID: phoneID, Priority: input.Priority, Weight: weight, Enabled: enabled})
 		}
+		keep := make([]string, 0, len(seen))
+		for id := range seen {
+			keep = append(keep, id)
+		}
+		if err := blockBillingLines(tx, poolID, "", keep); err != nil {
+			return err
+		}
 		if err := tx.Where("number_pool_id = ?", poolID).Delete(&NumberPoolMember{}).Error; err != nil {
 			return err
 		}
@@ -253,6 +263,7 @@ func (s *Service) ReplacePoolUsers(ctx context.Context, actorID, poolID string, 
 		if err := requirePool(tx, poolID); err != nil {
 			return err
 		}
+		validateUsers := tx.Migrator().HasTable("users")
 		seen := make(map[string]struct{}, len(inputs))
 		for index, input := range inputs {
 			userID := strings.TrimSpace(input.UserID)
@@ -263,6 +274,15 @@ func (s *Service) ReplacePoolUsers(ctx context.Context, actorID, poolID string, 
 				return fmt.Errorf("resource catalog: duplicate user %s", userID)
 			}
 			seen[userID] = struct{}{}
+			if validateUsers {
+				var count int64
+				if err := tx.Table("users").Where("id = ?", userID).Count(&count).Error; err != nil {
+					return err
+				}
+				if count != 1 {
+					return ErrNotFound
+				}
+			}
 			enabled := true
 			if input.Enabled != nil {
 				enabled = *input.Enabled
@@ -292,24 +312,104 @@ func (s *Service) ListPhoneNumbers(ctx context.Context) ([]PhoneNumber, error) {
 	return numbers, err
 }
 
+func (s *Service) GetPhoneNumber(ctx context.Context, id string) (PhoneNumber, error) {
+	var number PhoneNumber
+	err := s.database.WithContext(ctx).Where("id = ?", id).First(&number).Error
+	return number, err
+}
+
+// ImportDeviceNumber accepts a number resolved from an observed SIM by the caller.
+// Repeated imports keep the existing catalog ID and its metadata and pool grants.
+func (s *Service) ImportDeviceNumber(ctx context.Context, actorID string, input PhoneNumberInput) (PhoneNumber, error) {
+	profileID := strings.TrimSpace(input.SubscriptionProfileID)
+	if profileID == "" || !ValidE164(input.E164) {
+		return PhoneNumber{}, errors.New("resource catalog: a detected device number and profile are required")
+	}
+	codes, err := normalizeAllowedCallingCodes(input.AllowedCallingCodes)
+	if err != nil {
+		return PhoneNumber{}, err
+	}
+	var number PhoneNumber
+	err = s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var profile SubscriptionProfile
+		if err := tx.Where("id = ? AND present = ? AND active = ?", profileID, true, true).First(&profile).Error; err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		err := tx.Where("e164 = ?", input.E164).First(&number).Error
+		if err == nil && number.SubscriptionProfileID != nil && strings.TrimSpace(*number.SubscriptionProfileID) != "" {
+			if *number.SubscriptionProfileID != profileID {
+				return errors.New("resource catalog: 此号码已绑定到另一张 SIM")
+			}
+			if codes == nil {
+				return nil
+			}
+			number.AllowedCallingCodes, number.UpdatedAt = codes, now
+			if err := tx.Model(&number).Select("allowed_calling_codes", "updated_at").Updates(number).Error; err != nil {
+				return err
+			}
+			return createAudit(tx, actorID, "phone_number.upserted", "phone_number", number.ID, number, now)
+		}
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			status := strings.TrimSpace(input.Status)
+			if status == "" {
+				status = "available"
+			}
+			number = PhoneNumber{ID: uuid.NewString(), SubscriptionProfileID: &profileID, E164: input.E164,
+				DisplayNumber: strings.TrimSpace(input.DisplayNumber), Label: strings.TrimSpace(input.Label), Status: status, AllowedCallingCodes: codes, CreatedAt: now, UpdatedAt: now}
+			if err := tx.Create(&number).Error; err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		default:
+			// Preserve an old unbound record and any existing references to it.
+			updates := map[string]any{"subscription_profile_id": profileID, "updated_at": now}
+			if label := strings.TrimSpace(input.Label); label != "" {
+				updates["label"], number.Label = label, label
+			}
+			if status := strings.TrimSpace(input.Status); status != "" {
+				updates["status"], number.Status = status, status
+			}
+			if err := tx.Model(&number).Updates(updates).Error; err != nil {
+				return err
+			}
+			if codes != nil {
+				number.AllowedCallingCodes = codes
+				if err := tx.Model(&number).Select("allowed_calling_codes").Updates(number).Error; err != nil {
+					return err
+				}
+			}
+			number.SubscriptionProfileID, number.UpdatedAt = &profileID, now
+		}
+		return createAudit(tx, actorID, "phone_number.upserted", "phone_number", number.ID, number, now)
+	})
+	return number, err
+}
+
 func (s *Service) UpsertPhoneNumber(ctx context.Context, actorID string, input PhoneNumberInput) (PhoneNumber, error) {
 	e164 := strings.TrimSpace(input.E164)
-	if !e164Pattern.MatchString(e164) {
+	if !ValidE164(e164) {
 		return PhoneNumber{}, errors.New("resource catalog: number must use E.164 format")
+	}
+	codes, err := normalizeAllowedCallingCodes(input.AllowedCallingCodes)
+	if err != nil {
+		return PhoneNumber{}, err
 	}
 	status := strings.TrimSpace(input.Status)
 	if status == "" {
 		status = "available"
 	}
 	now := time.Now().UTC()
-	number := PhoneNumber{ID: strings.TrimSpace(input.ID), E164: e164, DisplayNumber: strings.TrimSpace(input.DisplayNumber), Label: strings.TrimSpace(input.Label), Status: status, UpdatedAt: now}
+	number := PhoneNumber{ID: strings.TrimSpace(input.ID), E164: e164, DisplayNumber: strings.TrimSpace(input.DisplayNumber), Label: strings.TrimSpace(input.Label), Status: status, AllowedCallingCodes: codes, UpdatedAt: now}
 	if number.ID == "" {
 		number.ID, number.CreatedAt = uuid.NewString(), now
 	}
 	if profileID := strings.TrimSpace(input.SubscriptionProfileID); profileID != "" {
 		number.SubscriptionProfileID = &profileID
 	}
-	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if number.SubscriptionProfileID != nil {
 			var count int64
 			if err := tx.Model(&SubscriptionProfile{}).Where("id = ?", *number.SubscriptionProfileID).Count(&count).Error; err != nil || count != 1 {
@@ -319,10 +419,19 @@ func (s *Service) UpsertPhoneNumber(ctx context.Context, actorID string, input P
 		var existing PhoneNumber
 		if err := tx.Where("id = ?", number.ID).First(&existing).Error; err == nil {
 			number.CreatedAt = existing.CreatedAt
-			if err := tx.Model(&existing).Updates(number).Error; err != nil {
+			columns := []string{"subscription_profile_id", "e164", "display_number", "label", "status", "updated_at"}
+			if codes != nil {
+				columns = append(columns, "allowed_calling_codes")
+			} else {
+				number.AllowedCallingCodes = existing.AllowedCallingCodes
+			}
+			if err := tx.Model(&existing).Select(columns).Updates(number).Error; err != nil {
 				return err
 			}
 		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			if strings.TrimSpace(input.ID) != "" {
+				return ErrNotFound
+			}
 			if err := tx.Create(&number).Error; err != nil {
 				return err
 			}
@@ -374,6 +483,9 @@ func (s *Service) UpsertDispatchPolicy(ctx context.Context, actorID string, inpu
 				return err
 			}
 		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			if strings.TrimSpace(input.ID) != "" {
+				return ErrNotFound
+			}
 			if err := tx.Create(&policy).Error; err != nil {
 				return err
 			}

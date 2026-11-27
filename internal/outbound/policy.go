@@ -5,6 +5,7 @@ package outbound
 import (
 	"fmt"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/yibaiba/hideck/pkg/simidentity"
 )
@@ -30,8 +31,21 @@ type Policy struct {
 }
 
 type Config struct {
-	Policy `mapstructure:",squash"`
-	Cards  map[string]Policy `mapstructure:"cards"`
+	Policy          `mapstructure:",squash"`
+	Cards           map[string]Policy `mapstructure:"cards"`
+	CallNumberDaily *CallNumberDaily  `mapstructure:"call_number_daily"`
+	SMSQuietHours   *SMSQuietHours    `mapstructure:"sms_quiet_hours"`
+}
+
+type CallNumberDaily struct {
+	PerDay int    `mapstructure:"per_day"`
+	Zone   string `mapstructure:"timezone"`
+}
+
+type SMSQuietHours struct {
+	Zone      string `mapstructure:"timezone"`
+	StartHour int    `mapstructure:"start_hour"`
+	EndHour   int    `mapstructure:"end_hour"`
 }
 
 func CanonicalICCID(value string) string {
@@ -46,7 +60,7 @@ func (c Config) normalized() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	result := Config{Policy: base, Cards: make(map[string]Policy, len(c.Cards))}
+	result := Config{Policy: base, Cards: make(map[string]Policy, len(c.Cards)), CallNumberDaily: c.CallNumberDaily, SMSQuietHours: c.SMSQuietHours}
 	for id, policy := range c.Cards {
 		key := CanonicalICCID(id)
 		if key == "" {

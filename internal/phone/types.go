@@ -59,6 +59,7 @@ type RecordStore interface {
 type AccessScope struct {
 	UserID        string
 	Administrator bool
+	AllowIncoming func(iccid, callee string) bool
 }
 
 type AudioTranscoder interface {
@@ -119,6 +120,7 @@ type ServiceOptions struct {
 	RecordingDir     string
 	WebRTCUDPAddress string
 	WebRTCPublicHost string
+	WebRTCPublicPort int
 	ICEServers       []string
 	RealtimeCodecs   []string
 	NewRealtimeCodec RealtimeCodecFactory
@@ -197,6 +199,7 @@ type StartCallRequest struct {
 	SourceNumber    string
 	RequestID       string
 	ResourceLeaseID string
+	DialDestination string // E.164 target checked by the source-number policy.
 }
 
 type ControlRequest struct {
@@ -215,35 +218,42 @@ type RefreshRequest struct {
 }
 
 type Event struct {
-	ID   uint64    `json:"id"`
-	Type string    `json:"type"`
-	Call CallView  `json:"call"`
-	Time time.Time `json:"time"`
+	ID       uint64    `json:"id"`
+	Type     string    `json:"type"`
+	Call     CallView  `json:"call"`
+	Time     time.Time `json:"time"`
+	incoming incomingTarget
+}
+
+type incomingTarget struct {
+	iccid  string
+	callee string
 }
 
 type activeCall struct {
-	mediaRefresh    sync.Mutex
-	view            CallView
-	record          CallRecord
-	owner           string
-	lease           string
-	mediaID         string
-	incomingSDP     string
-	recordingBase   string
-	userRejected    bool
-	terminal        bool
-	disconnectTimer *time.Timer
-	mixedRecorder   *mixedRecorder
-	mixedAudioPath  string
-	mixedRecordOnce sync.Once
-	mixedAttempted  bool
-	autoAnswered    bool
-	autoAnswerTimer *time.Timer
-	controlPending  bool
-	terminalDone    chan struct{}
-	terminalOnce    sync.Once
-	finalizedDone   chan struct{}
-	finalizedOnce   sync.Once
+	mediaRefresh      sync.Mutex
+	view              CallView
+	record            CallRecord
+	owner             string
+	lease             string
+	mediaID           string
+	incomingSDP       string
+	incomingTarget    incomingTarget
+	recordingBase     string
+	userRejected      bool
+	terminal          bool
+	disconnectPending *pendingMediaDrop
+	mixedRecorder     *mixedRecorder
+	mixedAudioPath    string
+	mixedRecordOnce   sync.Once
+	mixedAttempted    bool
+	autoAnswered      bool
+	autoAnswerTimer   *time.Timer
+	controlPending    bool
+	terminalDone      chan struct{}
+	terminalOnce      sync.Once
+	finalizedDone     chan struct{}
+	finalizedOnce     sync.Once
 }
 
 func (call *activeCall) snapshot(lease string) CallView {

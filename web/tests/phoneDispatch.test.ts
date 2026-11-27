@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { phoneService, type PhoneCall, type PhoneNumberPool } from '../src/services/phone'
 import { usePhoneStore } from '../src/stores/phone'
 import {
+  automaticPhoneState,
   choosePhonePoolID,
   dispatchCallErrorMessage,
   phonePoolState
@@ -73,6 +74,13 @@ test('dispatch API errors have stable actionable messages', () => {
   }
 })
 
+test('automatic dialing displays authorization without exposing a pool', () => {
+  const state = { loading: false, error: '', authorized: true, hasActiveCall: false, preparing: false }
+  assert.deepEqual(automaticPhoneState(state), { code: 'ready', tone: 'success', title: '线路自动分配', detail: '', canDial: true })
+  assert.match(automaticPhoneState({ ...state, authorized: false }).detail, /开通外呼权限/)
+  assert.doesNotMatch(dispatchCallErrorMessage({ response: { data: { code: 'no_resource' } } }, true), /号码池/)
+})
+
 test('pool calls prepare media and let the server choose the device', async () => {
   const original = phoneService.requestCall
   const received: string[][] = []
@@ -128,16 +136,20 @@ const historySource = await readFile(new URL('../src/components/PhoneCallHistory
 
 test('phone page uses the pool request contract and confines device dialing to admin diagnostics', () => {
   assert.match(serviceSource, /api\.get<\{ number_pools\?: PhoneNumberPool\[\] \}>\('\/number-pools'\)/)
-  assert.match(serviceSource, /api\.post<PhoneCallRequestResult>\('\/phone\/call-requests', \{[\s\S]*pool_id: poolId,[\s\S]*callee,[\s\S]*media_id: mediaId/)
+  assert.match(serviceSource, /api\.post<PhoneCallRequestResult>\('\/phone\/call-requests', \{[\s\S]*pool_id: poolId \|\| undefined,[\s\S]*callee,[\s\S]*media_id: mediaId/)
   assert.doesNotMatch(serviceSource.match(/async requestCall[\s\S]*?\n  \},/)?.[0] || '', /device_id/)
   assert.match(storeSource, /includeDevices \? phoneService\.devices\(\) : Promise\.resolve\(\[\]\)/)
   assert.match(shellSource, /phone\.initialize\(\{ includeDevices: auth\.isAdmin \}\)/)
-  assert.match(viewSource, /v-if="!usingDiagnosticDial" class="pool-selector"/)
+  assert.match(viewSource, /<PhoneMcpConnection v-if="auth\.isAdmin"\s*\/>/)
+  assert.match(viewSource, /v-if="auth\.isAdmin && !usingDiagnosticDial" class="pool-selector"/)
+  assert.match(viewSource, /if \(auth\.isAdmin\) numberPools\.value = await phoneService\.numberPools\(\)\s+else \{\s+const access = await phoneService\.dispatchStatus\(\)/)
+  assert.match(viewSource, /memberManaged && boundDialLines\.length > 1/)
+  assert.match(serviceSource, /number_id: numberId \|\| undefined/)
   assert.match(viewSource, /v-else-if="auth\.isAdmin" class="device-selector is-diagnostic"/)
   assert.match(viewSource, /指定当前线路，仍受设备占用、卡停用和调度锁限制，仅用于管理员线路诊断/)
   assert.doesNotMatch(viewSource, /绕过号码池|绕过.*权限|绕过.*调度/)
   assert.match(viewSource, /@redial="redialRecord"/)
-  assert.match(viewSource, /runDispatchAction\('回拨', \(\) => phone\.startPoolCall\(selectedPoolID\.value, peer\)\)/)
+  assert.match(viewSource, /runDispatchAction\('回拨', \(\) => phone\.startPoolCall\(dispatchPoolID\.value, peer, selectedNumberID\.value\)\)/)
   assert.doesNotMatch(historySource, /phone\.startCall\(record\.device_id/)
   assert.match(historySource, /emit\('redial', record\)/)
 })

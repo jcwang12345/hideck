@@ -1,9 +1,41 @@
 package audiotranscode
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
+
+func TestNativeAMRWBEncodesConcurrentCallLegs(t *testing.T) {
+	transcoder := New()
+	if _, err := transcoder.realtimeAPI("AMR-WB"); err != nil {
+		t.Skipf("AMR-WB libraries unavailable: %v", err)
+	}
+	for _, name := range []string{"caller", "callee"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			codec, err := transcoder.NewRealtimeCodec("AMR-WB", "octet-align=1; mode-set=0,1,2,8")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = codec.Close() })
+			pcm := make([]int16, 320)
+			for frame := range 150 {
+				for i := range pcm {
+					pcm[i] = int16(16000 * math.Sin(float64(frame*len(pcm)+i)*0.173))
+				}
+				payload, err := codec.Encode(pcm)
+				if err != nil {
+					t.Fatalf("encode frame %d: %v", frame, err)
+				}
+				decoded, err := codec.Decode(payload)
+				if err != nil || len(decoded) != len(pcm) {
+					t.Fatalf("decode frame %d: %d samples, %v", frame, len(decoded), err)
+				}
+			}
+		})
+	}
+}
 
 func TestRealtimeCodecFramesAMRInBothDirections(t *testing.T) {
 	for _, test := range []struct {

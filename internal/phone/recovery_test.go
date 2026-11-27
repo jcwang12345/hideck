@@ -32,6 +32,32 @@ func TestDisconnectedMediaHangsUpAfterGraceAndCanRecover(t *testing.T) {
 	}
 }
 
+func TestStaleMediaTimeoutCannotHangUpAfterReconnect(t *testing.T) {
+	gateway := newFakeVoiceGateway()
+	service := newPhoneTestService(t, gateway, newMemoryCallStore(), time.Hour)
+	const callID, mediaID = "call-recover", "media-recover"
+	addActiveCallForRecovery(service, callID, mediaID)
+	service.handleMediaState(mediaID, webrtc.PeerConnectionStateDisconnected)
+	service.mu.RLock()
+	call := service.calls[callID]
+	firstDrop := call.disconnectPending
+	service.mu.RUnlock()
+	if firstDrop == nil {
+		t.Fatal("the first disconnect did not arm its timeout")
+	}
+
+	service.handleMediaState(mediaID, webrtc.PeerConnectionStateConnected)
+	service.handleMediaState(mediaID, webrtc.PeerConnectionStateDisconnected)
+	defer service.cancelDisconnectTimer(mediaID)
+	// An already queued callback can run after recovery and a second disconnect.
+	service.expireDisconnectedMedia(call, mediaID, firstDrop)
+	select {
+	case id := <-gateway.hangupCalls:
+		t.Fatalf("stale timeout hung up %s before the second disconnect could recover", id)
+	default:
+	}
+}
+
 func TestMediaFailureBeforeBindingHangsUpAfterBinding(t *testing.T) {
 	gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
 	service := newPhoneTestService(t, gateway, store, 30*time.Millisecond)
