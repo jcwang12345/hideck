@@ -6,6 +6,8 @@ const devicesView = await readFile(
   new URL('../src/views/Devices.vue', import.meta.url),
   'utf8'
 )
+const dashboardView = await readFile(new URL('../src/views/Dashboard.vue', import.meta.url), 'utf8')
+const dashboardStage = await readFile(new URL('../src/components/ConnectionFocusStage.vue', import.meta.url), 'utf8')
 const overviewTab = await readFile(
   new URL('../src/components/DeviceOverviewTab.vue', import.meta.url),
   'utf8'
@@ -69,16 +71,19 @@ test('identity panel keeps production facts and existing operations', () => {
   assert.match(identityPanel, /emit\('setup-e911'\)/)
 })
 
-test('a newly detected E911-capable card opens the carrier address page once', () => {
-  assert.match(devicesView, /e911PromptKey\(deviceID, iccid\)/)
-  assert.match(devicesView, /wasE911PromptShown\(browserE911PromptStorage\(\), promptKey\)/)
-  assert.match(devicesView, /openE911Websheet\(\{ automatic: true \}\)/)
-  assert.match(devicesView, /markE911PromptShown\(browserE911PromptStorage\(\), promptKey\)/)
+test('E911 carrier pages open through the device and dashboard buttons', () => {
+  assert.doesNotMatch(devicesView, /e911Onboarding|route\.query\.e911|e911AutoAttempts/)
+  assert.equal(devicesView.match(/\bopenE911Websheet\(/g)?.length, 1)
+  assert.match(devicesView, /function openSelectedE911Websheet\(\)[\s\S]*?void openE911Websheet\(device\.id\)/)
   assert.match(devicesView, /class="mobile-e911-shortcut"/)
   assert.match(devicesView, /selectedE911Copy\.title/)
-  assert.match(devicesView, /addressConfigured/)
-  assert.match(devicesView, /@click="\(\) => openE911Websheet\(\)"/)
+  assert.match(devicesView, /@click="openSelectedE911Websheet"/)
+  assert.match(devicesView, /@setup-e911="openSelectedE911Websheet"/)
+  assert.match(overviewTab, /@click="emit\('setup-e911'\)"/)
   assert.match(devicesView, /@media \(max-width: 760px\)[\s\S]*\.mobile-e911-shortcut \{[\s\S]*display: grid;/)
+  assert.match(dashboardView, /@open-e911="openE911Websheet"/)
+  assert.match(dashboardStage, /@click="emit\('open-e911', device\?\.id\)"/)
+  assert.doesNotMatch(dashboardView, /e911:\s*'1'/)
 })
 
 test('cellular signal panel hides invalid modem sentinel values', () => {

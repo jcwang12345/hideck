@@ -19,16 +19,16 @@ import CarrierWebsheetDialog from '../components/CarrierWebsheetDialog.vue'
 import TrafficAnalysisPanel from '../components/TrafficAnalysisPanel.vue'
 import { usePollingScheduler } from '../composables/usePollingScheduler'
 import { useEventStream } from '../composables/useEventStream'
+import { useE911Websheet } from '../composables/useE911Websheet'
 import { useDevicesStore } from '../stores/devices'
 import { debugCollector } from '../debug/collector'
 import { isManagedDeviceBackendSwitch, isWwanQmiControlPath } from '../utils/deviceBackend'
 import { firstRemainingDeviceId, isPCSCServiceUnavailable, routeDeviceStillManaged, suggestedAddDeviceId } from '../utils/deviceSelection'
 import { isControlOnline, isRecoveryPhase } from '../utils/deviceLifecycle'
 import { createDeviceRequestScope } from '../utils/deviceRequestScope'
-import { browserE911PromptStorage, e911PromptKey, markE911PromptShown, wasE911PromptShown } from '../utils/e911Onboarding'
 import { e911AddressPresentation } from '../utils/e911AddressPresentation'
 import { getMccMncIndex, lookupMccMncRow, mccMncCountryCode, type MccMncRow } from '../utils/mcc-mnc'
-import type { CardPolicy, CarrierWebsheetInfo, DeviceConfigDTO, DeviceMgmtListItem, DeviceOverviewItem, DiscoveredDevice, ModemStatus, PNNRecord, RealtimeTrafficSnapshot } from '../types/api'
+import type { CardPolicy, DeviceConfigDTO, DeviceMgmtListItem, DeviceOverviewItem, DiscoveredDevice, ModemStatus, PNNRecord, RealtimeTrafficSnapshot } from '../types/api'
 import type { AppError } from '../types/domain'
 import { t, useLocale } from '../i18n'
 
@@ -85,10 +85,7 @@ const saving = ref(false)
 const retryingPIN = ref(false)
 const rotating = ref(false)
 const reconnectingVoWiFi = ref(false)
-const e911Starting = ref(false)
-const e911WebsheetOpen = ref(false)
-const e911Websheet = ref<CarrierWebsheetInfo | null>(null)
-const e911AutoAttempts = new Set<string>()
+const { e911Starting, e911WebsheetOpen, e911Websheet, openE911Websheet, finishE911Websheet } = useE911Websheet(refreshDeviceViews)
 const deleting = ref(false)
 const rescanning = ref(false)
 
@@ -925,88 +922,12 @@ async function reconnectVoWiFi() {
   }
 }
 
-async function openE911Websheet(options: { automatic?: boolean } = {}) {
-  const detail = selectedDetail.value
-  const id = String(detail?.id || selectedId.value || '').trim()
-  const iccid = String(detail?.modem?.iccid || '').trim()
-  const promptKey = e911PromptKey(id, iccid)
-  if (!id || e911Starting.value) return
-
-  if (options.automatic) {
-    if (!promptKey || e911AutoAttempts.has(promptKey)) return
-    e911AutoAttempts.add(promptKey)
-  }
-
-  e911Starting.value = true
-  try {
-    const result = await devicesService.startE911Websheet(id)
-    if (!result.ok) throw new Error(result.error.message || 'E911地址设置页面打开失败')
-    e911Websheet.value = result.data
-    e911WebsheetOpen.value = true
-    markE911PromptShown(browserE911PromptStorage(), promptKey)
-  } catch (e: unknown) {
-    const err = toAppError(e)
-    if (options.automatic) {
-      ElMessage.warning('检测到新卡需要设置 E911 地址，但运营商页面暂时无法打开；稍后可点“设置地址”重试')
-    } else {
-      ElMessage.error(err.message || 'E911地址设置页面打开失败')
-    }
-  } finally {
-    e911Starting.value = false
+function openSelectedE911Websheet() {
+  const device = selectedDevice.value
+  if (device?.e911_setup_available && device.id === selectedId.value) {
+    void openE911Websheet(device.id)
   }
 }
-
-async function finishE911Websheet() {
-  e911WebsheetOpen.value = false
-  e911Websheet.value = null
-  await refreshDeviceViews()
-}
-
-watch(
-  () => [
-    selectedDetail.value?.id || '',
-    selectedDetail.value?.modem?.iccid || '',
-    selectedDetail.value?.e911_setup_available === true,
-    selectedDetail.value?.e911_address_configured === true,
-    selectedDetail.value?.running === true,
-    selectedDetail.value?.control_online === true
-  ] as const,
-  ([deviceID, iccid, setupAvailable, addressConfigured, running, controlOnline]) => {
-    if (firstQueryValue(route.query.e911).trim() === '1') return
-    if (!deviceID || !iccid || !setupAvailable || addressConfigured || !running || !controlOnline) return
-    if (e911Starting.value || e911WebsheetOpen.value) return
-
-    const promptKey = e911PromptKey(deviceID, iccid)
-    if (!promptKey || e911AutoAttempts.has(promptKey)) return
-    if (wasE911PromptShown(browserE911PromptStorage(), promptKey)) return
-    void openE911Websheet({ automatic: true })
-  },
-  { immediate: true }
-)
-
-let explicitE911AttemptKey = ''
-watch(
-  () => [
-    firstQueryValue(route.query.e911).trim(),
-    selectedDetail.value?.id || '',
-    selectedDetail.value?.modem?.iccid || '',
-    selectedDetail.value?.e911_setup_available === true,
-    selectedDetail.value?.running === true,
-    selectedDetail.value?.control_online === true
-  ] as const,
-  async ([intent, deviceID, iccid, setupAvailable, running, controlOnline]) => {
-    if (intent !== '1' || !deviceID || !setupAvailable || !running || !controlOnline) return
-    const attemptKey = `${deviceID}:${iccid}`
-    if (explicitE911AttemptKey === attemptKey || e911Starting.value || e911WebsheetOpen.value) return
-    explicitE911AttemptKey = attemptKey
-
-    const query = { ...route.query }
-    delete query.e911
-    await router.replace({ name: 'Devices', query })
-    await openE911Websheet()
-  },
-  { immediate: true }
-)
 
 const rebooting = ref(false)
 async function rebootModem() {
@@ -1465,7 +1386,7 @@ usePollingScheduler(async () => {
       class="mobile-e911-shortcut"
       :disabled="e911Starting"
       :aria-label="selectedE911Copy.ariaLabel"
-      @click="() => openE911Websheet()"
+      @click="openSelectedE911Websheet"
     >
       <span class="mobile-e911-shortcut-icon" aria-hidden="true"><Location24Regular /></span>
       <span class="mobile-e911-shortcut-copy">
@@ -1520,7 +1441,7 @@ usePollingScheduler(async () => {
                   :traffic-minute-rx="rollingMinuteRx"
                   :traffic-minute-tx="rollingMinuteTx"
                   :e911-starting="e911Starting"
-                  @setup-e911="openE911Websheet"
+                  @setup-e911="openSelectedE911Websheet"
                 />
                 <TrafficAnalysisPanel
                   :analysis="deviceAnalysis"

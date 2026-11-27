@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import DeviceCard from '../components/DeviceCard.vue'
 import ConnectionFocusStage from '../components/ConnectionFocusStage.vue'
+import CarrierWebsheetDialog from '../components/CarrierWebsheetDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ListSkeleton from '../components/ListSkeleton.vue'
@@ -11,6 +12,7 @@ import ErrorState from '../components/ErrorState.vue'
 import RefreshButton from '../components/RefreshButton.vue'
 import TrafficAnalysisPanel from '../components/TrafficAnalysisPanel.vue'
 import { usePollingScheduler } from '../composables/usePollingScheduler'
+import { useE911Websheet } from '../composables/useE911Websheet'
 import { useDashboardStore } from '../stores/dashboard'
 import { devicesService } from '../services/devices'
 import type { TrafficRange } from '../services/traffic'
@@ -27,6 +29,7 @@ useLocale()
 
 const dashboard = useDashboardStore()
 const router = useRouter()
+const { e911Starting, e911WebsheetOpen, e911Websheet, openE911Websheet, finishE911Websheet } = useE911Websheet(fetchSelectedDeviceDetail)
 const {
   devices,
   devicesLoading: loading,
@@ -122,19 +125,6 @@ function openDeviceOverview(id?: string) {
   })
 }
 
-function openE911Setup(id?: string) {
-  const deviceID = String(id || '').trim()
-  if (!deviceID) return
-  void router.push({
-    name: 'Devices',
-    query: {
-      device: deviceID,
-      tab: 'overview',
-      e911: '1'
-    }
-  })
-}
-
 function selectDevice(device: DashboardDevice) {
   selectedDeviceID.value = device.id
 }
@@ -218,8 +208,9 @@ onMounted(() => {
               :device="selectedDevice"
               :e911-setup-available="selectedE911SetupAvailable"
               :e911-address-configured="selectedE911AddressConfigured"
+              :e911-starting="e911Starting"
               @open="openDeviceOverview"
-              @open-e911="openE911Setup"
+              @open-e911="openE911Websheet"
             />
           </Transition>
         </div>
@@ -327,6 +318,11 @@ onMounted(() => {
       mode="global"
       @update:range="handleAnalysisRangeChange"
       @refresh="fetchTrafficAnalysis"
+    />
+    <CarrierWebsheetDialog
+      v-model="e911WebsheetOpen"
+      :websheet="e911Websheet"
+      @done="finishE911Websheet"
     />
   </div>
 </template>

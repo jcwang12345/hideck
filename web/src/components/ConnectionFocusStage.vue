@@ -31,6 +31,7 @@ const props = withDefaults(defineProps<{
   device?: DashboardDevice
   e911SetupAvailable?: boolean
   e911AddressConfigured?: boolean
+  e911Starting?: boolean
 }>(), {
   e911SetupAvailable: false,
   e911AddressConfigured: false
@@ -115,6 +116,7 @@ function stageStatusLabel(stage: DashboardConnectionStage): string {
       v-if="e911SetupAvailable"
       type="button"
       class="e911-todo"
+      :disabled="e911Starting"
       @click="emit('open-e911', device?.id)"
     >
       <span class="e911-todo-icon" aria-hidden="true"><Location24Regular /></span>
@@ -123,7 +125,7 @@ function stageStatusLabel(stage: DashboardConnectionStage): string {
         <small>{{ e911Copy.detail }}</small>
       </span>
       <span class="e911-todo-action">
-        {{ e911Copy.action }}
+        {{ e911Starting ? '打开中…' : e911Copy.action }}
         <ArrowRight20Regular aria-hidden="true" />
       </span>
     </button>
