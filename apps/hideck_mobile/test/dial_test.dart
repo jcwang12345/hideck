@@ -101,7 +101,7 @@ void main() {
   testWidgets('窄屏首屏能按到所有拨号键和呼叫按钮', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 568);
-    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    tester.view.padding = const FakeViewPadding(top: 40, bottom: 52);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetPadding);
@@ -136,8 +136,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('+12025550102'), findsOneWidget);
+    final viewport = tester.getRect(find.byType(ListView));
     for (final key in '123456789*0#'.split('')) {
       expect(find.text(key).hitTestable(), findsOneWidget, reason: key);
+      final bounds = tester.getRect(find.widgetWithText(FilledButton, key));
+      expect(bounds.bottom, lessThanOrEqualTo(viewport.bottom), reason: key);
     }
     expect(find.byKey(const Key('dial-two-way')).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);

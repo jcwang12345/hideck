@@ -508,6 +508,7 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
     };
     final phoneTab = _tab == 0 || _tab == 1;
     final smsTab = _tab == 3;
+    final compactDial = _tab == 1 && MediaQuery.sizeOf(context).height < 700;
     final title = _tabTitles[_tab];
     return Scaffold(
       backgroundColor: phoneTab || smsTab
@@ -517,12 +518,14 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
           ? null
           : AppBar(
               title: Text(title),
+              toolbarHeight: compactDial ? 44 : null,
               backgroundColor: phoneTab
                   ? phoneScreenSurface(Theme.of(context).colorScheme)
                   : null,
             ),
       body: SafeArea(top: smsTab, child: body),
       bottomNavigationBar: NavigationBar(
+        height: compactDial ? 64 : null,
         selectedIndex: _tab,
         onDestinationSelected: (index) => setState(() => _tab = index),
         destinations: const [
@@ -660,6 +663,7 @@ class DialTab extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 460),
         child: LayoutBuilder(
           builder: (context, constraints) {
+            final compact = constraints.maxHeight < 490;
             final messageSpace = controller.message.isEmpty ? 0 : 40;
             final keySize = ((constraints.maxHeight - 218 - messageSpace) / 4)
                 .clamp(44.0, 64.0)
@@ -684,7 +688,7 @@ class DialTab extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 5),
+                      SizedBox(height: compact ? 3 : 5),
                       TextField(
                         key: const Key('callee'),
                         controller: number,
@@ -702,9 +706,16 @@ class DialTab extends StatelessWidget {
                             fontSize: 18,
                             color: colors.onSurfaceVariant,
                           ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 8,
+                          isDense: compact,
+                          contentPadding: EdgeInsets.symmetric(
+                            vertical: compact ? 6 : 8,
                           ),
+                          suffixIconConstraints: compact
+                              ? const BoxConstraints(
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                )
+                              : null,
                           enabledBorder: UnderlineInputBorder(
                             borderSide: BorderSide(
                               color: colors.outlineVariant,
@@ -736,10 +747,11 @@ class DialTab extends StatelessWidget {
                             style: TextStyle(color: colors.onSurfaceVariant),
                           ),
                         ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: compact ? 6 : 12),
                       PhoneKeypad(
                         keySize: keySize,
                         digitSize: 22,
+                        rowSpacing: compact ? 6 : null,
                         onDigit: _key,
                         onLongZero: () => _key('+'),
                       ),
@@ -747,7 +759,7 @@ class DialTab extends StatelessWidget {
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.only(top: 3, bottom: 10),
+                  padding: EdgeInsets.only(top: 3, bottom: compact ? 5 : 10),
                   child: IconButton.filled(
                     key: const Key('dial-two-way'),
                     tooltip: '打电话',

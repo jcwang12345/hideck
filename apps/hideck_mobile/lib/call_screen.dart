@@ -448,6 +448,7 @@ class PhoneKeypad extends StatelessWidget {
     this.onLongZero,
     this.showLetters = true,
     this.digitSize,
+    this.rowSpacing,
   });
 
   final ValueChanged<String> onDigit;
@@ -455,6 +456,7 @@ class PhoneKeypad extends StatelessWidget {
   final VoidCallback? onLongZero;
   final bool showLetters;
   final double? digitSize;
+  final double? rowSpacing;
 
   static const _digits = '123456789*0#';
   static const _letters = [
@@ -483,7 +485,8 @@ class PhoneKeypad extends StatelessWidget {
         return Column(
           children: [
             for (var row = 0; row < 4; row++) ...[
-              if (row != 0) SizedBox(height: size < 65 ? 8 : 13),
+              if (row != 0)
+                SizedBox(height: rowSpacing ?? (size < 65 ? 8 : 13)),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
