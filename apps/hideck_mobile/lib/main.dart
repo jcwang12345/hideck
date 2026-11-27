@@ -589,12 +589,15 @@ class DialTab extends StatelessWidget {
                     multiple && controller.automaticSelection ? '自动主叫' : '主叫号码',
                     style: theme.textTheme.bodySmall,
                   ),
-                  Text(
-                    selected?.number ?? '暂无可用号码',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      selected?.number ?? '暂无可用号码',
+                      maxLines: 1,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -676,8 +679,12 @@ class DialTab extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          Flexible(flex: 3, child: _callerSelector(context)),
-                          const Spacer(),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: _callerSelector(context),
+                            ),
+                          ),
                           TextButton(
                             onPressed: () {
                               if (!number.text.startsWith('+')) {

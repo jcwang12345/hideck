@@ -3,6 +3,7 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hideck_mobile/api.dart';
 import 'package:hideck_mobile/call_media.dart';
@@ -113,7 +114,8 @@ void main() {
             'managed': true,
             'next_number_id': 'only',
             'lines': [
-              {'id': 'only', 'number': '+12025550102'},
+              {'id': 'only', 'number': '+120255501021234'},
+              {'id': 'another', 'number': '+12025550101'},
             ],
           });
         }
@@ -135,7 +137,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('+12025550102'), findsOneWidget);
+    final caller = find.text('+120255501021234');
+    expect(
+      tester.renderObject<RenderParagraph>(caller).didExceedMaxLines,
+      isFalse,
+    );
     final viewport = tester.getRect(find.byType(ListView));
     for (final key in '123456789*0#'.split('')) {
       expect(find.text(key).hitTestable(), findsOneWidget, reason: key);
