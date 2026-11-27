@@ -158,6 +158,19 @@ class PhoneContact {
   final String name;
 }
 
+class SmsSender {
+  const SmsSender(this.poolId, this.id, this.number, this.available);
+
+  final String poolId;
+  final String id;
+  final String number;
+  final bool available;
+}
+
+enum SmsSubmission { submitted, uncertain }
+
+typedef SmsSendResult = ({SmsSubmission status, String destination});
+
 class PhoneEvent {
   const PhoneEvent(this.id, this.call);
 
@@ -440,17 +453,102 @@ class HideckApi {
   Future<List<JsonObject>> smsContacts() async =>
       objects(await _request('GET', '/sms/contacts', query: {'limit': '50'}));
 
-  Future<List<JsonObject>> smsThread(JsonObject contact) async => objects(
-    await _request(
-      'GET',
-      '/sms/thread',
-      query: {
-        'iccid': textOf(contact, 'iccid'),
-        'peer': textOf(contact, 'peer'),
-        'limit': '50',
-      },
-    ),
-  );
+  Future<List<SmsSender>> smsSenders() async {
+    final pools = objects(
+      object(await _request('GET', '/number-pools'))['number_pools'],
+    );
+    final senders = <String, SmsSender>{};
+    for (final pool in pools) {
+      final poolId = textOf(pool, 'id');
+      if (poolId.isEmpty || pool['enabled'] != true) continue;
+      for (final member in objects(pool['members'])) {
+        if (member['enabled'] != true || member['number'] is! JsonObject) {
+          continue;
+        }
+        final number = object(member['number']);
+        final id = textOf(number, 'id');
+        final e164 = textOf(number, 'e164');
+        if (id.isEmpty || e164.isEmpty) continue;
+        final status = textOf(number, 'status').trim().toLowerCase();
+        final profile = member['profile'];
+        final available =
+            profile is JsonObject &&
+            profile['present'] == true &&
+            profile['active'] == true &&
+            member['card'] is JsonObject &&
+            status != 'disabled' &&
+            status != 'suspended';
+        final existing = senders[id];
+        if (existing == null || (!existing.available && available)) {
+          senders[id] = SmsSender(poolId, id, e164, available);
+        }
+      }
+    }
+    return senders.values.toList()
+      ..sort((a, b) => a.number.compareTo(b.number));
+  }
+
+  Future<List<JsonObject>> smsThread(String iccid, String peer) async =>
+      objects(
+        await _request(
+          'GET',
+          '/sms/thread',
+          query: {'iccid': iccid, 'peer': peer, 'limit': '50'},
+        ),
+      );
+
+  Future<void> markSmsRead(String iccid, String peer, List<int> ids) async =>
+      _request(
+        'PATCH',
+        '/sms/thread',
+        query: {'iccid': iccid, 'peer': peer},
+        body: {'message_ids': ids},
+      );
+
+  Future<SmsSendResult> sendSms(
+    SmsSender sender,
+    String phone,
+    String message,
+  ) async {
+    const uncertain = (status: SmsSubmission.uncertain, destination: '');
+    try {
+      final result = object(
+        await _request(
+          'POST',
+          '/sms/send',
+          body: {
+            'pool_id': sender.poolId,
+            'number_id': sender.id,
+            'phone': phone,
+            'message': message,
+          },
+          timeout: const Duration(seconds: 90),
+        ),
+      );
+      final status =
+          result['status'] == 'ok' &&
+              (result['delivery_state'] == 'acked' ||
+                  result['delivery_state'] == 'pending')
+          ? SmsSubmission.submitted
+          : SmsSubmission.uncertain;
+      return (status: status, destination: textOf(result, 'destination'));
+    } on ApiTransportError {
+      // A missing response does not establish that the modem did not submit it.
+      return uncertain;
+    } on FormatException {
+      return uncertain;
+    } on ApiError catch (error) {
+      const beforeSubmission = {
+        'sms_access_unavailable',
+        'sms_dispatch_unavailable',
+      };
+      if (error.status == 408 ||
+          (error.status >= 500 && !beforeSubmission.contains(error.code))) {
+        return uncertain;
+      }
+      rethrow;
+    }
+  }
 
   Stream<PhoneEvent> phoneEvents(int afterId) async* {
     final client = _eventClient();

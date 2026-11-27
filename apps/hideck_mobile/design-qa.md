@@ -2,6 +2,18 @@
 
 final result: passed
 
+## v0.1.11 短信列表、会话和发送
+
+以最后一张三屏设计稿为基准，在 390 × 844 逻辑像素下分别捕获短信列表、会话和新建短信。对照图两侧等宽显示，保留原高宽比。实装沿用 App 的底部导航及 Material 图标，草稿为空时发送按钮显示禁用态。
+
+| 界面 | 实装对照 |
+| --- | --- |
+| 短信列表，号码筛选与未读标记 | [列表](/Volumes/Data/esim/runtime/sky-card-sms/inbox-comparison.png) |
+| 短信会话，回复结果待确认 | [会话](/Volumes/Data/esim/runtime/sky-card-sms/thread-comparison.png) |
+| 新建短信，选择发件号码并填写正文 | [新建](/Volumes/Data/esim/runtime/sky-card-sms/compose-comparison.png) |
+
+在图稿复检中调整了标题区和列表行的间距，提高正文与主要操作的字号，并修正按钮的中文字体继承。18 项 Flutter 测试通过，覆盖 320 × 640 窄屏、联系人与已授权发件号码选择、会话内回复、已读回执、禁发时段保留草稿，以及连接不确定时只请求一次。现有后端接口的针对性测试通过，运营商实际送达待真机验证。
+
 ## v0.1.9 通话记录
 
 [确认的设计稿](/Users/macos/.codex/generated_images/01a1b151-6ba1-7c71-a0fe-9fcc34504172/exec-bd8ba2fa-c344-4f9d-8d1d-8517f30b9217.png) · [实装截图](/Users/macos/.codex/visualizations/2026/11/06/01a1b151-6ba1-7c71-a0fe-9fcc34504172/hideck-android-0.1.9/history-implementation.png) · [全屏对照](/Users/macos/.codex/visualizations/2026/11/06/01a1b151-6ba1-7c71-a0fe-9fcc34504172/hideck-android-0.1.9/history-comparison.png) · [录音局部对照](/Users/macos/.codex/visualizations/2026/11/06/01a1b151-6ba1-7c71-a0fe-9fcc34504172/hideck-android-0.1.9/history-recording-comparison.png)

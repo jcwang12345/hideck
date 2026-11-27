@@ -253,12 +253,17 @@ void main() {
             });
           case ('GET', '/api/sms/contacts'):
             return _json([
-              {'peer': '短信联系人'},
+              {'iccid': 'test-sim', 'peer': '短信联系人'},
             ]);
           case ('GET', '/api/sms/thread'):
+            expect(request.url.queryParameters['iccid'], 'test-sim');
             return _json([
-              {'content': '原来的短信页面'},
+              {'id': 1, 'type': 1, 'status': 1, 'content': '原来的短信页面'},
             ]);
+          case ('GET', '/api/number-pools'):
+            return _json({'number_pools': []});
+          case ('GET', '/api/phone/contacts'):
+            return _json({'contacts': []});
           case ('POST', '/api/phone/calls/decline/reject'):
             rejected++;
             active = null;

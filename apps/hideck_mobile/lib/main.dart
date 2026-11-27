@@ -13,6 +13,7 @@ import 'call_screen.dart';
 import 'contact_editor.dart';
 import 'dial_controller.dart';
 import 'recording_player.dart';
+import 'sms_screen.dart';
 
 void main() => runApp(HideckApp());
 
@@ -506,15 +507,18 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
       ),
     };
     final phoneTab = _tab == 0 || _tab == 1;
+    final smsTab = _tab == 3;
     final title = _tabTitles[_tab];
     return Scaffold(
-      backgroundColor: phoneTab
+      backgroundColor: phoneTab || smsTab
           ? phoneScreenSurface(Theme.of(context).colorScheme)
           : null,
-      appBar: phoneTab
+      appBar: smsTab
+          ? null
+          : phoneTab
           ? phoneScreenAppBar(context, title)
           : AppBar(title: Text(title)),
-      body: SafeArea(top: false, child: body),
+      body: SafeArea(top: smsTab, child: body),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (index) => setState(() => _tab = index),
@@ -1139,47 +1143,6 @@ class _HistoryRow extends StatelessWidget {
 }
 
 String _twoDigits(int value) => value.toString().padLeft(2, '0');
-
-class SmsTab extends StatelessWidget {
-  const SmsTab({super.key, required this.api});
-
-  final HideckApi api;
-
-  @override
-  Widget build(BuildContext context) => AsyncList<JsonObject>(
-    load: api.smsContacts,
-    empty: '暂无短信会话',
-    item: (context, thread) => ListTile(
-      leading: const Icon(Icons.sms_outlined),
-      title: Text(textOf(thread, 'peer')),
-      subtitle: Text(
-        textOf(thread, 'last_content'),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: thread['unread_count'] is int && thread['unread_count'] > 0
-          ? Badge(label: Text(textOf(thread, 'unread_count')))
-          : null,
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (context) => Scaffold(
-            appBar: AppBar(title: Text(textOf(thread, 'peer'))),
-            body: AsyncList<JsonObject>(
-              load: () => api.smsThread(thread),
-              empty: '暂无短信',
-              item: (context, sms) => ListTile(
-                leading: Icon(
-                  sms['type'] == 1 ? Icons.call_received : Icons.call_made,
-                ),
-                title: Text(textOf(sms, 'content')),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
 
 class AsyncList<T> extends StatefulWidget {
   const AsyncList({
