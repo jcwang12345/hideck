@@ -38,6 +38,10 @@ tags:
     description: eSIM 自动任务与运行记录
   - name: phone
     description: VoWiFi 浏览器实时电话、媒体、事件与录音
+  - name: identity
+    description: 当前用户、成员账号、角色与会话管理
+  - name: resources
+    description: 卡、Profile、号码池、调度策略、通话记录与审计
 paths:
   /mcp/diagnostics:
     get:
@@ -285,6 +289,43 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /app-releases/android/latest:
+    get:
+      summary: 读取 Android 最新版本
+      security: []
+      responses:
+        '200': { description: 最新版本元数据或 null }
+  /app-releases/android/download/{id}:
+    get:
+      summary: 下载指定 Android APK
+      security: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Android APK }
+        '206': { description: APK 字节范围 }
+        '404': { description: 安装包不存在 }
+  /admin/app-releases/android:
+    put:
+      summary: 管理员上传并发布 Android APK
+      parameters:
+        - in: query
+          name: notes
+          schema: { type: string, maxLength: 500 }
+      requestBody:
+        required: true
+        content:
+          application/vnd.android.package-archive:
+            schema: { type: string, format: binary }
+      responses:
+        '201': { description: 新版本已发布 }
+        '400': { description: APK 格式或应用 ID 无效 }
+        '403': { description: 需要管理员角色 }
+        '409': { description: 构建号必须高于当前版本 }
+        '413': { description: APK 超过大小限制 }
   /auth/login:
     post:
       tags: [auth]
@@ -3518,15 +3559,15 @@ paths:
     post:
       tags: [phone]
       summary: 拒接呼入电话
+      description: 号码池授权用户可以拒接仍在等待接听的来电，无需开启麦克风或创建 WebRTC 会话。
       parameters:
         - $ref: '#/components/parameters/PhoneCallID'
-        - $ref: '#/components/parameters/PhoneLease'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PhoneControlRequest'
+              type: object
       responses:
         '204':
           description: 已发送拒接响应
@@ -3802,6 +3843,347 @@ paths:
           $ref: '#/components/responses/PhoneError'
         '503':
           $ref: '#/components/responses/PhoneError'
+
+  /auth/me:
+    get:
+      tags: [identity]
+      summary: 返回当前用户与会话
+      responses:
+        '200': { description: 当前用户与会话 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/logout:
+    post:
+      tags: [identity]
+      summary: 注销当前会话
+      responses:
+        '204': { description: 已注销 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /users:
+    get:
+      tags: [identity]
+      summary: 管理员列出用户
+      responses:
+        '200': { description: 用户列表 }
+        '403': { description: 需要管理员角色 }
+    post:
+      tags: [identity]
+      summary: 管理员创建用户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password, writeOnly: true }
+                role: { type: string, enum: [admin, member], default: member }
+      responses:
+        '201': { description: 用户已创建 }
+        '403': { description: 需要管理员角色 }
+  /users/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [identity]
+      summary: 管理员读取用户
+      responses:
+        '200': { description: 用户详情 }
+        '403': { description: 需要管理员角色 }
+        '404': { description: 用户不存在 }
+    patch:
+      tags: [identity]
+      summary: 管理员修改用户名、角色或停用状态
+      responses:
+        '200': { description: 用户已更新 }
+        '403': { description: 需要管理员角色 }
+    put:
+      tags: [identity]
+      summary: 管理员修改用户名、角色或停用状态
+      responses:
+        '200': { description: 用户已更新 }
+        '403': { description: 需要管理员角色 }
+    delete:
+      tags: [identity]
+      summary: 管理员停用用户
+      responses:
+        '204': { description: 用户已停用 }
+        '403': { description: 需要管理员角色 }
+  /users/{id}/password:
+    post:
+      tags: [identity]
+      summary: 管理员重置用户密码并撤销既有会话
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 密码已重置 }
+        '403': { description: 需要管理员角色 }
+  /users/{id}/sessions/revoke:
+    post:
+      tags: [identity]
+      summary: 管理员撤销用户全部会话
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: 会话已撤销 }
+        '403': { description: 需要管理员角色 }
+
+  /cards:
+    get:
+      tags: [resources]
+      summary: 管理员列出卡容器、Profile、运行状态和当日统计
+      description: 仅消费设备已有缓存，不会为了列表查询发送 APDU。
+      responses:
+        '200': { description: 卡资源列表 }
+        '403': { description: 需要管理员角色 }
+  /cards/{id}/disable:
+    post:
+      tags: [resources]
+      summary: 管理员停用一张卡至当日结束
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: 卡已停用 }
+        '403': { description: 需要管理员角色 }
+  /cards/{id}/enable:
+    post:
+      tags: [resources]
+      summary: 管理员恢复一张卡的当日调度资格
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: 卡已启用 }
+        '403': { description: 需要管理员角色 }
+  /cards/{id}/profiles/{profile_id}/actions/activate:
+    post:
+      tags: [resources]
+      summary: 管理员切换 eUICC Profile 并等待身份与 IMS 就绪
+      description: 操作期间持有设备资源锁；失败时尝试恢复原 Profile。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: profile_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Profile 已启用或原本已启用 }
+        '403': { description: 需要管理员角色 }
+        '409': { description: 卡不支持切换、设备被占用或离线 }
+        '502': { description: Profile 切换或 IMS 注册失败 }
+
+  /number-pools:
+    get:
+      tags: [resources]
+      summary: 列出当前用户获授权的号码池；管理员可见全部
+      responses:
+        '200': { description: 号码池列表与实时可用数 }
+    post:
+      tags: [resources]
+      summary: 管理员创建号码池
+      responses:
+        '201': { description: 号码池已创建 }
+        '403': { description: 需要管理员角色 }
+  /number-pools/{id}:
+    patch:
+      tags: [resources]
+      summary: 管理员修改号码池
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 号码池已更新 }
+        '403': { description: 需要管理员角色 }
+    delete:
+      tags: [resources]
+      summary: 删除号码池并移除池成员关联
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: 号码池已删除 }
+        '403': { description: 需要管理员角色 }
+        '404': { description: 号码池不存在 }
+        '409': { description: 号码池正在使用或仍被调度策略、养号任务引用 }
+  /number-pools/{id}/members:
+    put:
+      tags: [resources]
+      summary: 管理员替换号码池成员与优先级
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 号码池成员已替换 }
+        '403': { description: 需要管理员角色 }
+  /number-pools/{id}/users:
+    put:
+      tags: [resources]
+      summary: 旧号码池用户授权接口已停用
+      deprecated: true
+      description: 请在用户管理的套餐设置中绑定号码。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '410': { description: 请使用套餐号码绑定 }
+        '403': { description: 需要管理员角色 }
+  /phone-numbers:
+    get:
+      tags: [resources]
+      summary: 管理员列出号码及其当前 SIM 状态
+      description: status 是号码资源的配置状态，device_verified 表示号码与已保存的 SIM 号码一致，device_status 表示当前设备上的 SIM 或 eSIM 档案状态。device_id 和 device_name 是档案所属或最近记录的设备标识和名称。
+      responses:
+        '200': { description: 号码资源列表 }
+        '403': { description: 需要管理员角色 }
+    post:
+      tags: [resources]
+      summary: 管理员从当前设备导入号码或更新标签和状态
+      description: 导入时选择 subscription_profile_id，服务端从该设备的 SIM 获取号码。提供 e164 时，必须与设备识别结果一致。更新时提供号码资源 id，可维护标签、状态和 allowed_calling_codes 外呼区号白名单。省略白名单字段保留原配置，传空数组取消限制。
+      responses:
+        '200': { description: 号码资源已保存 }
+        '201': { description: 设备号码已导入 }
+        '400': { description: 未选择有效设备或号码与设备不匹配 }
+        '403': { description: 需要管理员角色 }
+  /dispatch-policies:
+    get:
+      tags: [resources]
+      summary: 管理员列出号码池调度策略
+      responses:
+        '200': { description: 策略列表 }
+        '403': { description: 需要管理员角色 }
+    post:
+      tags: [resources]
+      summary: 管理员保存调度与拒接阈值策略
+      responses:
+        '200': { description: 策略已保存 }
+        '403': { description: 需要管理员角色 }
+  /phone-numbers/{id}:
+    delete:
+      tags: [resources]
+      summary: 删除号码资源
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: 号码资源已删除 }
+        '403': { description: 需要管理员角色 }
+        '404': { description: 号码资源不存在 }
+        '409': { description: 号码正在使用或仍关联号码池 }
+  /dispatch-policies/{id}:
+    delete:
+      tags: [resources]
+      summary: 删除调度策略
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: 策略已删除 }
+        '403': { description: 需要管理员角色 }
+        '404': { description: 策略不存在 }
+        '409': { description: 启用的养号任务仍需要此策略 }
+  /admin/users/{id}/account:
+    delete:
+      tags: [resources]
+      summary: 删除用户账号、登录会话和号码池授权
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: 用户账号已删除 }
+        '403': { description: 需要管理员角色 }
+        '404': { description: 用户不存在 }
+        '409': { description: 用户正在通话、是当前账号或是最后一个可用管理员 }
+  /call-records:
+    get:
+      tags: [resources]
+      summary: 查询通话记录；成员只返回本人记录
+      responses:
+        '200': { description: 分页通话记录 }
+  /audit-events:
+    get:
+      tags: [resources]
+      summary: 管理员查询资源与调度审计事件
+      responses:
+        '200': { description: 分页审计事件 }
+        '403': { description: 需要管理员角色 }
+  /phone/dispatch-status:
+    get:
+      tags: [phone, resources]
+      summary: 查询当前账号的外呼授权与主叫号码
+      responses:
+        '200':
+          description: 当前账号的外呼授权
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorized]
+                properties:
+                  authorized: { type: boolean }
+                  managed: { type: boolean }
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        number: { type: string }
+                        label: { type: string }
+        '401': { description: 未登录 }
+  /phone/call-requests:
+    post:
+      tags: [phone, resources]
+      summary: 分配外呼线路并拨号
+      description: 普通用户必须有生效的套餐，并通过 number_id 使用套餐绑定的主叫号码。套餐仅有一个主叫号码时可省略 number_id。管理员通过 pool_id 指定号码池。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [callee, media_id]
+              properties:
+                pool_id: { type: string, format: uuid, description: 仅用于管理员选号 }
+                number_id: { type: string, format: uuid, description: 普通用户选中的套餐主叫号码 }
+                callee: { type: string }
+                media_id: { type: string }
+      responses:
+        '202': { description: 线路已分配并开始拨号 }
+        '403': { description: 当前账号没有生效套餐、套餐未授权指定号码，或无可用外呼授权 }
+        '409': { description: 当前用户已有通话或没有可用线路 }
+        '502': { description: 切卡、IMS 注册或拨号失败 }
 
 components:
   securitySchemes:
@@ -4204,7 +4586,7 @@ components:
 
     AutomaticTaskInput:
       type: object
-      required: [name, enabled, device_id, profile_iccid, task_type, environment, interval_days, start_date, run_time, timezone, payload, retry_count, notify]
+      required: [name, enabled, device_id, profile_iccid, task_type, environment, payload, retry_count, notify]
       properties:
         name:
           type: string
@@ -4222,9 +4604,16 @@ components:
         environment:
           type: string
           enum: [vowifi, cellular]
+        trigger:
+          type: string
+          enum: ['', remote_decline_threshold]
+          description: 空值使用定时计划。拒接达阈值时，按号码池和卡的自然日触发。
+        trigger_pool_id:
+          type: string
+          description: 拒接达阈值触发时必填，执行设备由 device_id 独立指定。
         interval_days:
           type: integer
-          minimum: 1
+          minimum: 0
           maximum: 365
         start_date:
           type: string
@@ -5665,7 +6054,7 @@ components:
           description: 当前登录密码是否为初始明文凭证或弱密码
         management:
           type: string
-          enum: [config_file, environment]
+          enum: [config_file, environment, database]
         environment_variable:
           type: string
           description: management=environment 时负责提供密码的环境变量名

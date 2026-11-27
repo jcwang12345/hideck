@@ -73,6 +73,7 @@ func (a *Agent) handleIMSErrorResponse(
 	kind, status, reason, cancelReason := classifyOutboundInviteOutcome(
 		response.StatusCode, response.Reason, call.OutboundCancelReason(), false,
 	)
+	call.setTerminalOutcome(kind, status, reason, "remote")
 	cause := errors.New(formatSimulateCallReason(kind, status, reason, cancelReason))
 	return a.failOutboundCall(call, errors.Join(cause, completeErr))
 }
@@ -94,7 +95,17 @@ func (a *Agent) handleIMSResponseCallback(
 	}
 	updateCallDialogFromResponse(call, response)
 	if response.StatusCode < 200 {
-		handleErr := a.handleIMS1xxResponse(ctx, call, publicVoiceSIPResponse(response))
+		provisional := publicVoiceSIPResponse(response)
+		handleErr := a.handleIMS1xxResponse(ctx, call, provisional)
+		if isEarlySessionDisposition(voiceResponseHeader(provisional.Headers, "Content-Disposition")) {
+			// IMS already handles this separate offer. Forward only progress to the local leg.
+			response = response.Clone()
+			for _, name := range []string{"Content-Type", "Content-Disposition", "Require", "RSeq"} {
+				for response.RemoveHeader(name) {
+				}
+			}
+			response.SetBody(nil)
+		}
 		return errors.Join(handleErr, a.forwardOrDispatchIMSResponse(call, response))
 	}
 	return nil

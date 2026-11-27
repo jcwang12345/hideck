@@ -9,16 +9,17 @@ import (
 )
 
 func TestCarrierPresetsAwaitPortSWithoutPriorReconnect(t *testing.T) {
-	for _, preset := range []string{globePHCarrierPresetID, ditoPHCarrierPresetID, twoDegreesNZCarrierPresetID, oneNZCarrierPresetID, ""} {
+	for _, preset := range []string{globePHCarrierPresetID, ditoPHCarrierPresetID, twoDegreesNZCarrierPresetID, oneNZCarrierPresetID, attCarrierPresetID, lycaMobileATTCarrierPresetID, ""} {
 		for _, closeErr := range []error{io.EOF, syscall.ECONNRESET} {
 			t.Run(preset+"/"+closeErr.Error(), func(t *testing.T) {
 				service := newCarrierAwaitTestService(t, preset)
-				closeIdleTestPortS(t, service, closeErr, 20*time.Minute)
+				closeEstablishedTestPortS(t, service, closeErr, 20*time.Minute, false)
 				service.handleProtectedServerPushClosed()
 				timer := stopTestPortSWatch(service)
+				attAwait := preset == attCarrierPresetID || preset == lycaMobileATTCarrierPresetID
 				eofAwait := preset == globePHCarrierPresetID || preset == ditoPHCarrierPresetID || preset == twoDegreesNZCarrierPresetID
 				await := (eofAwait && closeErr == io.EOF) ||
-					(preset == oneNZCarrierPresetID && closeErr == syscall.ECONNRESET)
+					(preset == oneNZCarrierPresetID && closeErr == syscall.ECONNRESET) || attAwait
 				if (timer == nil) != await {
 					t.Fatalf("awaited peer reconnect = %t, want %t", timer == nil, await)
 				}
@@ -27,6 +28,71 @@ func TestCarrierPresetsAwaitPortSWithoutPriorReconnect(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATTIdlePortSResetAwaitsPeerReconnect(t *testing.T) {
+	for _, preset := range []string{attCarrierPresetID, lycaMobileATTCarrierPresetID} {
+		for _, tc := range []struct {
+			name     string
+			lifetime time.Duration
+			inbound  bool
+		}{
+			{name: "long-with-inbound", lifetime: 45 * time.Minute, inbound: true},
+			{name: "short-idle-without-inbound", lifetime: 45 * time.Second, inbound: false},
+		} {
+			t.Run(preset+"/"+tc.name, func(t *testing.T) {
+				service := newCarrierAwaitTestService(t, preset)
+				closeEstablishedTestPortS(t, service, syscall.ECONNRESET, tc.lifetime, tc.inbound)
+				service.handleProtectedServerPushClosed()
+				if stopTestPortSWatch(service) != nil {
+					t.Fatal("AT&T idle reset scheduled a REGISTER instead of awaiting the peer")
+				}
+				if got := service.SMSReadiness(); !got.Ready || !got.HealthReady || got.Reason != smsReadyReasonOnDemandPortS {
+					t.Fatalf("readiness = %+v, want healthy on-demand receive path", got)
+				}
+			})
+		}
+	}
+}
+
+func TestATTSetupTimePortSResetAwaitsPeerReconnect(t *testing.T) {
+	service := newCarrierAwaitTestService(t, attCarrierPresetID)
+	closeEstablishedTestPortS(t, service, syscall.ECONNRESET, 5*time.Second, true)
+	service.handleProtectedServerPushClosed()
+	if stopTestPortSWatch(service) != nil {
+		t.Fatal("setup-time AT&T reset scheduled REGISTER recovery")
+	}
+	if got := service.SMSReadiness(); !got.Ready || !got.HealthReady || got.Reason != smsReadyReasonOnDemandPortS {
+		t.Fatalf("readiness = %+v, want healthy on-demand receive path", got)
+	}
+}
+
+func TestATTEstablishedPortSTimeoutAwaitsPeerReconnect(t *testing.T) {
+	for _, preset := range []string{attCarrierPresetID, lycaMobileATTCarrierPresetID} {
+		t.Run(preset, func(t *testing.T) {
+			service := newCarrierAwaitTestService(t, preset)
+			closeEstablishedTestPortS(t, service, syscall.ETIMEDOUT, 2*time.Minute, true)
+			service.handleProtectedServerPushClosed()
+			if stopTestPortSWatch(service) != nil {
+				t.Fatal("AT&T established timeout scheduled a REGISTER instead of awaiting the peer")
+			}
+			if service.reRegisterPending.Load() || service.portSRecoveryPending.Load() {
+				t.Fatal("AT&T established timeout requested REGISTER recovery")
+			}
+			if got := service.SMSReadiness(); !got.Ready || !got.HealthReady || got.Reason != smsReadyReasonOnDemandPortS {
+				t.Fatalf("readiness = %+v, want healthy on-demand receive path", got)
+			}
+		})
+	}
+}
+
+func TestATTSetupTimePortSTimeoutAwaitsPeerReconnect(t *testing.T) {
+	service := newCarrierAwaitTestService(t, attCarrierPresetID)
+	closeEstablishedTestPortS(t, service, syscall.ETIMEDOUT, 5*time.Second, false)
+	service.handleProtectedServerPushClosed()
+	if stopTestPortSWatch(service) != nil {
+		t.Fatal("setup-time AT&T timeout scheduled REGISTER recovery")
 	}
 }
 
@@ -239,6 +305,21 @@ func closeIdleTestPortS(t *testing.T, service *Service, err error, idle time.Dur
 	service.recordPortSOpened(client, now.Add(-idle))
 	if !service.trackProtectedPortSConnection(client, time.Now()) {
 		t.Fatal("track port-s")
+	}
+	service.recordPortSClosed(client, err, now)
+	service.untrackProtectedConnection(client)
+}
+
+func closeEstablishedTestPortS(t *testing.T, service *Service, err error, lifetime time.Duration, inbound bool) {
+	t.Helper()
+	client, peer := net.Pipe()
+	t.Cleanup(func() { client.Close(); peer.Close() })
+	now := time.Now()
+	if !service.trackProtectedPortSConnection(client, now.Add(-lifetime)) {
+		t.Fatal("track port-s")
+	}
+	if inbound {
+		service.recordPortSInbound(now.Add(-time.Minute))
 	}
 	service.recordPortSClosed(client, err, now)
 	service.untrackProtectedConnection(client)

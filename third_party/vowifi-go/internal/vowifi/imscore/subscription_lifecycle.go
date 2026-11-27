@@ -62,7 +62,7 @@ func (s *Service) subscriptionContextLocked() subscriptionContext {
 func (s *Service) trackSubscriptionRegistrationLocked(expires time.Duration) {
 	identity := firstNonBlank(s.regSession.publicID, s.reginfoAOR, primaryPublicIdentity(s.cfg))
 	route := s.registeredSIPRouteLocked()
-	contact, _ := registeredVoiceContact(s.cfg, firstNonBlank(s.regSession.contactUser, contactUser(s.cfg)), route.serverAddress)
+	contact, _ := registeredDialogContact(s.cfg, firstNonBlank(s.regSession.contactUser, contactUser(s.cfg)), route.serverAddress)
 	binding := subscriptionRegistration{
 		identity: strings.Join([]string{s.DeviceID(), s.cfg.IMPI, s.cfg.Domain, identity}, "\x00"),
 		contact:  contact,

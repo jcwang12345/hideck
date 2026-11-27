@@ -273,17 +273,22 @@ func (a *Agent) OnIMSBye(callID string) error {
 	if call.IsTerminalState() {
 		return nil
 	}
-	return a.finishRemoteBye(call)
+	return a.finishRemoteBye(call, "")
 }
 
-func (a *Agent) finishRemoteBye(call *Call) error {
+func (a *Agent) finishRemoteBye(call *Call, reasonHeader string) error {
 	if call == nil || !call.claimTerminalFinalization() {
 		return nil
+	}
+	reason := "remote_bye"
+	if status, explanation := remoteByeFailure(reasonHeader); status != 0 {
+		call.setTerminalOutcomeIfEmpty("network_failed", status, explanation, "remote")
+		reason = fmt.Sprintf("IMS %d %s", status, explanation)
 	}
 	clientErr := a.sendClientBye(call)
 	_ = call.TransitionChecked(callstate.StateTerminating)
 	closeErr := a.closeCallDialogForCleanup(call)
-	a.emitCallEnded(call, "remote_bye")
+	a.emitCallEnded(call, reason)
 	cleanupErr := a.finalizeActiveCall(call)
 	return errors.Join(clientErr, closeErr, cleanupErr)
 }

@@ -31,9 +31,16 @@ func (s *Service) cancelDisconnectTimer(mediaID string) {
 	defer s.mu.Unlock()
 	s.clearPendingMediaDropLocked(mediaID)
 	call := s.calls[s.mediaCalls[mediaID]]
-	if call != nil && call.disconnectTimer != nil {
-		call.disconnectTimer.Stop()
-		call.disconnectTimer = nil
+	if call != nil {
+		call.cancelMediaDrop()
+	}
+}
+
+// cancelMediaDrop requires the service mutex.
+func (call *activeCall) cancelMediaDrop() {
+	if call.disconnectPending != nil {
+		call.disconnectPending.timer.Stop()
+		call.disconnectPending = nil
 	}
 }
 
@@ -42,7 +49,7 @@ func (s *Service) scheduleDisconnectHangup(mediaID string) {
 	mediaExists := s.media.Get(mediaID) != nil
 	callID := s.mediaCalls[mediaID]
 	call := s.calls[callID]
-	if call == nil || call.terminal || call.mediaID != mediaID || call.disconnectTimer != nil {
+	if call == nil || call.terminal || call.mediaID != mediaID || call.disconnectPending != nil {
 		if callID == "" && mediaExists && s.pendingMediaDrops[mediaID] == nil {
 			pending := &pendingMediaDrop{}
 			s.pendingMediaDrops[mediaID] = pending
@@ -53,7 +60,9 @@ func (s *Service) scheduleDisconnectHangup(mediaID string) {
 		s.mu.Unlock()
 		return
 	}
-	call.disconnectTimer = time.AfterFunc(s.recoveryGrace, func() { s.expireDisconnectedMedia(callID, mediaID) })
+	pending := &pendingMediaDrop{}
+	pending.timer = time.AfterFunc(s.recoveryGrace, func() { s.expireDisconnectedMedia(call, mediaID, pending) })
+	call.disconnectPending = pending
 	s.mu.Unlock()
 	s.publish("media_disconnected", call)
 }
@@ -64,23 +73,23 @@ func (s *Service) resumePendingMediaDrop(mediaID string, pending bool) {
 	}
 }
 
-func (s *Service) expireDisconnectedMedia(callID, mediaID string) {
+func (s *Service) expireDisconnectedMedia(call *activeCall, mediaID string, pending *pendingMediaDrop) {
+	// A media replacement can take effect while an expired timer is waiting to run.
+	call.mediaRefresh.Lock()
+	defer call.mediaRefresh.Unlock()
 	s.mu.RLock()
-	call := s.calls[callID]
-	valid := call != nil && !call.terminal && call.mediaID == mediaID
-	deviceID, resolvedCallID := "", ""
-	if valid {
-		deviceID, resolvedCallID = call.view.DeviceID, call.view.CallID
-	}
+	deviceID, callID := call.view.DeviceID, call.view.CallID
+	valid := s.calls[callID] == call && !call.terminal && call.mediaID == mediaID && call.disconnectPending == pending
+	media := s.media.Get(mediaID)
 	s.mu.RUnlock()
-	if !valid {
+	if !valid || (media != nil && media.peer != nil && media.peer.ConnectionState() == webrtc.PeerConnectionStateConnected) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, disconnectHangupTimeout)
 	defer cancel()
-	logger.Warn("浏览器媒体连接未恢复，自动挂断", "device_id", deviceID, "call_id", resolvedCallID)
-	if err := s.gateway.HangupCall(ctx, deviceID, resolvedCallID); err != nil {
-		logger.Error("媒体恢复超时挂断失败", "device_id", deviceID, "call_id", resolvedCallID, "err", err)
+	logger.Warn("浏览器媒体连接未恢复，自动挂断", "device_id", deviceID, "call_id", callID)
+	if err := s.gateway.HangupCall(ctx, deviceID, callID); err != nil {
+		logger.Error("媒体恢复超时挂断失败", "device_id", deviceID, "call_id", callID, "err", err)
 	}
 }
 

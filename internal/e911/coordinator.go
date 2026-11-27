@@ -5,11 +5,11 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/iniwex5/vowifi-go/runtimehost/carrier"
+	runtimee911 "github.com/iniwex5/vowifi-go/runtimehost/e911"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/modem"
 	"github.com/yibaiba/hideck/internal/websheet"
-	"github.com/iniwex5/vowifi-go/runtimehost/carrier"
-	runtimee911 "github.com/iniwex5/vowifi-go/runtimehost/e911"
 )
 
 // ErrNotSupported means device status does not support e911 updates.
@@ -20,10 +20,13 @@ var ErrChallengeIncomplete = errors.New("e911 websheet requires cellular authent
 var ErrCarrierWebsheetAbsent = errors.New("e911 websheet url not provided by carrier")
 var ErrIdentityUnavailable = errors.New("identity information unavailable")
 
+const WebsheetMetadataICCID = "e911_iccid"
+
 type Coordinator struct {
-	DeviceID  string
-	Pool      *device.Pool
-	Websheets *websheet.Broker
+	DeviceID    string
+	OwnerUserID string
+	Pool        *device.Pool
+	Websheets   *websheet.Broker
 }
 
 func NewCoordinator(deviceID string, pool *device.Pool, websheets *websheet.Broker) *Coordinator {
@@ -56,45 +59,90 @@ func (c *Coordinator) StartWebsheet(ctx context.Context, deviceID string) (websh
 	}
 
 	akaProvider := device.BuildAKAProvider(w, deviceID)
+	identity := buildRuntimeE911Identity(status, mcc, mnc, displayName(w))
+	if strings.TrimSpace(identity.IMSI) == "" || strings.TrimSpace(identity.IMEI) == "" ||
+		strings.TrimSpace(identity.MCC) == "" || strings.TrimSpace(identity.MNC) == "" {
+		return websheet.Info{}, ErrIdentityUnavailable
+	}
 
 	var req websheet.Request
+	trace := &startTrace{
+		entitlementTraceSink: entitlementTraceSink{deviceID: deviceID},
+		failure:              StartFailure{Stage: StageRoute},
+	}
+	proxy, err := c.Pool.ResolveVoWiFiEntitlementProxy(ctx, deviceID, status.ICCID, mcc)
+	if err != nil {
+		return websheet.Info{}, trace.fail(err)
+	}
+	entitlementHTTPClient, err := entitlementClientForProxy(proxy)
+	if err != nil {
+		return websheet.Info{}, trace.fail(err)
+	}
+	websheetTransport, err := websheetTransportForProxy(proxy)
+	if err != nil {
+		return websheet.Info{}, trace.fail(err)
+	}
 
 	entitlementClient := httpClientAdapter{
 		deviceID: deviceID,
-		client:   runtimee911.NewDefaultHTTPClient(),
+		client:   entitlementHTTPClient,
 	}
 
+	if akaProvider != nil {
+		akaProvider = tracedAKAProvider{provider: akaProvider, trace: trace}
+	}
+	trace.failure.Stage = StageCarrierRequest
 	websheetReq, err := runtimee911.StartEmergencyAddressUpdateCurrent(ctx, runtimee911.Request{
 		Carrier:     cfg,
-		Identity:    buildRuntimeE911Identity(status, mcc, mnc, displayName(w)),
+		Identity:    identity,
 		AKAProvider: akaProvider,
 		Client:      entitlementClient,
-		Trace:       entitlementTraceSink{deviceID: deviceID},
+		Trace:       trace,
 		URL:         cfg.E911.EntitlementEndpoint,
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, runtimee911.ErrUnsupportedProvider):
-			return websheet.Info{}, ErrProviderUnavailable
+			err = ErrProviderUnavailable
 		case errors.Is(err, runtimee911.ErrChallengeNotImplemented):
-			return websheet.Info{}, ErrChallengeIncomplete
+			err = ErrChallengeIncomplete
 		case errors.Is(err, runtimee911.ErrWebsheetUnavailable):
-			return websheet.Info{}, ErrCarrierWebsheetAbsent
-		default:
-			return websheet.Info{}, err
+			err = ErrCarrierWebsheetAbsent
 		}
+		return websheet.Info{}, trace.fail(err)
 	}
 
 	req.URL = websheetReq.URL
 	req.UserData = websheetReq.UserData
 	req.ContentType = websheetReq.ContentType
 	req.Title = websheetReq.Title
+	req.Transport = websheetTransport
+	req.HeaderProfile = websheetReq.WebsheetProfile
+	req.Metadata = map[string]string{WebsheetMetadataICCID: status.ICCID}
+	for _, seed := range websheetReq.CookieSeeds {
+		req.CookieSeeds = append(req.CookieSeeds, websheet.CookieSeed{
+			SourceURL: seed.SourceURL,
+			SetCookie: seed.SetCookie,
+		})
+	}
 
+	info, err := c.createOwnedWebsheet(ctx, req)
+	if err != nil {
+		trace.failure.Stage = StageWebsheet
+		return websheet.Info{}, trace.fail(err)
+	}
+	return info, nil
+}
+
+func (c *Coordinator) createOwnedWebsheet(ctx context.Context, req websheet.Request) (websheet.Info, error) {
+	if c == nil || c.Websheets == nil {
+		return websheet.Info{}, ErrProviderUnavailable
+	}
+	req.OwnerUserID = c.OwnerUserID
 	session, err := c.Websheets.Create(ctx, req)
 	if err != nil {
 		return websheet.Info{}, err
 	}
-
 	return session.Info(), nil
 }
 
@@ -123,6 +171,7 @@ func buildRuntimeE911Identity(status modem.DeviceStatus, mcc, mnc, name string) 
 		IMEI:        status.IMEI,
 		MCC:         mcc,
 		MNC:         mnc,
+		GID1:        status.GID1,
 		SIPUsername: buildATTSIPUsername(status.IMSI),
 		DisplayName: name,
 	}

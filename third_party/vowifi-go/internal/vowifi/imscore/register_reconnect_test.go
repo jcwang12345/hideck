@@ -136,7 +136,9 @@ func serveInitialProtectedRegistration(
 	if tcpPort(conn.RemoteAddr()) != int(client.PortC) {
 		return "", fmt.Errorf("protected source port = %d, want %d", tcpPort(conn.RemoteAddr()), client.PortC)
 	}
-	responseHeaders := "P-Associated-URI: <sip:+447840844894@o2.co.uk>\r\nService-Route: <sip:pcscf.example;lr>\r\n"
+	responseHeaders := "P-Associated-URI: <sip:234102356143376@ims.example>\r\n" +
+		"P-Associated-URI: \"Work, alias\" <sip:alice@ims.example>, <tel:+447840844894>\r\n" +
+		"Service-Route: <sip:pcscf.example;lr>\r\n"
 	if _, err = conn.Write([]byte(registerWireResponse(registered, 200, responseHeaders))); err != nil {
 		return "", err
 	}

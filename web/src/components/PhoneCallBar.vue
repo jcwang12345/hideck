@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   CallEnd24Regular,
+  Call24Regular,
+  CallDismiss24Regular,
   Dialpad24Regular,
   Mic24Regular,
   MicOff24Regular,
@@ -17,12 +19,19 @@ import { formatCallDuration, phoneCallStatusLabel, phoneErrorMessage } from '../
 import PhoneDialPad from './PhoneDialPad.vue'
 
 const router = useRouter()
+const route = useRoute()
 const phone = usePhoneStore()
 const identities = usePhoneIdentity()
 const ending = ref(false)
 const keypadOpen = ref(false)
 const lastDTMF = ref('')
 const call = computed(() => phone.currentCall)
+const pending = computed(() => phone.pendingIncoming)
+const showIncomingBar = computed(() => !!pending.value &&
+  (route.path !== '/phone' || pending.value.call_id !== call.value?.call_id || pending.value.status === 'waiting'))
+const incomingAction = ref(false)
+const hasLocalCall = computed(() => !!phone.mediaId &&
+  phone.calls.some((item) => item.media_id === phone.mediaId))
 const waitingCall = computed(() => phone.calls.find((item) =>
   item.status === 'waiting' && item.call_id !== call.value?.call_id))
 const callEnding = computed(() => call.value ? phone.isCallEnding(call.value.call_id) : false)
@@ -54,6 +63,25 @@ async function hangup() {
   }
 }
 
+async function handleIncoming(answer: boolean) {
+  const incoming = pending.value
+  if (!incoming || incomingAction.value || (answer && hasLocalCall.value)) return
+  incomingAction.value = true
+  try {
+    if (answer) {
+      await phone.answer(incoming)
+      void router.push('/phone')
+    } else {
+      await phone.reject(incoming)
+    }
+  } catch (error) {
+    ElMessage.error(phoneErrorMessage(error, answer ? '接听失败' : '拒接失败'))
+    void phone.refresh().catch(() => {})
+  } finally {
+    incomingAction.value = false
+  }
+}
+
 async function toggleHold() {
   try {
     await phone.toggleHold()
@@ -79,7 +107,28 @@ async function sendDigit(digit: string) {
 </script>
 
 <template>
-  <aside v-if="call" class="call-bar-wrap" aria-live="polite" aria-label="当前电话">
+  <aside v-if="showIncomingBar && pending" class="call-bar-wrap" aria-live="polite" aria-label="来电">
+    <div class="call-bar">
+      <button type="button" class="call-summary" @click="router.push('/phone')">
+        <span class="call-pulse" aria-hidden="true" />
+        <span class="call-copy">
+          <strong>{{ identities.titleFor(pending.peer, pending.device_id) }}</strong>
+          <small>{{ hasLocalCall ? '来电 · 结束当前通话后可接听' : '来电' }}</small>
+        </span>
+      </button>
+      <div class="call-actions">
+        <button type="button" class="call-action is-danger" aria-label="拒接来电"
+          :disabled="incomingAction" @click="handleIncoming(false)">
+          <el-icon><CallDismiss24Regular /></el-icon>
+        </button>
+        <button type="button" class="call-action" aria-label="接听来电"
+          :disabled="incomingAction || hasLocalCall || !phone.secureContext" @click="handleIncoming(true)">
+          <el-icon><Call24Regular /></el-icon>
+        </button>
+      </div>
+    </div>
+  </aside>
+  <aside v-if="call && (!showIncomingBar || call.call_id !== pending?.call_id)" class="call-bar-wrap" aria-live="polite" aria-label="当前电话">
     <div class="call-bar">
       <button type="button" class="call-summary" @click="router.push('/phone')">
         <span class="call-pulse" aria-hidden="true" />

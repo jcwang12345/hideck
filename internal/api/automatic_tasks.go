@@ -12,6 +12,7 @@ import (
 	"github.com/yibaiba/hideck/internal/automation"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/db"
+	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
@@ -58,13 +59,14 @@ func (s *Server) notifyAutomaticTaskRun(_ context.Context, task automation.Task,
 }
 
 func (s *Server) registerAutomaticTaskRoutes(api *gin.RouterGroup) {
-	api.GET("/automatic-tasks", s.handleListAutomaticTasks)
-	api.POST("/automatic-tasks", s.handleCreateAutomaticTask)
-	api.GET("/automatic-tasks/:task_id", s.handleGetAutomaticTask)
-	api.PUT("/automatic-tasks/:task_id", s.handleUpdateAutomaticTask)
-	api.DELETE("/automatic-tasks/:task_id", s.handleDeleteAutomaticTask)
-	api.POST("/automatic-tasks/:task_id/actions/run", s.handleRunAutomaticTask)
-	api.GET("/automatic-task-runs", s.handleListAutomaticTaskRuns)
+	admin := api.Group("", RequireRole(identity.RoleAdmin))
+	admin.GET("/automatic-tasks", s.handleListAutomaticTasks)
+	admin.POST("/automatic-tasks", s.handleCreateAutomaticTask)
+	admin.GET("/automatic-tasks/:task_id", s.handleGetAutomaticTask)
+	admin.PUT("/automatic-tasks/:task_id", s.handleUpdateAutomaticTask)
+	admin.DELETE("/automatic-tasks/:task_id", s.handleDeleteAutomaticTask)
+	admin.POST("/automatic-tasks/:task_id/actions/run", s.handleRunAutomaticTask)
+	admin.GET("/automatic-task-runs", s.handleListAutomaticTaskRuns)
 }
 
 func (s *Server) handleListAutomaticTasks(c *gin.Context) {
@@ -120,7 +122,7 @@ func (s *Server) useCreateAutomaticTask(c businessContext) {
 		return
 	}
 	task.ID = 0
-	if err := validateAutomaticTaskDevice(task); err != nil {
+	if err := s.validateAutomaticTaskTarget(businessRequestContext(c), task); err != nil {
 		writeAutomaticTaskError(c, err)
 		return
 	}
@@ -153,7 +155,7 @@ func (s *Server) useUpdateAutomaticTask(c businessContext) {
 		return
 	}
 	task.ID = id
-	if err := validateAutomaticTaskDevice(task); err != nil {
+	if err := s.validateAutomaticTaskTarget(businessRequestContext(c), task); err != nil {
 		writeAutomaticTaskError(c, err)
 		return
 	}
@@ -242,6 +244,23 @@ func normalizeAutomaticTaskPagination(limit, offset int) (int, int) {
 		offset = 0
 	}
 	return limit, offset
+}
+
+func (s *Server) validateAutomaticTaskTarget(ctx context.Context, task automation.Task) error {
+	if err := validateAutomaticTaskDevice(task); err != nil {
+		return err
+	}
+	if strings.TrimSpace(task.Trigger) != automation.TriggerRemoteDecline {
+		return nil
+	}
+	if s.resourceCatalog == nil {
+		return errors.New("号码池服务暂不可用")
+	}
+	poolID := strings.TrimSpace(task.TriggerPoolID)
+	if _, err := s.resourceCatalog.GetNumberPool(ctx, poolID, "", true); err != nil {
+		return fmt.Errorf("%w: 请选择有效的触发号码池", automation.ErrInvalidTask)
+	}
+	return nil
 }
 
 func validateAutomaticTaskDevice(task automation.Task) error {

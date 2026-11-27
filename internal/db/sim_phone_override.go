@@ -56,13 +56,26 @@ type SIMPhoneNumberIndex struct {
 // GetSIMPhoneNumberIndex returns effective numbers in bulk for list endpoints.
 // Exact ICCID lookups must not fall back to a reused IMSI from another card.
 func GetSIMPhoneNumberIndex() (SIMPhoneNumberIndex, error) {
-	index := SIMPhoneNumberIndex{ByICCID: map[string]string{}, ByIMSI: map[string]string{}}
 	if DB == nil {
-		return index, nil
+		return GetLearnedSIMPhoneNumberIndex()
 	}
 	overrides, err := loadPhoneOverrides()
 	if err != nil {
-		return index, err
+		return SIMPhoneNumberIndex{}, err
+	}
+	return listSIMPhoneNumberIndex(overrides)
+}
+
+// GetLearnedSIMPhoneNumberIndex excludes display overrides. Pool resources use
+// numbers learned from the device or IMS rather than manually assigned labels.
+func GetLearnedSIMPhoneNumberIndex() (SIMPhoneNumberIndex, error) {
+	return listSIMPhoneNumberIndex(nil)
+}
+
+func listSIMPhoneNumberIndex(overrides map[string]string) (SIMPhoneNumberIndex, error) {
+	index := SIMPhoneNumberIndex{ByICCID: map[string]string{}, ByIMSI: map[string]string{}}
+	if DB == nil {
+		return index, nil
 	}
 	for iccid, phone := range overrides {
 		index.ByICCID[iccid] = phone

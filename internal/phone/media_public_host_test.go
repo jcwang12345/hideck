@@ -62,7 +62,7 @@ func TestResolveWebRTCPublicIPs(t *testing.T) {
 func TestMediaManagerRefreshesPublicHostForEachSession(t *testing.T) {
 	publicIP := "203.0.113.10"
 	manager, err := NewMediaManager(MediaOptions{
-		UDPAddress: ":0", PublicHost: " hideck.example.com ",
+		UDPAddress: ":0", PublicHost: " hideck.example.com ", PublicPort: 4390,
 		LookupIPAddr: func(_ context.Context, host string) ([]net.IPAddr, error) {
 			if host != "hideck.example.com" {
 				t.Fatalf("lookup host = %q", host)
@@ -89,6 +89,9 @@ func TestMediaManagerRefreshesPublicHostForEachSession(t *testing.T) {
 		}
 		if !strings.Contains(answer.SDP, " "+ip+" ") {
 			t.Fatalf("session %d SDP is missing current IP %s:\n%s", index, ip, answer.SDP)
+		}
+		if !strings.Contains(answer.SDP, " "+ip+" 4390 typ host") {
+			t.Fatalf("session %d SDP is missing public UDP port 4390:\n%s", index, answer.SDP)
 		}
 		if index == 0 {
 			firstSession = manager.Get(answer.MediaID)

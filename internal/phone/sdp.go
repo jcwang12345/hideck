@@ -23,6 +23,13 @@ type rtpEndpoint struct {
 	PayloadType uint8
 	ClockRate   int
 	Fmtp        string
+	DTMF        *rtpEventFormat
+}
+
+type rtpEventFormat struct {
+	PayloadType int
+	ClockRate   int
+	Fmtp        string
 }
 
 type rtpCodec struct {
@@ -41,6 +48,7 @@ type endpointSelection struct {
 
 func plainAudioSDP(port int, realtimeCodecs []string) string {
 	payloads, attributes := advertisedAudioCodecs(realtimeCodecs)
+	attributes = appendEventAttributes(attributes, rtpEventFormat{PayloadType: dtmfPayloadType, ClockRate: 8000, Fmtp: "0-15"})
 	return renderPlainAudioSDP(port, payloads, attributes)
 }
 
@@ -51,13 +59,26 @@ func plainSelectedAudioSDP(port int, endpoint rtpEndpoint) string {
 	if endpoint.Fmtp != "" {
 		attributes = append(attributes, "a=fmtp:"+payload+" "+endpoint.Fmtp)
 	}
-	return renderPlainAudioSDP(port, []string{payload, strconv.Itoa(dtmfPayloadType)}, attributes)
+	payloads := []string{payload}
+	if event := endpoint.DTMF; event != nil && event.PayloadType != int(endpoint.PayloadType) {
+		payloads = append(payloads, strconv.Itoa(event.PayloadType))
+		attributes = appendEventAttributes(attributes, *event)
+	}
+	return renderPlainAudioSDP(port, payloads, attributes)
+}
+
+func appendEventAttributes(attributes []string, event rtpEventFormat) []string {
+	attributes = append(attributes, fmt.Sprintf("a=rtpmap:%d telephone-event/%d", event.PayloadType, event.ClockRate))
+	if event.Fmtp != "" {
+		attributes = append(attributes, fmt.Sprintf("a=fmtp:%d %s", event.PayloadType, event.Fmtp))
+	}
+	return attributes
 }
 
 func renderPlainAudioSDP(port int, payloads, attributes []string) string {
 	return fmt.Sprintf(
-		"v=0\r\no=hideck 0 0 IN IP4 127.0.0.1\r\ns=HiDeck Phone\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio %d RTP/AVP %s\r\n%s\r\na=rtpmap:%d telephone-event/8000\r\na=fmtp:%d 0-15\r\na=ptime:20\r\na=sendrecv\r\n",
-		port, strings.Join(payloads, " "), strings.Join(attributes, "\r\n"), dtmfPayloadType, dtmfPayloadType,
+		"v=0\r\no=hideck 0 0 IN IP4 127.0.0.1\r\ns=HiDeck Phone\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio %d RTP/AVP %s\r\n%s\r\na=ptime:20\r\na=sendrecv\r\n",
+		port, strings.Join(payloads, " "), strings.Join(attributes, "\r\n"),
 	)
 }
 
@@ -193,13 +214,30 @@ func selectRTPEndpoint(selection endpointSelection) (rtpEndpoint, error) {
 		}
 		return rtpEndpoint{
 			Address: address, Codec: codec.name, PayloadType: uint8(payloadType),
-			ClockRate: codec.clockRate, Fmtp: selection.fmtps[payloadType],
+			ClockRate: codec.clockRate, Fmtp: selection.fmtps[payloadType], DTMF: selection.telephoneEvent(codec.clockRate),
 		}, nil
 	}
 	if unavailableAMR != "" {
 		return rtpEndpoint{}, fmt.Errorf("phone: negotiated %s codec requires an unavailable encoder", unavailableAMR)
 	}
 	return rtpEndpoint{}, errors.New("phone: negotiated RTP audio codec is unsupported")
+}
+
+func (selection endpointSelection) telephoneEvent(clockRate int) *rtpEventFormat {
+	var first *rtpEventFormat
+	for _, payload := range selection.payloadTypes {
+		codec := selection.codecs[payload]
+		if payload >= 0 && payload <= 127 && codec.name == "TELEPHONE-EVENT" && codec.clockRate > 0 {
+			event := &rtpEventFormat{PayloadType: payload, ClockRate: codec.clockRate, Fmtp: selection.fmtps[payload]}
+			if event.ClockRate == clockRate {
+				return event
+			}
+			if first == nil {
+				first = event
+			}
+		}
+	}
+	return first
 }
 
 func supportedCodecSet(codecs []string) map[string]struct{} {

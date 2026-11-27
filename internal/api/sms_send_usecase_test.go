@@ -16,10 +16,20 @@ import (
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
+	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/modem"
 	"github.com/yibaiba/hideck/internal/outbound"
 	"github.com/yibaiba/hideck/pkg/smscodec"
 )
+
+func newDiagnosticSMSTestServer(t *testing.T, pool *device.Pool) *Server {
+	t.Helper()
+	dispatcher, err := dispatch.New(db.DB, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Server{pool: pool, dispatcher: dispatcher}
+}
 
 func TestSendSMSRecordsUnconfirmedSubmission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -59,12 +69,13 @@ func TestSendSMSRecordsUnconfirmedSubmission(t *testing.T) {
 				},
 				func(string, string, string) error { csCalls++; return test.sendError },
 			)
-			server := &Server{pool: pool}
+			server := newDiagnosticSMSTestServer(t, pool)
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/api/sms/send", strings.NewReader(
 				`{"device_id":"sms-at","phone":"777","message":"test"}`))
 			c.Request.Header.Set("Content-Type", "application/json")
+			smsAdminTestMiddleware()(c)
 			server.handleSendSMS(c)
 			var response struct {
 				Status         string `json:"status"`
@@ -106,8 +117,9 @@ func TestRESTSMSUncertainResultSurvivesWriteTimeout(t *testing.T) {
 		return &modem.SMSSubmitError{PartsTotal: 3, PartsConfirmed: 2, Err: modem.ErrSMSSubmitUnknown}
 	})
 
-	server := &Server{pool: pool}
+	server := newDiagnosticSMSTestServer(t, pool)
 	router := gin.New()
+	router.Use(smsAdminTestMiddleware())
 	router.POST("/api/sms/send", server.handleSendSMS)
 	httpServer := httptest.NewUnstartedServer(router)
 	httpServer.Config.WriteTimeout = writeTimeout
@@ -204,7 +216,8 @@ func TestSendSMSKeepsExplicitSIMSelectorThroughSubmission(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/api/sms/send", strings.NewReader(
 				`{`+test.request+`,"phone":"777","message":"test"}`))
 			c.Request.Header.Set("Content-Type", "application/json")
-			server := &Server{pool: pool}
+			smsAdminTestMiddleware()(c)
+			server := newDiagnosticSMSTestServer(t, pool)
 			server.handleSendSMS(c)
 			if writer.Code != test.wantStatus || limiter.attempts != test.wantSends || sends != test.wantSends {
 				t.Fatalf("HTTP %d: %s, quota attempts=%d, sends=%d", writer.Code, writer.Body, limiter.attempts, sends)

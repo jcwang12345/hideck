@@ -100,3 +100,53 @@ func TestOutboundUsageSerializesIndependentConnections(t *testing.T) {
 		t.Fatalf("history=%v", row.Events)
 	}
 }
+
+func TestOutboundDailyNumberImportsLegacyUsageThroughMidnight(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.db")
+	zone, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.November, 25, 23, 59, 40, 0, zone)
+	ctx := t.Context()
+	database := openUsageDB(t, path)
+	legacy, err := outbound.New(NewOutboundUsageStore(database), outbound.Config{}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := outbound.Request{ICCID: "8901", Kind: outbound.Call, Units: 1, SourceNumber: "+15551230000"}
+	if err := legacy.Consume(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	newLimiter := func(database *gorm.DB) *outbound.Limiter {
+		l, err := outbound.New(NewOutboundUsageStore(database), outbound.Config{CallNumberDaily: &outbound.CallNumberDaily{PerDay: 2, Zone: "Asia/Shanghai"}}, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	if err := newLimiter(database).Consume(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newLimiter(openUsageDB(t, path))
+	call.ICCID = "8902"
+	var limited *outbound.LimitedError
+	if err := reopened.Consume(ctx, call); !errors.As(err, &limited) || limited.RetryAfter != 20*time.Second {
+		t.Fatalf("a second card used the same number's budget: %v", err)
+	}
+	call.SourceNumber = "+15551230001"
+	if err := reopened.Consume(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	call.SourceNumber = "+15551230000"
+	now = now.Add(20 * time.Second)
+	if err := reopened.Consume(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Consume(ctx, call); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Consume(ctx, call); !errors.As(err, &limited) {
+		t.Fatalf("expected new day cap: %v", err)
+	}
+}

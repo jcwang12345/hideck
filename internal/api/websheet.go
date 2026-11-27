@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yibaiba/hideck/internal/db"
+	"github.com/yibaiba/hideck/internal/e911"
+	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/websheet"
 )
 
@@ -39,10 +42,16 @@ func (s *Server) authorizedWebsheetSession(c *gin.Context) (*websheet.Session, e
 		return nil, err
 	}
 	if err := session.Authorize(c.Request); err != nil {
-		if errors.Is(err, websheet.ErrUnauthorized) && s.isAuthenticatedRequest(c, time.Now()) {
-			return session, nil
+		if !errors.Is(err, websheet.ErrUnauthorized) {
+			return nil, err
 		}
-		return nil, err
+		principal, _, authErr := s.authenticateSession(c.Request.Context(), s.requestSessionToken(c), time.Now())
+		if authErr != nil {
+			return nil, err
+		}
+		if ownerErr := session.AuthorizeOwner(principal.UserID, principal.Role == identity.RoleAdmin); ownerErr != nil {
+			return nil, ownerErr
+		}
 	}
 	return session, nil
 }
@@ -81,10 +90,31 @@ func (s *Server) handleWebsheetCallback(c *gin.Context) {
 		return
 	}
 	session.Callback(callback)
+	if isSuccessfulE911WebsheetCallback(callback) {
+		if iccid := session.Metadata(e911.WebsheetMetadataICCID); iccid != "" {
+			if err := db.ConfirmE911Address(iccid, time.Now()); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"status":  "error",
+					"code":    "e911_state_save_failed",
+					"message": "911 地址已提交，但本地状态保存失败，请重试",
+				})
+				return
+			}
+		}
+	}
 	if isTerminalWebsheetCallback(callback) {
 		session.Done()
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+func isSuccessfulE911WebsheetCallback(callback websheet.Callback) bool {
+	if !strings.EqualFold(strings.TrimSpace(callback.ResultCode), "success") {
+		return false
+	}
+	method := strings.ToLower(strings.TrimSpace(callback.Method))
+	event := strings.ToLower(strings.TrimSpace(callback.Event))
+	return method == "e911addressvalidated" || method == "entitlementchanged" || event == "entitlementchanged"
 }
 
 func isTerminalWebsheetCallback(callback websheet.Callback) bool {

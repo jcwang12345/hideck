@@ -92,6 +92,27 @@ func TestIncomingTerminalEventBeforeIncomingIsReplayed(t *testing.T) {
 	}
 }
 
+func TestAnsweredIncomingCallRecordsCarrierFailure(t *testing.T) {
+	gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
+	service := newPhoneTestService(t, gateway, store, time.Second)
+	const callID = "incoming-ims-503"
+	gateway.emitIncoming(voicehost.IncomingCall{
+		DeviceID: "dev-1", CallID: callID, Caller: "+15550001", OfferSDP: testPlainSDP,
+	})
+	gateway.emitEvent(voicehost.CallEvent{Type: "CallAnswered", DeviceID: "dev-1", CallID: callID})
+	gateway.emitEvent(voicehost.CallEvent{
+		Type: "CallEnded", DeviceID: "dev-1", CallID: callID, OutcomeKind: "network_failed",
+		SIPCode: 503, SIPReason: "SIP SDP Protocol Error", Reason: "IMS 503 SIP SDP Protocol Error", Terminator: "remote",
+	})
+	record := waitForRecordStatus(t, store, callID, StatusFailed)
+	if record.AnsweredAt == nil || record.SIPCode != 503 || record.SIPReason != "SIP SDP Protocol Error" {
+		t.Fatalf("carrier failure was lost in the call record: %+v", record)
+	}
+	if active := service.Active(""); len(active) != 0 {
+		t.Fatalf("failed call was still active: %+v", active)
+	}
+}
+
 func TestIncomingRemoteHangupWhileRingingIsMissed(t *testing.T) {
 	gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
 	service := newPhoneTestService(t, gateway, store, time.Second)

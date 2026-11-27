@@ -401,6 +401,8 @@ type deviceMgmtOverviewLiteItem struct {
 	AudioDevice            string                            `json:"audio_device,omitempty"`
 	LocalPhone             string                            `json:"local_phone,omitempty"`
 	E911SetupAvailable     bool                              `json:"e911_setup_available,omitempty"`
+	E911AddressConfigured  bool                              `json:"e911_address_configured"`
+	E911AddressConfirmedAt *time.Time                        `json:"e911_address_confirmed_at,omitempty"`
 	ActiveESIMProfileName  string                            `json:"active_esim_profile_name,omitempty"`
 	RFLock                 string                            `json:"rf_lock,omitempty"`
 	LebaraIdentityStatus   string                            `json:"lebara_identity_status,omitempty"`
@@ -666,6 +668,7 @@ func (s *Server) buildOverviewLiteDetailItemFromWorker(w *device.Worker, cfg con
 
 func (s *Server) buildOverviewLiteItemFromWorkerWithModem(w *device.Worker, cfg config.DeviceConfig, status modem.DeviceStatus, radioLiveOK *bool, modemStatus modem.DeviceStatus) deviceMgmtOverviewLiteItem {
 	controlOnline := w.GetCachedHealthy()
+	e911Configured, e911ConfirmedAt := overviewE911AddressState(strings.TrimSpace(status.ICCID))
 	item := deviceMgmtOverviewLiteItem{
 		ID:                     w.ID,
 		Name:                   cfg.Name,
@@ -682,6 +685,8 @@ func (s *Server) buildOverviewLiteItemFromWorkerWithModem(w *device.Worker, cfg 
 		AudioDevice:            cfg.AudioDevice,
 		LocalPhone:             overviewLocalPhone(effectiveOverviewIMSI(w, status), strings.TrimSpace(status.ICCID)),
 		E911SetupAvailable:     e911.SetupAvailable(modemStatus),
+		E911AddressConfigured:  e911Configured,
+		E911AddressConfirmedAt: e911ConfirmedAt,
 		SMSEnabled:             cfg.SMSEnabled,
 		NetworkEnabled:         cfg.NetworkEnabled,
 		PhoneMode:              overviewPhoneMode(cfg.PhoneMode),
@@ -724,8 +729,22 @@ func (s *Server) buildOverviewLiteItemFromWorkerWithModem(w *device.Worker, cfg 
 	return item
 }
 
+func overviewE911AddressState(iccid string) (bool, *time.Time) {
+	state, err := db.GetE911AddressState(iccid)
+	if err != nil || !state.Configured {
+		return false, nil
+	}
+	if state.ConfirmedAt.IsZero() {
+		return true, nil
+	}
+	confirmedAt := state.ConfirmedAt
+	return true, &confirmedAt
+}
+
 type overviewStreamEmitVersion struct {
 	VoWiFiActive          bool
+	E911AddressConfigured bool
+	E911AddressConfirmed  string
 	LifecyclePhase        string
 	LifecycleReason       string
 	LocalPhone            string
@@ -747,6 +766,7 @@ type overviewStreamEmitVersion struct {
 func newOverviewStreamEmitVersion(item deviceMgmtOverviewLiteItem) overviewStreamEmitVersion {
 	v := overviewStreamEmitVersion{
 		VoWiFiActive:          item.VoWiFiActive,
+		E911AddressConfigured: item.E911AddressConfigured,
 		LifecyclePhase:        item.LifecyclePhase,
 		LifecycleReason:       item.LifecycleReason,
 		LocalPhone:            strings.TrimSpace(item.LocalPhone),
@@ -754,6 +774,9 @@ func newOverviewStreamEmitVersion(item deviceMgmtOverviewLiteItem) overviewStrea
 		IMSI:                  strings.TrimSpace(item.Modem.IMSI),
 		LebaraIdentityStatus:  item.LebaraIdentityStatus,
 		LebaraIdentityMessage: item.LebaraIdentityMessage,
+	}
+	if item.E911AddressConfirmedAt != nil {
+		v.E911AddressConfirmed = item.E911AddressConfirmedAt.UTC().Format(time.RFC3339Nano)
 	}
 	if item.VoWiFiRuntime != nil {
 		v.HasRuntime = true

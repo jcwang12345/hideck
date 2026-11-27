@@ -107,8 +107,9 @@ func (s *Service) newIncomingCall(incoming voicehost.IncomingCall, startedAt tim
 	}
 	return &activeCall{
 		view: view, record: record, incomingSDP: incoming.OfferSDP,
-		recordingBase: s.captureBase(incoming.DeviceID, startedAt),
-		terminalDone:  make(chan struct{}), finalizedDone: make(chan struct{}),
+		incomingTarget: incomingTarget{iccid: record.ICCID, callee: incoming.Callee},
+		recordingBase:  s.captureBase(incoming.DeviceID, startedAt),
+		terminalDone:   make(chan struct{}), finalizedDone: make(chan struct{}),
 	}
 }
 
@@ -293,10 +294,12 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	call.terminal, call.view.Status, call.record.Status = true, status, status
 	call.view.EndedAt, call.record.EndedAt = &endedAt, &endedAt
 	call.view.EndReason, call.record.EndReason = event.Reason, event.Reason
+	call.view.OutcomeKind, call.record.OutcomeKind = event.OutcomeKind, event.OutcomeKind
+	call.view.SIPCode, call.record.SIPCode = event.SIPCode, event.SIPCode
+	call.view.SIPReason, call.record.SIPReason = event.SIPReason, event.SIPReason
+	call.view.Terminator, call.record.Terminator = event.Terminator, event.Terminator
 	call.record.DurationSeconds = callDurationSeconds(call.record, endedAt)
-	if call.disconnectTimer != nil {
-		call.disconnectTimer.Stop()
-	}
+	call.cancelMediaDrop()
 	if call.autoAnswerTimer != nil {
 		call.autoAnswerTimer.Stop()
 		call.autoAnswerTimer = nil
@@ -328,6 +331,7 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	record := call.record
 	s.mu.RUnlock()
 	s.persist(record)
+	s.notifyTerminal(record)
 	s.publish("call_ended", call)
 	if s.notifier != nil {
 		go s.notifier.NotifyCallResult(deviceID, peer, direction, status, event.Reason, endedAt)
@@ -335,10 +339,19 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 }
 
 func terminalStatus(call *activeCall, event voicehost.CallEvent) string {
+	if event.OutcomeKind == "network_failed" && event.SIPCode >= 400 {
+		return StatusFailed
+	}
 	if call.view.AnsweredAt != nil || call.view.Status == StatusConnected {
 		return StatusCompleted
 	}
 	if call.view.Direction != "inbound" {
+		switch strings.ToLower(strings.TrimSpace(event.OutcomeKind)) {
+		case "declined", "remote_declined":
+			return StatusDeclined
+		case "busy":
+			return StatusBusy
+		}
 		return StatusFailed
 	}
 	if call.userRejected {

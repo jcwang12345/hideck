@@ -54,6 +54,12 @@ func (s *MediaSession) forwardBrowserRTP(track *webrtc.TrackRemote) {
 		}
 		packet.PayloadType = endpoint.PayloadType
 		packet.Timestamp = scaleTimestamp(packet.Timestamp, browserClockRate, endpoint.ClockRate)
+		// WebRTC header extensions belong to the browser leg.
+		packet.Extension = false
+		packet.ExtensionProfile = 0
+		packet.Extensions = nil
+		packet.Padding = false
+		packet.PaddingSize = 0
 		raw, err := packet.Marshal()
 		if err != nil {
 			continue

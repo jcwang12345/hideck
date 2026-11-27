@@ -2,11 +2,14 @@ package voice
 
 import (
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iniwex5/vowifi-go/internal/vowifi/events"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/imscore"
+	"github.com/iniwex5/vowifi-go/internal/vowifi/logging"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/voice/callstate"
 )
 
@@ -53,7 +56,7 @@ func (a *Agent) HandleInboundVoiceRequest(request imscore.InboundVoiceRequest) (
 	case "INVITE":
 		return a.handleInboundInvite(request, call)
 	case "BYE":
-		return a.handleInboundBye(call)
+		return a.handleInboundBye(request, call)
 	case "CANCEL":
 		return a.handleInboundCancel(request, call)
 	case "ACK":
@@ -164,6 +167,14 @@ func (a *Agent) beginInboundInvite(call *Call, request imscore.InboundVoiceReque
 		a.releaseInboundCall(call, err, false)
 		return 0, err
 	}
+	require := joinedRequestHeaders(request.Request, "Require")
+	logging.Info("IMS 来电已发送响铃响应",
+		"device", a.deviceID,
+		"status", 180,
+		"require_100rel", sipHeaderHasToken(require, "100rel"),
+		"supports_100rel", sipHeaderHasToken(request.Supported, "100rel"),
+		"require_precondition", sipHeaderHasToken(require, "precondition"),
+	)
 	call.markInboundPrepared()
 	if call.waitingIndication {
 		a.startTUECWTimer(call)
@@ -190,6 +201,7 @@ func (a *Agent) handleInboundCancel(request imscore.InboundVoiceRequest, call *C
 	if !inboundAlerting(call.CallState()) {
 		return voiceResult(481), nil
 	}
+	a.logInboundWithdrawal(request)
 	var cancelErr error
 	if request.Responder != nil {
 		cancelErr = request.Responder.Respond(imscore.InboundVoiceResponse{
@@ -200,6 +212,43 @@ func (a *Agent) handleInboundCancel(request imscore.InboundVoiceRequest, call *C
 	clientErr := a.sendClientCancel(call)
 	a.releaseInboundCall(call, errors.New("voice: call canceled by IMS"), true)
 	return voiceResult(0), errors.Join(cancelErr, inviteErr, clientErr)
+}
+
+var withdrawalCause = regexp.MustCompile(`(?i)(?:^|,)\s*(SIP|Q\.850)\s*;\s*cause\s*=\s*(\d{1,3})\b`)
+var sipFailureAtStart = regexp.MustCompile(`(?i)^\s*SIP\s*;\s*cause\s*=\s*([456]\d\d)\s*(?:[;,]|$)`)
+
+func remoteByeFailure(reason string) (int, string) {
+	match := sipFailureAtStart.FindStringSubmatch(reason)
+	if len(match) != 2 {
+		return 0, ""
+	}
+	status, _ := strconv.Atoi(match[1])
+	if status == 503 && strings.Contains(strings.ToLower(reason), "sip sdp protocol error") {
+		return status, "SIP SDP Protocol Error"
+	}
+	return status, imscore.SIPStatusText(status)
+}
+
+func inboundWithdrawalCauses(reason string) []string {
+	var causes []string
+	for _, match := range withdrawalCause.FindAllStringSubmatch(reason, -1) {
+		protocol := strings.ToUpper(match[1])
+		code, _ := strconv.Atoi(match[2])
+		if (protocol == "SIP" && code >= 100 && code <= 699) || (protocol == "Q.850" && code <= 127) {
+			causes = append(causes, protocol+"/"+match[2])
+		}
+	}
+	return causes
+}
+
+func (a *Agent) logInboundWithdrawal(request imscore.InboundVoiceRequest) {
+	reason := joinedRequestHeaders(request.Request, "Reason")
+	logging.Info("IMS 来电撤回",
+		"device", a.deviceID,
+		"method", strings.ToUpper(strings.TrimSpace(request.Method)),
+		"reason_present", reason != "",
+		"causes", inboundWithdrawalCauses(reason),
+	)
 }
 
 func (a *Agent) handleInboundUpdate(request imscore.InboundVoiceRequest, call *Call) (imscore.InboundVoiceResult, error) {

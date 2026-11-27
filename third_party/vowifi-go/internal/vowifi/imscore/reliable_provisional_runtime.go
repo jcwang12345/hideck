@@ -32,10 +32,16 @@ func (s *Service) SendReliableProvisionalPRACK(
 	if err != nil {
 		return err
 	}
-	_, err = s.sendDialogRequestByMode(ctx, dialog, request, imsendpoint.DialogRequestOptions{
+	response, err := s.sendDialogRequestByMode(ctx, dialog, request, imsendpoint.DialogRequestOptions{
 		Timeout: int64(reliableProvisionalTimeout),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("PRACK rejected: %d %s", response.StatusCode, response.Reason)
+	}
+	return nil
 }
 
 // SendReliableProvisionalPRACKForCurrentDevice retains the device-implicit API.
@@ -120,9 +126,15 @@ func buildReliableProvisionalPRACKRequest(
 	if err != nil {
 		return nil, err
 	}
-	return sipkit.BuildMinimalDialogRequest(sip.PRACK, recipient, sipkit.DialogRequestOptions{
+	requestOptions := sipkit.DialogRequestOptions{
 		Headers: []sip.Header{sip.NewHeader("RAck", rack)},
-	})
+	}
+	if len(options.EarlySessionAnswer) > 0 {
+		requestOptions.Headers = append(requestOptions.Headers, sip.NewHeader("Content-Disposition", "early-session"))
+		requestOptions.ContentType = "application/sdp"
+		requestOptions.Body = options.EarlySessionAnswer
+	}
+	return sipkit.BuildMinimalDialogRequest(sip.PRACK, recipient, requestOptions)
 }
 
 func reliableProvisionalRAck(

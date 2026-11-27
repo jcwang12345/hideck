@@ -696,6 +696,7 @@ func TestPhoneDevicesReportsCellularIMSAvailability(t *testing.T) {
 	}
 	s := &Server{pool: pool, phone: &phone.Service{}}
 	r := gin.New()
+	r.Use(smsAdminTestMiddleware())
 	r.GET("/api/phone/devices", s.handlePhoneDevices)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/phone/devices", nil))

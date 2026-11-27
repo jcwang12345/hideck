@@ -39,6 +39,34 @@ export type PhoneDevice = {
   lebara_identity_iccid?: string
 }
 
+export type PhoneNumberPoolMember = {
+  id?: string
+  enabled?: boolean
+  status?: string
+  number?: {
+    id?: string
+    e164?: string
+    display_number?: string
+    status?: string
+  }
+}
+
+export type PhoneNumberPool = {
+  id: string
+  name: string
+  description?: string
+  status?: string
+  enabled?: boolean
+  member_count: number
+  available_count: number
+  occupied_count: number
+  authorized_user_count?: number
+  phone_region?: string
+  phone_country_code?: number
+  members?: PhoneNumberPoolMember[]
+  updated_at?: string
+}
+
 export type PhoneCall = {
   call_id: string
   device_id: string
@@ -54,12 +82,38 @@ export type PhoneCall = {
   recording_error?: string
   read_only: boolean
   held?: boolean
+  user_id?: string
+  pool_id?: string
+  pool_name?: string
+  source_number?: string
+  local_number?: string
+}
+
+export type PhoneCallRequestResult = {
+  request: {
+    id: string
+    pool_id: string
+    state: string
+    failure_code?: string
+    failure_reason?: string
+  }
+  lease: {
+    id: string
+    pool_id: string
+    state: string
+    device_id?: string
+    number_id?: string
+  }
+  call: PhoneCall
 }
 
 export type PhoneRecord = {
   id: number
   call_id: string
   device_id: string
+  user_id?: string
+  pool_id?: string
+  source_number?: string
   direction: 'inbound' | 'outbound'
   peer: string
   status: string
@@ -71,7 +125,11 @@ export type PhoneRecord = {
   codec?: string
   recording_name?: string
   recording_error?: string
+  billing?: import('./billing').CallBilling
 }
+
+export type BoundDialLine = { id: string; number: string; label?: string }
+export type PhoneDispatchStatus = { authorized: boolean; managed?: boolean; lines?: BoundDialLine[] }
 
 export type PhoneEvent = {
   id: number
@@ -87,6 +145,16 @@ function leaseHeaders(lease: string) {
 const MEDIA_RELEASE_TIMEOUT_MS = 5_000
 
 export const phoneService = {
+  async numberPools() {
+    const payload = (await api.get<{ number_pools?: PhoneNumberPool[] }>('/number-pools')).data
+    if (!Array.isArray(payload?.number_pools)) throw new Error('号码池响应格式无效')
+    return payload.number_pools
+  },
+
+  async dispatchStatus() {
+    return (await api.get<PhoneDispatchStatus>('/phone/dispatch-status')).data
+  },
+
   async devices(signal?: AbortSignal) {
     return (await api.get<{ devices: PhoneDevice[] }>('/phone/devices', { signal })).data.devices
   },
@@ -122,16 +190,23 @@ export const phoneService = {
     }, { headers: leaseHeaders(lease) })).data
   },
 
+  async requestCall(poolId: string, callee: string, mediaId: string, lease: string, numberId = '') {
+    return (await api.post<PhoneCallRequestResult>('/phone/call-requests', {
+      pool_id: poolId || undefined,
+      number_id: numberId || undefined,
+      callee,
+      media_id: mediaId
+    }, { headers: leaseHeaders(lease) })).data
+  },
+
   async answer(callId: string, mediaId: string, lease: string) {
     return (await api.post<PhoneCall>(`/phone/calls/${encodeURIComponent(callId)}/answer`, {
       media_id: mediaId
     }, { headers: leaseHeaders(lease) })).data
   },
 
-  async reject(callId: string, mediaId: string, lease: string) {
-    await api.post(`/phone/calls/${encodeURIComponent(callId)}/reject`, {
-      media_id: mediaId
-    }, { headers: leaseHeaders(lease) })
+  async reject(callId: string) {
+    await api.post(`/phone/calls/${encodeURIComponent(callId)}/reject`, {})
   },
 
   async hangup(callId: string, lease: string) {

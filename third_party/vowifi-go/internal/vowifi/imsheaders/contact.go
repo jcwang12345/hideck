@@ -7,7 +7,10 @@ import (
 	"strings"
 )
 
-const defaultICSIRef = "urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel," +
+// MMTelICSIRef is the percent-encoded multimedia telephony service identifier.
+const MMTelICSIRef = "urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"
+
+const defaultICSIRef = MMTelICSIRef + "," +
 	"urn%3Aurn-7%3A3gpp-service.ims.icsi.oma.cpm.msg," +
 	"urn%3Aurn-7%3A3gpp-service.ims.icsi.oma.cpm.sms"
 

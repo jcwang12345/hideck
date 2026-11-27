@@ -2,9 +2,11 @@ package websheet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
@@ -60,6 +62,71 @@ func TestInfoEmbedURLCarriesSessionAccessToken(t *testing.T) {
 	if err := s.Authorize(missingReq); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("Authorize(missing token) error=%v, want ErrUnauthorized", err)
 	}
+
+	bootstrapRec := httptest.NewRecorder()
+	if err := s.ServeBootstrap(bootstrapRec, validReq); err != nil {
+		t.Fatal(err)
+	}
+	cookies := bootstrapRec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("bootstrap cookies=%v, want one path-scoped authorization cookie", cookies)
+	}
+	cookie := cookies[0]
+	if cookie.Name != s.browserCookieName() || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("bootstrap cookie flags=%+v", cookie)
+	}
+	wantPath := s.basePath + "/" + url.PathEscape(s.id) + "/"
+	if cookie.Path != wantPath {
+		t.Fatalf("bootstrap cookie path=%q want %q", cookie.Path, wantPath)
+	}
+	cookieReq := httptest.NewRequest(http.MethodGet, wantPath+"proxy/https/example.com/logo.svg", nil)
+	cookieReq.AddCookie(cookie)
+	if err := s.Authorize(cookieReq); err != nil {
+		t.Fatalf("Authorize(path-scoped cookie) error=%v", err)
+	}
+}
+
+func TestSessionOwnerAuthorization(t *testing.T) {
+	b := New(Config{})
+	session, err := b.Create(context.Background(), Request{
+		URL:         "https://203.0.113.10/",
+		OwnerUserID: " owner-user ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name          string
+		userID        string
+		administrator bool
+		wantErr       error
+	}{
+		{name: "owner", userID: "owner-user"},
+		{name: "trimmed owner", userID: " owner-user "},
+		{name: "different user", userID: "other-user", wantErr: ErrUnauthorized},
+		{name: "missing user", wantErr: ErrUnauthorized},
+		{name: "administrator", userID: "other-user", administrator: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := session.AuthorizeOwner(test.userID, test.administrator)
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("AuthorizeOwner(%q, %v) error=%v want %v", test.userID, test.administrator, err, test.wantErr)
+			}
+		})
+	}
+
+	unowned, err := b.Create(context.Background(), Request{URL: "https://203.0.113.11/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unowned.AuthorizeOwner("member-user", false); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("unowned session member authorization error=%v, want ErrUnauthorized", err)
+	}
+	if err := unowned.AuthorizeOwner("admin-user", true); err != nil {
+		t.Fatalf("unowned session administrator authorization error=%v", err)
+	}
 }
 
 func TestPostBootstrapProxiesRawUserDataBody(t *testing.T) {
@@ -104,6 +171,253 @@ func TestPostBootstrapProxiesRawUserDataBody(t *testing.T) {
 	if gotContentType != "application/x-www-form-urlencoded" {
 		t.Fatalf("Content-Type=%q want application/x-www-form-urlencoded", gotContentType)
 	}
+}
+
+func TestIOSSafariProfileNormalizesBootstrapRequest(t *testing.T) {
+	var gotHeader http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<!doctype html><html><body>address form</body></html>")
+	}))
+	defer upstream.Close()
+
+	b := New(Config{AllowPrivateHosts: true})
+	s, err := b.Create(context.Background(), Request{
+		URL:           upstream.URL + "/e911",
+		UserData:      "signed=payload",
+		ContentType:   "application/x-www-form-urlencoded",
+		HeaderProfile: HeaderProfileIOSSafari,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bootstrapReq := httptest.NewRequest(http.MethodGet, s.Info().EmbedURL, nil)
+	bootstrapRec := httptest.NewRecorder()
+	if err := s.ServeBootstrap(bootstrapRec, bootstrapReq); err != nil {
+		t.Fatal(err)
+	}
+	action := extractFormAction(t, bootstrapRec.Body.String())
+
+	proxyReq := httptest.NewRequest(http.MethodPost, action, nil)
+	proxyReq.Header.Set("User-Agent", "Mozilla/5.0 Chrome/131.0")
+	proxyReq.Header.Set("Sec-CH-UA", `"Chromium";v="131"`)
+	proxyReq.Header.Set("Sec-CH-UA-Platform", `"macOS"`)
+	proxyReq.Header.Set("Priority", "u=0, i")
+	proxyReq.Header.Set("Upgrade-Insecure-Requests", "1")
+	proxyReq.Header.Set("DNT", "1")
+	proxyReq.Header.Set("Sec-GPC", "1")
+	proxyReq.Header.Set("X-Browser-Only", "chrome")
+	proxyReq.Header.Set("Content-Type", "application/json")
+	proxyReq.Header.Set("Origin", "https://hideck.example")
+	proxyRec := httptest.NewRecorder()
+	if err := s.Proxy(proxyRec, proxyReq); err != nil {
+		t.Fatal(err)
+	}
+
+	if gotHeader.Get("User-Agent") != iosSafariUserAgent {
+		t.Fatalf("User-Agent=%q", gotHeader.Get("User-Agent"))
+	}
+	if gotHeader.Get("Sec-CH-UA") != "" || gotHeader.Get("Sec-CH-UA-Platform") != "" {
+		t.Fatalf("client hints leaked upstream: %v", gotHeader)
+	}
+	for _, key := range []string{"Priority", "Upgrade-Insecure-Requests", "DNT", "Sec-GPC", "X-Browser-Only"} {
+		if value := gotHeader.Get(key); value != "" {
+			t.Fatalf("bootstrap browser header %s leaked upstream: %q", key, value)
+		}
+	}
+	if gotHeader.Get("Origin") != "" || gotHeader.Get("Referer") != "" {
+		t.Fatalf("bootstrap forged origin headers: origin=%q referer=%q", gotHeader.Get("Origin"), gotHeader.Get("Referer"))
+	}
+	if gotHeader.Get("Content-Type") != "application/x-www-form-urlencoded" {
+		t.Fatalf("Content-Type=%q", gotHeader.Get("Content-Type"))
+	}
+}
+
+func TestSecondHopPreservesFormLengthAndDoesNotInventContentType(t *testing.T) {
+	type observedRequest struct {
+		method        string
+		body          string
+		contentType   string
+		contentLength int64
+		transfer      []string
+		referer       string
+		origin        string
+		priority      string
+	}
+	requests := make(chan observedRequest, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests <- observedRequest{
+			method:        r.Method,
+			body:          string(body),
+			contentType:   r.Header.Get("Content-Type"),
+			contentLength: r.ContentLength,
+			transfer:      append([]string(nil), r.TransferEncoding...),
+			referer:       r.Referer(),
+			origin:        r.Header.Get("Origin"),
+			priority:      r.Header.Get("Priority"),
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+
+	b := New(Config{AllowPrivateHosts: true})
+	s, err := b.Create(context.Background(), Request{
+		URL:           upstream.URL + "/bootstrap",
+		UserData:      "signed=payload",
+		ContentType:   "application/x-www-form-urlencoded",
+		HeaderProfile: HeaderProfileIOSSafari,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.SplitN(s.Info().EmbedURL, "token=", 2)[1]
+
+	getReq := httptest.NewRequest(http.MethodGet, s.proxyURL(upstream.URL+"/asset.js", token), nil)
+	getReq.Header.Set("Referer", "https://hideck.example"+s.proxyURL(upstream.URL+"/address", token))
+	getReq.Header.Set("Priority", "u=1")
+	getRec := httptest.NewRecorder()
+	if err := s.Proxy(getRec, getReq); err != nil {
+		t.Fatal(err)
+	}
+	gotGET := <-requests
+	if gotGET.contentType != "" {
+		t.Fatalf("second-hop GET Content-Type=%q, want empty", gotGET.contentType)
+	}
+	if gotGET.referer != upstream.URL+"/address" {
+		t.Fatalf("second-hop GET Referer=%q want %q", gotGET.referer, upstream.URL+"/address")
+	}
+	if gotGET.priority != "" {
+		t.Fatalf("second-hop GET leaked browser Priority=%q", gotGET.priority)
+	}
+
+	body := "street=1+Main+St&city=Seattle"
+	postReq := httptest.NewRequest(http.MethodPost, s.proxyURL(upstream.URL+"/submit", token), strings.NewReader(body))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Referer", "https://hideck.example"+s.proxyURL(upstream.URL+"/address", token))
+	postRec := httptest.NewRecorder()
+	if err := s.Proxy(postRec, postReq); err != nil {
+		t.Fatal(err)
+	}
+	gotPOST := <-requests
+	if gotPOST.body != body {
+		t.Fatalf("second-hop POST body=%q want %q", gotPOST.body, body)
+	}
+	if gotPOST.contentLength != int64(len(body)) {
+		t.Fatalf("second-hop POST ContentLength=%d want %d", gotPOST.contentLength, len(body))
+	}
+	if len(gotPOST.transfer) != 0 {
+		t.Fatalf("second-hop POST Transfer-Encoding=%v, want none", gotPOST.transfer)
+	}
+	if gotPOST.contentType != "application/x-www-form-urlencoded" {
+		t.Fatalf("second-hop POST Content-Type=%q", gotPOST.contentType)
+	}
+	if gotPOST.referer != upstream.URL+"/address" {
+		t.Fatalf("second-hop POST Referer=%q want %q", gotPOST.referer, upstream.URL+"/address")
+	}
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPOST.origin != targetOrigin(upstreamURL) {
+		t.Fatalf("second-hop POST Origin=%q want %q", gotPOST.origin, targetOrigin(upstreamURL))
+	}
+}
+
+func TestSeedCookieJarPreservesDomainScope(t *testing.T) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = seedCookieJar(jar, []CookieSeed{
+		{SourceURL: "https://ts43.eas3.msg.t-mobile.com/ts43", SetCookie: "shared=ready; Domain=.t-mobile.com; Path=/; Secure; HttpOnly"},
+		{SourceURL: "https://ts43.eas3.msg.t-mobile.com/ts43", SetCookie: "host_only=private; Path=/; Secure; HttpOnly"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := jar.Cookies(mustURL(t, "https://ke911.t-mobile.com/e911-ui-entrypoint/e911address.do"))
+	values := make(map[string]string, len(cookies))
+	for _, cookie := range cookies {
+		values[cookie.Name] = cookie.Value
+	}
+	if values["shared"] != "ready" {
+		t.Fatalf("domain cookie missing: %v", values)
+	}
+	if _, ok := values["host_only"]; ok {
+		t.Fatalf("host-only cookie crossed subdomains: %v", values)
+	}
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
+
+func TestRequestTransportPersistsAcrossRedirectsAndCookies(t *testing.T) {
+	var cookieSeen bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			http.SetCookie(w, &http.Cookie{Name: "carrier_session", Value: "ready", Path: "/"})
+			http.Redirect(w, r, "/address", http.StatusFound)
+		case "/address":
+			cookie, err := r.Cookie("carrier_session")
+			cookieSeen = err == nil && cookie.Value == "ready"
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><html><body>address form</body></html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	transport := &countingRoundTripper{base: http.DefaultTransport}
+	b := New(Config{AllowPrivateHosts: true})
+	s, err := b.Create(context.Background(), Request{
+		URL:       upstream.URL + "/start",
+		Transport: transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bootstrapReq := httptest.NewRequest(http.MethodGet, s.Info().EmbedURL, nil)
+	bootstrapRec := httptest.NewRecorder()
+	if err := s.ServeBootstrap(bootstrapRec, bootstrapReq); err != nil {
+		t.Fatal(err)
+	}
+	proxyReq := httptest.NewRequest(http.MethodGet, bootstrapRec.Header().Get("Location"), nil)
+	proxyRec := httptest.NewRecorder()
+	if err := s.Proxy(proxyRec, proxyReq); err != nil {
+		t.Fatal(err)
+	}
+	if proxyRec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", proxyRec.Code, proxyRec.Body.String())
+	}
+	if transport.calls != 2 {
+		t.Fatalf("transport calls=%d, want initial request plus redirect", transport.calls)
+	}
+	if !cookieSeen {
+		t.Fatal("carrier redirect did not retain the websheet cookie")
+	}
+}
+
+type countingRoundTripper struct {
+	base  http.RoundTripper
+	calls int
+}
+
+func (t *countingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.calls++
+	return t.base.RoundTrip(req)
 }
 
 func TestRewriteHTMLKeepsProxyURLsRelativeToBrowserOrigin(t *testing.T) {
@@ -180,6 +494,30 @@ func TestBridgeDetectsATTAddressValidationOnlyForMutationResponses(t *testing.T)
 		if !strings.Contains(script, marker) {
 			t.Fatalf("bridge script missing %q: %s", marker, script)
 		}
+	}
+}
+
+func TestSessionMetadataIsServerSideAndNormalized(t *testing.T) {
+	b := New(Config{AllowPrivateHosts: true})
+	s, err := b.Create(context.Background(), Request{
+		URL:      "https://203.0.113.10/start",
+		Metadata: map[string]string{" e911_iccid ": " 89010001 ", "empty": " "},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Metadata("e911_iccid"); got != "89010001" {
+		t.Fatalf("Metadata()=%q want 89010001", got)
+	}
+	if got := s.Metadata("empty"); got != "" {
+		t.Fatalf("empty metadata=%q want empty", got)
+	}
+	encoded, err := json.Marshal(s.Info())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "89010001") {
+		t.Fatalf("Info leaked server-side metadata: %s", encoded)
 	}
 }
 

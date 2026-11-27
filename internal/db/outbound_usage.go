@@ -4,18 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/yibaiba/hideck/internal/outbound"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-// One bounded rolling history per SIM and traffic kind; no phone numbers or
-// message contents are stored. ICCID survives modem/mode changes and restarts.
+// One bounded usage history per SIM or hashed source number. The iccid column
+// retains its original name so older databases can be read without a rewrite.
 type OutboundUsage struct {
-	ICCID  string           `gorm:"column:iccid;primaryKey"`
-	Kind   string           `gorm:"primaryKey"`
-	Events []outbound.Event `gorm:"serializer:json"`
+	ICCID      string           `gorm:"column:iccid;primaryKey"`
+	Kind       string           `gorm:"primaryKey"`
+	Events     []outbound.Event `gorm:"serializer:json"`
+	LegacySIMs []string         `gorm:"serializer:json"`
 }
 
 type OutboundUsageStore struct{ db *gorm.DB }
@@ -37,6 +39,15 @@ func (s *OutboundUsageStore) Update(ctx context.Context, key outbound.Key, apply
 		}
 		if err := tx.Where("iccid = ? AND kind = ?", key.ICCID, key.Kind).First(&row).Error; err != nil {
 			return err
+		}
+		if key.LegacyICCID != "" && !slices.Contains(row.LegacySIMs, key.LegacyICCID) {
+			var legacy OutboundUsage
+			err := tx.Where("iccid = ? AND kind = ?", key.LegacyICCID, key.Kind).Take(&legacy).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			row.Events = append(row.Events, legacy.Events...)
+			row.LegacySIMs = append(row.LegacySIMs, key.LegacyICCID)
 		}
 		events, err := apply(row.Events)
 		if err != nil {

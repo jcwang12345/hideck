@@ -105,6 +105,24 @@ test('removes an incoming call even when call_ended still says ringing', () => {
   assert.equal(store.calls.length, 0)
 })
 
+test('shared inbound call disappears when another user takes it without changing the local call', () => {
+  setActivePinia(createPinia())
+  const store = usePhoneStore()
+  store.mediaId = 'mine'
+  store.lease = 'lease'
+  store.handleEvent(event(1, call('mine')))
+  store.handleEvent({
+    ...event(2, call('', { call_id: 'ringing', status: 'ringing', direction: 'inbound' })),
+    type: 'incoming_call'
+  })
+  assert.equal(store.pendingIncoming?.call_id, 'ringing')
+  assert.equal(store.currentCall?.media_id, 'mine')
+  store.handleEvent({ ...event(3, call('', { call_id: 'ringing', status: 'completed' })), type: 'call_removed' })
+  assert.equal(store.pendingIncoming, undefined)
+  assert.equal(store.currentCall?.media_id, 'mine')
+  assert.equal(store.lease, 'lease')
+})
+
 test('applies call_ended after the event stream restarts with lower ids', () => {
   setActivePinia(createPinia())
   const store = usePhoneStore()

@@ -100,7 +100,10 @@ func TestFailedPortSTimeoutValidationStopsAwaitingPeer(t *testing.T) {
 }
 
 func TestPortSTimeoutFailoverIsCarrierAndErrorScoped(t *testing.T) {
-	for _, preset := range []string{vodafoneUKCarrierPresetID, "2degrees_nz", "ctexcel", ""} {
+	for _, preset := range []string{
+		vodafoneUKCarrierPresetID,
+		"2degrees_nz", "ctexcel", "",
+	} {
 		for _, closeErr := range []error{syscall.ETIMEDOUT, io.EOF, os.ErrDeadlineExceeded, syscall.ECONNRESET} {
 			t.Run(preset+"/"+closeErr.Error(), func(t *testing.T) {
 				s := newPortSTimeoutTestService(t)
@@ -118,6 +121,87 @@ func TestPortSTimeoutFailoverIsCarrierAndErrorScoped(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATTLongIdlePortSResetKeepsOnDemandPolicy(t *testing.T) {
+	s := newPortSTimeoutTestService(t)
+	s.cfg.CarrierPresetID = attCarrierPresetID
+	now := time.Now()
+	s.portSSessionMu.Lock()
+	s.portSSession.openedAt = now.Add(-31 * time.Minute)
+	s.portSSession.closedAt = now
+	s.portSSession.lastInboundAt = now.Add(-30 * time.Minute)
+	s.portSSession.lastCloseKind = portSClosePeerReset
+	policy, enabled := s.validatedPortSFailurePolicy(portSPeerResetFailure)
+	s.portSSessionMu.Unlock()
+	if enabled || policy != "" {
+		t.Fatalf("long-idle AT&T reset policy = %q enabled=%t, want on-demand handling", policy, enabled)
+	}
+}
+
+func TestATTShortIdlePortSResetKeepsOnDemandPolicyWithoutInboundSIP(t *testing.T) {
+	s := newPortSTimeoutTestService(t)
+	s.cfg.CarrierPresetID = attCarrierPresetID
+	now := time.Now()
+	s.portSSessionMu.Lock()
+	s.portSSession.openedAt = now.Add(-45 * time.Second)
+	s.portSSession.closedAt = now
+	s.portSSession.lastCloseKind = portSClosePeerReset
+	policy, enabled := s.validatedPortSFailurePolicy(portSPeerResetFailure)
+	s.portSSessionMu.Unlock()
+	if enabled || policy != "" {
+		t.Fatalf("short-idle AT&T reset policy = %q enabled=%t, want on-demand handling", policy, enabled)
+	}
+}
+
+func TestATTSetupTimePortSResetKeepsOnDemandPolicy(t *testing.T) {
+	s := newPortSTimeoutTestService(t)
+	s.cfg.CarrierPresetID = attCarrierPresetID
+	now := time.Now()
+	s.portSSessionMu.Lock()
+	s.portSSession.openedAt = now.Add(-5 * time.Second)
+	s.portSSession.closedAt = now
+	s.portSSession.lastCloseKind = portSClosePeerReset
+	policy, enabled := s.validatedPortSFailurePolicy(portSPeerResetFailure)
+	s.portSSessionMu.Unlock()
+	if enabled || policy != "" {
+		t.Fatalf("setup-time AT&T reset policy = %q enabled=%t, want on-demand handling", policy, enabled)
+	}
+}
+
+func TestATTProtectedPortSFailuresNeverSelectPCSCFFailover(t *testing.T) {
+	for _, preset := range []string{attCarrierPresetID, lycaMobileATTCarrierPresetID} {
+		for _, closeErr := range []error{io.EOF, syscall.ECONNRESET, syscall.ETIMEDOUT} {
+			t.Run(preset+"/"+closeErr.Error(), func(t *testing.T) {
+				s := newPortSTimeoutTestService(t)
+				s.cfg.CarrierPresetID = preset
+				closeTestPortS(t, s, closeErr)
+				s.handleProtectedServerPushClosed()
+				if timer := stopTestPortSWatch(s); timer != nil {
+					t.Fatal("AT&T protected server flow close scheduled REGISTER recovery")
+				}
+				if pending := s.pendingPortSTimeoutFailover(); pending.registrar != "" {
+					t.Fatalf("AT&T protected server flow close selected P-CSCF failover: %+v", pending)
+				}
+			})
+		}
+	}
+}
+
+func TestATTEstablishedPortSTimeoutKeepsOnDemandPolicy(t *testing.T) {
+	s := newPortSTimeoutTestService(t)
+	s.cfg.CarrierPresetID = attCarrierPresetID
+	now := time.Now()
+	s.portSSessionMu.Lock()
+	s.portSSession.openedAt = now.Add(-2 * time.Minute)
+	s.portSSession.closedAt = now
+	s.portSSession.lastInboundAt = now.Add(-time.Minute)
+	s.portSSession.lastCloseKind = portSCloseTimeout
+	policy, enabled := s.validatedPortSFailurePolicy(portSTransportTimeoutFailure)
+	s.portSSessionMu.Unlock()
+	if enabled || policy != "" {
+		t.Fatalf("established AT&T timeout policy = %q enabled=%t, want on-demand handling", policy, enabled)
 	}
 }
 

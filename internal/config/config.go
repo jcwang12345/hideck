@@ -202,6 +202,7 @@ type ServerConfig struct {
 	HTTPSPort        string   `mapstructure:"https_port"`
 	WebRTCUDPAddress string   `mapstructure:"webrtc_udp_address"`
 	WebRTCPublicHost string   `mapstructure:"webrtc_public_host"`
+	WebRTCPublicPort int      `mapstructure:"webrtc_public_port"`
 	TLSCertFile      string   `mapstructure:"tls_cert_file"`
 	TLSKeyFile       string   `mapstructure:"tls_key_file"`
 	TLSDataDir       string   `mapstructure:"tls_data_dir"`
@@ -419,6 +420,7 @@ func Load(path string) (*Config, error) {
 	viper.SetDefault("server.https_port", 7576)
 	viper.SetDefault("server.webrtc_udp_address", ":7580")
 	viper.SetDefault("server.webrtc_public_host", "")
+	viper.SetDefault("server.webrtc_public_port", 0)
 	viper.SetDefault("server.tls_data_dir", "data/tls")
 	viper.SetDefault("vowifi.enabled", false)
 	viper.SetDefault("vowifi.mode", "vowifi")
@@ -454,6 +456,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Server.HTTPSPort != "" && !strings.Contains(cfg.Server.HTTPSPort, ":") {
 		cfg.Server.HTTPSPort = ":" + cfg.Server.HTTPSPort
+	}
+	if cfg.Server.WebRTCPublicPort < 0 || cfg.Server.WebRTCPublicPort > 65535 {
+		return nil, fmt.Errorf("server.webrtc_public_port must be between 0 and 65535")
 	}
 	return &cfg, nil
 }

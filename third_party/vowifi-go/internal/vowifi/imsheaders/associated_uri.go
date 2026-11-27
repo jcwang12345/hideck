@@ -8,6 +8,7 @@ import (
 var (
 	associatedTelPattern = regexp.MustCompile(`<tel:([^>]+)>`)
 	associatedSIPPattern = regexp.MustCompile(`<sip:([^@>]+)@([^>]+)>`)
+	internationalNumber  = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
 )
 
 // PickAssociatedMSISDN selects the preferred identity from a complete
@@ -93,7 +94,7 @@ func ExtractPhoneFromAssociatedMSISDN(value string) string {
 		value = value[:separator]
 	}
 	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, "+") {
+	if internationalNumber.MatchString(value) {
 		return value
 	}
 	return ""

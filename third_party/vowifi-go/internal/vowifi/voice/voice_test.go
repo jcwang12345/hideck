@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emiago/sipgo/sip"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/events"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/imscore"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/voice/callstate"
@@ -614,6 +615,36 @@ func TestBuildIMSInvitePrivacyIDWhenOIREnabled(t *testing.T) {
 	}
 }
 
+func TestOutboundInvitePreservesQuotedMMTelContactOnWire(t *testing.T) {
+	contacts := make(chan string, 1)
+	registrar := startScriptedVoiceRegistrar(t, func(request string) (int, string, string) {
+		if strings.HasPrefix(request, "INVITE ") {
+			select {
+			case contacts <- voiceTestHeader(request, "Contact"):
+			default:
+			}
+			return 486, "To: <sip:callee@ims.example.com>;tag=remote\r\n", ""
+		}
+		return 200, "", ""
+	})
+	agent := newVoiceTestAgent(t, registrar)
+	if err := agent.StartCurrent(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Stop() })
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, _ = agent.DialContext(ctx, "+15550000001")
+	select {
+	case contact := <-contacts:
+		if !strings.Contains(contact, `;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"`) {
+			t.Fatalf("INVITE Contact lost its quoted MMTel value: %q", contact)
+		}
+	case <-ctx.Done():
+		t.Fatal("registrar did not receive the INVITE")
+	}
+}
+
 func TestBuildIMSInviteMatchesRegisteredCarrierProfile(t *testing.T) {
 	agent := &Agent{}
 	call := NewCall(agent, callstate.DirectionOutbound, "vohive-test", "+447942985429")
@@ -712,11 +743,35 @@ func TestBuildIMSCalledPartyURIUsesAssociatedPublicDomain(t *testing.T) {
 
 func TestBuildIMSCalledPartyURIAddsPhoneContextForLocalNumber(t *testing.T) {
 	got := buildIMSCalledPartyURI(
-		"191", "sip:+447840844894@ims.mnc015.mcc234.3gppnetwork.org", "ims.mnc015.mcc234.3gppnetwork.org",
+		"01112345678", "sip:+601100000001@yes.my", "ims.mnc152.mcc502.3gppnetwork.org",
 	)
-	want := "sip:191@ims.mnc015.mcc234.3gppnetwork.org;user=phone;phone-context=ims.mnc015.mcc234.3gppnetwork.org"
+	want := "sip:01112345678;phone-context=ims.mnc152.mcc502.3gppnetwork.org@yes.my;user=phone"
 	if got != want {
 		t.Fatalf("local called party URI = %q, want %q", got, want)
+	}
+}
+
+func TestBuildIMSInvitePreservesLocalNumberPhoneContext(t *testing.T) {
+	agent := newTestAgent(t)
+	call := NewCall(agent, callstate.DirectionOutbound, "local-number-call", "01112345678")
+	if err := agent.prepareVoiceDialog(call, call.Peer()); err != nil {
+		t.Fatal(err)
+	}
+	invite := BuildIMSInvite(agent, call)
+	message, err := sip.NewParser().ParseSIP([]byte(invite))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := message.(*sip.Request)
+	const wantUser = "01112345678;phone-context=ims.example.com"
+	if request.Recipient.User != wantUser || request.To().Address.User != wantUser {
+		t.Fatalf("INVITE Request-URI %s or To %s lost phone context", request.Recipient.String(), request.To())
+	}
+	if value, _ := request.Recipient.UriParams.Get("user"); value != "phone" {
+		t.Fatalf("INVITE Request-URI user parameter = %q, want phone", value)
+	}
+	if kind := inviteRequestURIUserKind(invite); kind != "digits" {
+		t.Fatalf("INVITE request URI user kind = %q, want digits", kind)
 	}
 }
 
@@ -725,11 +780,11 @@ func TestBuildIMSByeUsesLearnedContactAndRecordRoute(t *testing.T) {
 	call := NewCall(agent, callstate.DirectionOutbound, "bye-dialog", "+447700900001")
 	call.setVoiceDialog(&voiceSIPDialog{
 		localURI: "sip:local@ims.example", remoteURI: "sip:+447700900001@ims.example;user=phone",
-		remoteTarget: "sip:+447700900001@ims.example;user=phone",
+		remoteTarget:  "sip:+447700900001@ims.example;user=phone",
 		contactHeader: "<sip:local@192.0.2.10:48554;ob>",
-		localAddress: "192.0.2.10:50309", transport: "tcp",
+		localAddress:  "192.0.2.10:50309", transport: "tcp",
 		serviceRoute: []string{"<sip:orig@scscf.ims.example;lr>"},
-		localTag: "local-tag", cseq: 1, inviteCSeq: 1,
+		localTag:     "local-tag", cseq: 1, inviteCSeq: 1,
 	})
 	call.learnVoiceDialog(imscore.SIPResponse{
 		Headers: map[string]string{

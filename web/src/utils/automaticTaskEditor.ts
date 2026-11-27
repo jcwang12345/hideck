@@ -17,7 +17,7 @@ export function defaultAutomaticTaskInput(
     .join('-')
   return {
     name: '', enabled: true, device_id: '', profile_iccid: '', profile_aid: '',
-    task_type: 'sms', environment: 'vowifi', interval_days: 1,
+    task_type: 'sms', environment: 'vowifi', trigger: '', trigger_pool_id: '', interval_days: 1,
     start_date: localDate, run_time: '09:00', timezone,
     payload: { phone: '', message: '', hold_seconds: 10 }, retry_count: 0, notify: true
   }
@@ -28,6 +28,7 @@ export function automaticTaskToInput(task: Readonly<AutomaticTask>): AutomaticTa
     name: task.name, enabled: task.enabled, device_id: task.device_id,
     profile_iccid: task.profile_iccid, profile_aid: task.profile_aid,
     task_type: task.task_type, environment: task.environment,
+    trigger: task.trigger || '', trigger_pool_id: task.trigger_pool_id || '',
     interval_days: task.interval_days, start_date: task.start_date,
     run_time: task.run_time, timezone: task.timezone,
     payload: { ...task.payload }, retry_count: task.retry_count, notify: task.notify
@@ -67,7 +68,9 @@ export function validateAutomaticTaskInput(form: Readonly<AutomaticTaskInput>): 
   if (!form.name.trim()) return '请输入任务名称'
   if (!form.device_id) return '请选择设备'
   if (!form.profile_iccid) return '当前设备尚未读取到 SIM ICCID'
-  if (!form.start_date || !form.run_time || !form.timezone.trim()) return '请填写完整执行时间与时区'
+  if (form.trigger === 'remote_decline_threshold') {
+    if (!form.trigger_pool_id) return '请选择触发养号任务的号码池'
+  } else if (!form.start_date || !form.run_time || !form.timezone.trim()) return '请填写完整执行时间与时区'
   if (form.task_type === 'sms' && (!form.payload.phone?.trim() || !form.payload.message?.trim())) return '请填写短信号码和内容'
   if (form.task_type === 'call' && !form.payload.phone?.trim()) return '请填写通话号码'
   return ''

@@ -4,8 +4,27 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/yibaiba/hideck/internal/resourcecatalog"
 	"gorm.io/gorm"
 )
+
+// GetOutboundSourceNumber also supports SIM profiles with an explicitly mapped
+// number in the voice inventory but no learned MSISDN from IMS or the modem.
+func GetOutboundSourceNumber(identity SMSIdentity) (string, error) {
+	number, err := GetPhoneNumberForSMSIdentity(identity)
+	if err != nil || number != "" || DB == nil {
+		return number, err
+	}
+	var numbers []string
+	err = DB.Model(&resourcecatalog.PhoneNumber{}).
+		Joins("JOIN resource_subscription_profiles AS p ON p.id = resource_phone_numbers.subscription_profile_id").
+		Where("p.iccid = ? AND p.present = ?", CanonicalICCID(identity.ICCID), true).
+		Limit(2).Pluck("resource_phone_numbers.e164", &numbers).Error
+	if err != nil || len(numbers) != 1 {
+		return "", err
+	}
+	return strings.TrimSpace(numbers[0]), nil
+}
 
 // GetPhoneNumberForSMSIdentity prefers the captured ICCID over an IMSI that
 // may be reused across profiles. It falls back to IMSI only without an exact hit.

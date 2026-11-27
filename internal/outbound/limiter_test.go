@@ -20,11 +20,34 @@ func (s *memoryStore) Update(ctx context.Context, key Key, apply func([]Event) (
 	if s.err != nil {
 		return s.err
 	}
+	key.LegacyICCID = ""
 	events, err := apply(append([]Event(nil), s.rows[key]...))
 	if err == nil {
 		s.rows[key] = events
 	}
 	return err
+}
+
+func TestSMSQuietHoursUsesNewYorkWallClock(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, month := range []time.Month{time.January, time.July} {
+		now := time.Date(2026, month, 20, 7, 59, 59, 0, zone).UTC()
+		limiter, store := newTestLimiter(t, Config{SMSQuietHours: &SMSQuietHours{Zone: "America/New_York", StartHour: 8, EndHour: 21}}, &now)
+		requireLimited(t, func() error {
+			now = now.Add(time.Second)
+			return limiter.Consume(t.Context(), Request{ICCID: "8901", Kind: SMS, Units: 1})
+		}(), 13*time.Hour)
+		if len(store.rows) != 0 {
+			t.Fatal("blocked SMS used quota")
+		}
+		now = now.Add(13 * time.Hour)
+		if err := limiter.Consume(t.Context(), Request{ICCID: "8901", Kind: SMS, Units: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func newTestLimiter(t *testing.T, cfg Config, now *time.Time) (*Limiter, *memoryStore) {

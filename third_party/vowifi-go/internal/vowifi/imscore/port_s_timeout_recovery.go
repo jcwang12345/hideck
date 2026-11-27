@@ -17,6 +17,7 @@ type portSTimeoutRecoveryState struct {
 	generation       uint64
 	observedAt       time.Time
 	failure          string
+	policyName       string
 	validationFailed bool
 	downlinkProven   bool
 }
@@ -24,11 +25,48 @@ type portSTimeoutRecoveryState struct {
 func (s *Service) recordPortSTimeoutLocked(registrar, kind string) {
 	s.portSSession.timeoutRecovery = portSTimeoutRecoveryState{}
 	failure := portSValidationFailure(kind)
-	if failure != "" && usesVodafoneUKPortSResetRecovery(s.cfg) {
+	policyName, enabled := s.validatedPortSFailurePolicy(failure)
+	if enabled {
 		s.portSSession.timeoutRecovery = portSTimeoutRecoveryState{
 			registrar: registrar, generation: s.portSSession.generation,
-			observedAt: s.portSSession.closedAt, failure: failure,
+			observedAt: s.portSSession.closedAt, failure: failure, policyName: policyName,
 		}
+	}
+}
+
+// validatedPortSFailurePolicy identifies carriers where a successful REGISTER
+// is not enough to preserve the current binding after port-s has failed. The
+// P-CSCF must also reopen the protected downlink during validation. AT&T's
+// accepted server-initiated TCP flow is on demand under TS 33.203 section 7.1,
+// so closing it never selects this REGISTER-and-failover policy.
+// The caller owns portSSessionMu.
+func (s *Service) validatedPortSFailurePolicy(failure string) (string, bool) {
+	if s == nil || failure == "" {
+		return "", false
+	}
+	if usesVodafoneUKPortSResetRecovery(s.cfg) {
+		return "", true
+	}
+	if s.cfg == nil {
+		return "", false
+	}
+	preset := strings.TrimSpace(s.cfg.CarrierPresetID)
+	switch preset {
+	case attCarrierPresetID, lycaMobileATTCarrierPresetID:
+		session := portSSessionSnapshot{
+			generation:    s.portSSession.generation,
+			openedAt:      s.portSSession.openedAt,
+			closedAt:      s.portSSession.closedAt,
+			lastInboundAt: s.portSSession.lastInboundAt,
+			lastCloseKind: s.portSSession.lastCloseKind,
+		}
+		if (failure == portSTransportTimeoutFailure || failure == portSPeerResetFailure) &&
+			attPortSClosureCanAwait(preset, session) {
+			return "", false
+		}
+		return "", false
+	default:
+		return "", false
 	}
 }
 
@@ -79,7 +117,7 @@ func (s *Service) recoverTimedOutPortSLocked() bool {
 		failure = portSTransportTimeoutFailure
 	}
 	s.recoverPCSCFAfterPortSFailureLocked(state.registrar, portSFailoverCause{
-		reason: failure, observedAt: state.observedAt,
+		reason: failure, policyName: state.policyName, observedAt: state.observedAt,
 		generation: state.generation,
 	})
 	return true

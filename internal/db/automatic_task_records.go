@@ -15,6 +15,7 @@ func taskToRecord(task automation.Task) (AutomaticTaskRecord, error) {
 	return AutomaticTaskRecord{
 		ID: task.ID, Name: task.Name, Enabled: task.Enabled, DeviceID: task.DeviceID,
 		ProfileICCID: task.ProfileICCID, ProfileAID: task.ProfileAID, TaskType: task.TaskType,
+		Trigger: task.Trigger, TriggerPoolID: task.TriggerPoolID,
 		Environment: task.Environment, IntervalDays: task.IntervalDays, StartDate: task.StartDate,
 		RunTime: task.RunTime, Timezone: task.Timezone, PayloadJSON: string(payload),
 		RetryCount: task.RetryCount, Notify: task.Notify, NextRunAt: task.NextRunAt,
@@ -31,6 +32,7 @@ func recordToTask(record AutomaticTaskRecord) (automation.Task, error) {
 	return automation.Task{
 		ID: record.ID, Name: record.Name, Enabled: record.Enabled, DeviceID: record.DeviceID,
 		ProfileICCID: record.ProfileICCID, ProfileAID: record.ProfileAID, TaskType: record.TaskType,
+		Trigger: record.Trigger, TriggerPoolID: record.TriggerPoolID,
 		Environment: record.Environment, IntervalDays: record.IntervalDays, StartDate: record.StartDate,
 		RunTime: record.RunTime, Timezone: record.Timezone, Payload: payload,
 		RetryCount: record.RetryCount, Notify: record.Notify, NextRunAt: record.NextRunAt,

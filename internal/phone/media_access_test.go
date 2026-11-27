@@ -65,6 +65,31 @@ func TestPruneAnswerCandidates(t *testing.T) {
 	})
 }
 
+func TestRewritePublicCandidatePorts(t *testing.T) {
+	sdp := "v=0\r\n" +
+		"a=candidate:1 1 udp 2130706431 82.157.25.77 2200 typ host\r\n" +
+		"a=candidate:2 1 UDP 2130706430 192.168.1.3 2200 typ host\r\n" +
+		"a=candidate:3 1 tcp 2130706429 82.157.25.77 2200 typ host tcptype passive\r\n" +
+		"a=candidate:4 1 udp 2130706428 82.157.25.77 32000 typ srflx raddr 192.168.1.3 rport 2200\r\n" +
+		"a=end-of-candidates\r\n"
+	got := rewritePublicCandidatePorts(sdp, []string{"82.157.25.77"}, 4390)
+	if !strings.Contains(got, "82.157.25.77 4390 typ host") {
+		t.Fatalf("public UDP port was not rewritten: %s", got)
+	}
+	if !strings.Contains(got, "192.168.1.3 2200 typ host") {
+		t.Fatalf("LAN candidate changed: %s", got)
+	}
+	if !strings.Contains(got, "tcp 2130706429 82.157.25.77 2200 typ host") {
+		t.Fatalf("TCP candidate changed: %s", got)
+	}
+	if !strings.Contains(got, "82.157.25.77 32000 typ srflx") {
+		t.Fatalf("server-reflexive candidate changed: %s", got)
+	}
+	if !strings.Contains(got, "\r\n") {
+		t.Fatalf("SDP line endings changed: %q", got)
+	}
+}
+
 func TestResolveAccessHosts(t *testing.T) {
 	cases := []struct {
 		name string

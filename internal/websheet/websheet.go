@@ -25,12 +25,15 @@ import (
 )
 
 const (
-	defaultTTL           = 10 * time.Minute
-	defaultClientTimeout = 45 * time.Second
-	defaultBasePath      = "/api/websheets"
-	callbackURLToken     = "{{CALLBACK_URL}}"
-	targetQueryParam     = "target_query"
-	bootstrapBodyParam   = "bootstrap_body"
+	defaultTTL             = 10 * time.Minute
+	defaultClientTimeout   = 45 * time.Second
+	defaultBasePath        = "/api/websheets"
+	browserCookiePrefix    = "hideck_websheet_"
+	callbackURLToken       = "{{CALLBACK_URL}}"
+	targetQueryParam       = "target_query"
+	bootstrapBodyParam     = "bootstrap_body"
+	HeaderProfileIOSSafari = "ios-safari"
+	iosSafariUserAgent     = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
 )
 
 var (
@@ -60,10 +63,20 @@ type Broker struct {
 }
 
 type Request struct {
-	URL         string
-	UserData    string
-	ContentType string
-	Title       string
+	URL           string
+	UserData      string
+	ContentType   string
+	Title         string
+	OwnerUserID   string
+	Transport     http.RoundTripper
+	CookieSeeds   []CookieSeed
+	HeaderProfile string
+	Metadata      map[string]string
+}
+
+type CookieSeed struct {
+	SourceURL string
+	SetCookie string
 }
 
 type Info struct {
@@ -92,10 +105,13 @@ type Callback struct {
 type Session struct {
 	id                string
 	accessToken       string
+	ownerUserID       string
 	target            *url.URL
 	userData          string
 	contentType       string
 	title             string
+	headerProfile     string
+	metadata          map[string]string
 	expiresAt         time.Time
 	basePath          string
 	client            *http.Client
@@ -141,6 +157,9 @@ func (b *Broker) Create(ctx context.Context, req Request) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create websheet cookie jar: %w", err)
 	}
+	if err := seedCookieJar(jar, req.CookieSeeds); err != nil {
+		return nil, err
+	}
 	id, err := randomID()
 	if err != nil {
 		return nil, err
@@ -152,10 +171,13 @@ func (b *Broker) Create(ctx context.Context, req Request) (*Session, error) {
 	session := &Session{
 		id:                id,
 		accessToken:       accessToken,
+		ownerUserID:       strings.TrimSpace(req.OwnerUserID),
 		target:            target,
 		userData:          strings.TrimSpace(req.UserData),
 		contentType:       strings.TrimSpace(req.ContentType),
 		title:             strings.TrimSpace(req.Title),
+		headerProfile:     strings.TrimSpace(req.HeaderProfile),
+		metadata:          normalizeMetadata(req.Metadata),
 		expiresAt:         b.now().Add(b.ttl),
 		basePath:          b.basePath,
 		now:               b.now,
@@ -163,15 +185,19 @@ func (b *Broker) Create(ctx context.Context, req Request) (*Session, error) {
 		callbackCh:        make(chan Callback, 1),
 		doneCh:            make(chan struct{}),
 	}
-	session.client = &http.Client{
-		Jar:     jar,
-		Timeout: defaultClientTimeout,
-		Transport: &http.Transport{
+	transport := req.Transport
+	if transport == nil {
+		transport = &http.Transport{
 			DialContext: (&net.Dialer{
 				Timeout: 10 * time.Second,
 				Control: safeDialControl(b.allowPrivateHosts),
 			}).DialContext,
-		},
+		}
+	}
+	session.client = &http.Client{
+		Jar:       jar,
+		Timeout:   defaultClientTimeout,
+		Transport: transport,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			_, err := parseAllowedURL(r.Context(), r.URL.String(), b.allowPrivateHosts)
 			return err
@@ -182,6 +208,21 @@ func (b *Broker) Create(ctx context.Context, req Request) (*Session, error) {
 	b.sessions[id] = session
 	b.mu.Unlock()
 	return session, nil
+}
+
+func normalizeMetadata(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make(map[string]string, len(values))
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key != "" && value != "" {
+			result[key] = value
+		}
+	}
+	return result
 }
 
 func (b *Broker) Get(id string) (*Session, error) {
@@ -222,6 +263,15 @@ func (s *Session) Info() Info {
 	}
 }
 
+// Metadata returns server-side session context. It is intentionally excluded
+// from Info so carrier pages and browser clients cannot read card identifiers.
+func (s *Session) Metadata(key string) string {
+	if s == nil || len(s.metadata) == 0 {
+		return ""
+	}
+	return s.metadata[strings.TrimSpace(key)]
+}
+
 func (s *Session) Authorize(r *http.Request) error {
 	if s == nil {
 		return ErrNotFound
@@ -237,11 +287,36 @@ func (s *Session) Authorize(r *http.Request) error {
 		if token == "" {
 			token = strings.TrimSpace(r.Header.Get("X-Websheet-Token"))
 		}
+		if token == "" {
+			if cookie, err := r.Cookie(s.browserCookieName()); err == nil {
+				token = strings.TrimSpace(cookie.Value)
+			}
+		}
 	}
 	if token == "" || s.accessToken == "" {
 		return ErrUnauthorized
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(s.accessToken)) != 1 {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+// AuthorizeOwner permits an authenticated administrator or the user that
+// created the websheet session. Carrier pages should continue to use
+// Authorize with the per-session capability instead.
+func (s *Session) AuthorizeOwner(userID string, administrator bool) error {
+	if s == nil {
+		return ErrNotFound
+	}
+	if s.expired() {
+		return ErrExpired
+	}
+	if administrator {
+		return nil
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" || s.ownerUserID == "" || userID != s.ownerUserID {
 		return ErrUnauthorized
 	}
 	return nil
@@ -282,6 +357,7 @@ func (s *Session) ServeBootstrap(w http.ResponseWriter, r *http.Request) error {
 		return ErrExpired
 	}
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	s.setBrowserAuthCookie(w)
 	target := *s.target
 	if s.method() == http.MethodGet && s.userData != "" {
 		appendRawQuery(&target, s.userData)
@@ -297,6 +373,27 @@ func (s *Session) ServeBootstrap(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, err := io.WriteString(w, s.postBootstrapHTML(proxyURL))
 	return err
+}
+
+func (s *Session) browserCookieName() string {
+	return browserCookiePrefix + s.id
+}
+
+func (s *Session) setBrowserAuthCookie(w http.ResponseWriter) {
+	maxAge := int(s.expiresAt.Sub(s.now()).Seconds())
+	if maxAge < 1 {
+		maxAge = 1
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.browserCookieName(),
+		Value:    s.accessToken,
+		Path:     s.basePath + "/" + url.PathEscape(s.id) + "/",
+		Expires:  s.expiresAt,
+		MaxAge:   maxAge,
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (s *Session) Proxy(w http.ResponseWriter, r *http.Request) error {
@@ -333,15 +430,26 @@ func (s *Session) Proxy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("create websheet request: %w", err)
 	}
+	bootstrap := r.URL.Query().Get(bootstrapBodyParam) == "1"
+	if body != nil && !bootstrap && r.ContentLength >= 0 {
+		req.ContentLength = r.ContentLength
+	}
 	copyProxyHeaders(req.Header, r.Header)
-	origin := targetOrigin(target)
-	if origin != "" {
-		req.Header.Set("Referer", origin+"/")
-		if body != nil {
+	applyHeaderProfile(req.Header, s.headerProfile, bootstrap)
+	if !bootstrap {
+		referer := s.upstreamReferer(r)
+		if referer != "" {
+			req.Header.Set("Referer", referer)
+		}
+		origin := targetOrigin(target)
+		if refererURL, parseErr := url.Parse(referer); parseErr == nil && targetOrigin(refererURL) != "" {
+			origin = targetOrigin(refererURL)
+		}
+		if body != nil && origin != "" {
 			req.Header.Set("Origin", origin)
 		}
 	}
-	if req.Header.Get("Content-Type") == "" && s.contentType != "" {
+	if bootstrap && s.contentType != "" {
 		req.Header.Set("Content-Type", s.contentType)
 	}
 	resp, err := s.client.Do(req)
@@ -436,6 +544,29 @@ func (s *Session) proxyPathTarget(r *http.Request) string {
 		target.Path = "/"
 	}
 	target.RawQuery = r.URL.Query().Get(targetQueryParam)
+	return target.String()
+}
+
+func (s *Session) upstreamReferer(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(r.Referer())
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	upstream := s.proxyPathTarget(&http.Request{URL: parsed})
+	if upstream == "" {
+		return ""
+	}
+	target, err := parseAllowedURL(r.Context(), upstream, s.allowPrivateHosts)
+	if err != nil {
+		return ""
+	}
 	return target.String()
 }
 
@@ -604,7 +735,8 @@ func appendLocalQuery(raw string, key string, value string) string {
 
 func copyProxyHeaders(dst http.Header, src http.Header) {
 	for key, values := range src {
-		switch strings.ToLower(key) {
+		lowerKey := strings.ToLower(key)
+		switch lowerKey {
 		case "authorization", "cookie", "host", "referer", "origin", "content-length", "accept-encoding",
 			"connection", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user":
 			continue
@@ -613,6 +745,62 @@ func copyProxyHeaders(dst http.Header, src http.Header) {
 			dst.Add(key, value)
 		}
 	}
+}
+
+func applyHeaderProfile(header http.Header, profile string, bootstrap bool) {
+	if !strings.EqualFold(strings.TrimSpace(profile), HeaderProfileIOSSafari) {
+		return
+	}
+	preserved := make(http.Header)
+	if !bootstrap {
+		for _, key := range []string{
+			"Accept", "Cache-Control", "Content-Type", "If-Modified-Since", "If-None-Match",
+			"Pragma", "Range", "X-CSRF-Token", "X-Requested-With", "X-XSRF-Token",
+		} {
+			for _, value := range header.Values(key) {
+				preserved.Add(key, value)
+			}
+		}
+	}
+	// The browser is only rendering a same-origin relay. Its native Chromium
+	// headers do not describe the upstream request. Forwarding them beside an
+	// iOS Safari user agent produces an internally inconsistent fingerprint that
+	// carrier WAFs reject, including for scripts and styles after the bootstrap.
+	for key := range header {
+		header.Del(key)
+	}
+	for key, values := range preserved {
+		for _, value := range values {
+			header.Add(key, value)
+		}
+	}
+	header.Set("User-Agent", iosSafariUserAgent)
+	header.Set("Accept-Language", "en-US,en;q=0.9")
+	if bootstrap {
+		header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	}
+}
+
+func seedCookieJar(jar http.CookieJar, seeds []CookieSeed) error {
+	for _, seed := range seeds {
+		sourceURL, err := url.Parse(strings.TrimSpace(seed.SourceURL))
+		if err != nil || !strings.EqualFold(sourceURL.Scheme, "https") || sourceURL.Host == "" {
+			return fmt.Errorf("invalid websheet cookie source URL")
+		}
+		setCookie := strings.TrimSpace(seed.SetCookie)
+		if setCookie == "" {
+			continue
+		}
+		header := make(http.Header)
+		header.Add("Set-Cookie", setCookie)
+		response := http.Response{Header: header}
+		cookies := response.Cookies()
+		if len(cookies) == 0 {
+			continue
+		}
+		jar.SetCookies(sourceURL, cookies)
+	}
+	return nil
 }
 
 func targetOrigin(target *url.URL) string {

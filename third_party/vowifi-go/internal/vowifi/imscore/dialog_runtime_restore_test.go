@@ -458,6 +458,16 @@ func TestReliableProvisionalPRACKUsesEarlyDialog(t *testing.T) {
 	if err := <-prackResult; err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		prackResult <- service.SendReliableProvisionalPRACK(
+			t.Context(), service.DeviceID(), imsendpoint.ReliableProvisionalOptions{Invite: invite, RSeq: "42"},
+		)
+	}()
+	rejectedPRACK := waitTransactionWrite(t, writes)
+	service.transport.DeliverResponse(mustTransactionResponse(t, rejectedPRACK, 481))
+	if err := <-prackResult; err == nil || !strings.Contains(err.Error(), "PRACK rejected: 481") {
+		t.Fatalf("PRACK rejection error = %v", err)
+	}
 	service.transport.DeliverResponse(testReliableInviteResponse(t, writtenInvite, 200))
 	outcome := <-result
 	if outcome.err != nil || outcome.result == nil || outcome.result.Dialog == nil {

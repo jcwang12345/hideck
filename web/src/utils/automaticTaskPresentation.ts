@@ -41,6 +41,7 @@ export function automaticTaskEnvironmentLabel(task: Readonly<AutomaticTask>): st
 }
 
 export function automaticTaskScheduleLabel(task: Readonly<AutomaticTask>): string {
+  if (task.trigger === 'remote_decline_threshold') return '养号任务 · 连续拒接达阈值'
   const interval = Number.isFinite(task.interval_days) && task.interval_days > 0
     ? `每 ${task.interval_days} 天`
     : '间隔未提供'
@@ -62,6 +63,7 @@ export function automaticTaskNextRun(
   formatter: (value: string) => string = formatAutomaticTaskDate
 ): string {
   if (!task.enabled) return '已停用'
+  if (task.trigger === 'remote_decline_threshold') return '等待触发'
   return task.next_run_at ? formatter(task.next_run_at) : '未安排'
 }
 
@@ -69,7 +71,7 @@ export function automaticTaskSummary(tasks: readonly AutomaticTask[]) {
   const enabled = tasks.filter((task) => task.enabled)
   const running = tasks.filter((task) => task.last_status === 'running')
   const nextTask = enabled
-    .filter((task) => validTimestamp(task.next_run_at))
+    .filter((task) => task.trigger !== 'remote_decline_threshold' && validTimestamp(task.next_run_at))
     .sort((left, right) => Date.parse(left.next_run_at) - Date.parse(right.next_run_at))[0]
   return Object.freeze({
     total: tasks.length,

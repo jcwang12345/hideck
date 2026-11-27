@@ -12,7 +12,7 @@ func (s *AutomaticTaskStore) ClaimDueRuns(ctx context.Context, now time.Time, li
 	var runs []automation.Run
 	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var records []AutomaticTaskRecord
-		query := tx.Where("enabled = ? AND next_run_at <= ?", true, now).Order("next_run_at ASC")
+		query := tx.Where("enabled = ? AND trigger_type = ? AND next_run_at <= ?", true, "", now).Order("next_run_at ASC")
 		if limit > 0 {
 			query = query.Limit(limit)
 		}
@@ -28,7 +28,13 @@ func (s *AutomaticTaskStore) ClaimDueRuns(ctx context.Context, now time.Time, li
 				runs = append(runs, run)
 			}
 		}
-		return nil
+		remaining := limit - len(runs)
+		if limit > 0 && remaining == 0 {
+			return nil
+		}
+		triggered, err := claimThresholdRuns(tx, now, remaining)
+		runs = append(runs, triggered...)
+		return err
 	})
 	return runs, err
 }
@@ -67,6 +73,9 @@ func (s *AutomaticTaskStore) QueueRun(ctx context.Context, taskID uint64, now ti
 		var task AutomaticTaskRecord
 		if err := tx.First(&task, taskID).Error; err != nil {
 			return mapAutomaticTaskError(err)
+		}
+		if task.Trigger == automation.TriggerRemoteDecline {
+			return automation.ErrInvalidTask
 		}
 		record = AutomaticTaskRunRecord{
 			TaskID: task.ID, DeviceID: task.DeviceID, ScheduledAt: now,

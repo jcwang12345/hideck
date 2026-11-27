@@ -158,7 +158,7 @@ func (a *Agent) releaseInboundCall(call *Call, cause error, canceled bool) {
 	a.reportCallCleanupError(call, cleanupErr)
 }
 
-func (a *Agent) handleInboundBye(call *Call) (imscore.InboundVoiceResult, error) {
+func (a *Agent) handleInboundBye(request imscore.InboundVoiceRequest, call *Call) (imscore.InboundVoiceResult, error) {
 	if call == nil {
 		return voiceResult(481), nil
 	}
@@ -167,9 +167,10 @@ func (a *Agent) handleInboundBye(call *Call) (imscore.InboundVoiceResult, error)
 	defer call.inboundDecisionMu.Unlock()
 	state := call.CallState()
 	if state == callstate.StateConnected {
-		return voiceResult(200), a.finishRemoteBye(call)
+		return voiceResult(200), a.finishRemoteBye(call, joinedRequestHeaders(request.Request, "Reason"))
 	}
 	if inboundAlerting(state) {
+		a.logInboundWithdrawal(request)
 		inviteErr := a.rejectAlertingInvite(call, 487)
 		a.releaseInboundCall(call, errors.New("voice: call canceled by IMS"), true)
 		return voiceResult(200), inviteErr

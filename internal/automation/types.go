@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	TaskTypeSMS      = "sms"
-	TaskTypeCall     = "call"
-	TaskTypePublicIP = "public_ip"
+	TaskTypeSMS          = "sms"
+	TaskTypeCall         = "call"
+	TaskTypePublicIP     = "public_ip"
+	TriggerRemoteDecline = "remote_decline_threshold"
 
 	EnvironmentVoWiFi   = "vowifi"
 	EnvironmentCellular = "cellular"
@@ -42,27 +43,29 @@ type Payload struct {
 }
 
 type Task struct {
-	ID           uint64     `json:"id"`
-	Name         string     `json:"name"`
-	Enabled      bool       `json:"enabled"`
-	DeviceID     string     `json:"device_id"`
-	ProfileICCID string     `json:"profile_iccid"`
-	ProfileAID   string     `json:"profile_aid,omitempty"`
-	TaskType     string     `json:"task_type"`
-	Environment  string     `json:"environment"`
-	IntervalDays int        `json:"interval_days"`
-	StartDate    string     `json:"start_date"`
-	RunTime      string     `json:"run_time"`
-	Timezone     string     `json:"timezone"`
-	Payload      Payload    `json:"payload"`
-	RetryCount   int        `json:"retry_count"`
-	Notify       bool       `json:"notify"`
-	NextRunAt    time.Time  `json:"next_run_at"`
-	LastRunAt    *time.Time `json:"last_run_at,omitempty"`
-	LastStatus   string     `json:"last_status,omitempty"`
-	LastError    string     `json:"last_error,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID            uint64     `json:"id"`
+	Name          string     `json:"name"`
+	Enabled       bool       `json:"enabled"`
+	DeviceID      string     `json:"device_id"`
+	ProfileICCID  string     `json:"profile_iccid"`
+	ProfileAID    string     `json:"profile_aid,omitempty"`
+	TaskType      string     `json:"task_type"`
+	Environment   string     `json:"environment"`
+	Trigger       string     `json:"trigger,omitempty"`
+	TriggerPoolID string     `json:"trigger_pool_id,omitempty"`
+	IntervalDays  int        `json:"interval_days"`
+	StartDate     string     `json:"start_date"`
+	RunTime       string     `json:"run_time"`
+	Timezone      string     `json:"timezone"`
+	Payload       Payload    `json:"payload"`
+	RetryCount    int        `json:"retry_count"`
+	Notify        bool       `json:"notify"`
+	NextRunAt     time.Time  `json:"next_run_at"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+	LastStatus    string     `json:"last_status,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 type Run struct {
@@ -88,6 +91,8 @@ func NormalizeTask(input Task, now time.Time) (Task, error) {
 	task.ProfileAID = strings.TrimSpace(task.ProfileAID)
 	task.TaskType = strings.ToLower(strings.TrimSpace(task.TaskType))
 	task.Environment = strings.ToLower(strings.TrimSpace(task.Environment))
+	task.Trigger = strings.TrimSpace(task.Trigger)
+	task.TriggerPoolID = strings.TrimSpace(task.TriggerPoolID)
 	task.StartDate = strings.TrimSpace(task.StartDate)
 	task.RunTime = strings.TrimSpace(task.RunTime)
 	task.Timezone = strings.TrimSpace(task.Timezone)
@@ -95,6 +100,12 @@ func NormalizeTask(input Task, now time.Time) (Task, error) {
 	if err := validateTask(task); err != nil {
 		return Task{}, err
 	}
+	if task.Trigger == TriggerRemoteDecline {
+		task.NextRunAt = time.Time{}
+		task.IntervalDays, task.StartDate, task.RunTime, task.Timezone = 0, "", "", ""
+		return task, nil
+	}
+	task.TriggerPoolID = ""
 	next, err := CalculateNextRun(task, now)
 	if err != nil {
 		return Task{}, err
@@ -111,7 +122,11 @@ func validateTask(task Task) error {
 		return errors.New("device_id is required")
 	case task.ProfileICCID == "":
 		return errors.New("profile_iccid is required")
-	case task.IntervalDays < minIntervalDays || task.IntervalDays > maxIntervalDays:
+	case task.Trigger != "" && task.Trigger != TriggerRemoteDecline:
+		return errors.New("unsupported automatic task trigger")
+	case task.Trigger == TriggerRemoteDecline && task.TriggerPoolID == "":
+		return errors.New("请选择触发养号任务的号码池")
+	case task.Trigger == "" && (task.IntervalDays < minIntervalDays || task.IntervalDays > maxIntervalDays):
 		return fmt.Errorf("interval_days must be between %d and %d", minIntervalDays, maxIntervalDays)
 	case task.RetryCount < 0 || task.RetryCount > maxRetryCount:
 		return fmt.Errorf("retry_count must be between 0 and %d", maxRetryCount)

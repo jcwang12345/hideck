@@ -31,9 +31,29 @@ test('legacy IMSI thread keys resolve only when the ICCID thread is unique', () 
 test('SMS view does not override persistent unread state with browser localStorage', () => {
   const source = fs.readFileSync(new URL('../src/views/Sms.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /sms_thread_last_seen|localStorage/)
-  assert.match(source, /smsStore\.send\(\{ iccid: t\.iccid, phone: t\.peer, message: text \}\)/)
+  assert.match(source, /pool_id: selectedSendPoolId\.value/)
+  assert.match(source, /phone: t\.peer/)
   assert.doesNotMatch(source, /smsStore\.send\(\{ imsi: t\.imsi/)
   assert.match(source, /const payload = \{ iccid: thread\.iccid, peer: thread\.peer \}/)
+})
+
+test('uncertain pool SMS preserves the confirmed routing and shows the retry warning', async () => {
+  const originalPost = api.post
+  api.post = (async () => ({
+    status: 202,
+    data: { destination: '+15551234567', pool_id: 'pool-1', number_id: 'number-1', parts_total: 2, delivery_state: 'partial_ack', message: '请勿重发整条' }
+  })) as typeof api.post
+
+  try {
+    const result = await smsService.send({ pool_id: 'pool-1', phone: '+15551234567', message: 'hello' })
+    assert.equal(result.ok, true)
+    if (!result.ok) assert.fail('Expected an accepted, partially acknowledged submission')
+    assert.deepEqual(result.data, {
+      destination: '+15551234567', poolId: 'pool-1', numberId: 'number-1', partsTotal: 2, submissionWarning: '请勿重发整条'
+    })
+  } finally {
+    api.post = originalPost
+  }
 })
 
 test('markThreadRead sends the displayed message boundary to the persistent API', async () => {

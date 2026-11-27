@@ -262,6 +262,9 @@ func (r *RTPRelay) logContext() (string, string) {
 // IMSPort returns the IMS RTP port.
 func (r *RTPRelay) IMSPort() int { return packetConnPort(r.connIMS) }
 
+// IMSRTCPPort returns the separately allocated IMS control port.
+func (r *RTPRelay) IMSRTCPPort() int { return packetConnPort(r.connIMSRTCP) }
+
 // LANPort returns the client RTP port.
 func (r *RTPRelay) LANPort() int { return packetConnPort(r.lanRTPConn()) }
 

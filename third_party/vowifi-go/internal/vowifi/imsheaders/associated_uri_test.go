@@ -39,8 +39,10 @@ func TestExtractPhoneFromAssociatedMSISDN(t *testing.T) {
 		`display <tel:+447700900111;phone-context=ims>`: "+447700900111",
 		`<SIPS:+447700900112@ims.example;user=phone>`:   "+447700900112",
 		`sip:+447700900113@ims.example?header=value`:    "+447700900113",
-		`tel:447700900114`:     "",
-		`sip:user@ims.example`: "",
+		`tel:447700900114`:       "",
+		`sip:user@ims.example`:   "",
+		`sip:+alias@ims.example`: "",
+		`tel:+0447700900114`:     "",
 	}
 	for input, want := range tests {
 		if got := ExtractPhoneFromAssociatedMSISDN(input); got != want {

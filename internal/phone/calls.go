@@ -20,7 +20,11 @@ var ErrHoldUnavailable = errors.New("保持未对齐，暂不可用")
 
 func (s *Service) StartCall(request StartCallRequest) (CallView, error) {
 	request.DeviceID, request.Callee = strings.TrimSpace(request.DeviceID), strings.TrimSpace(request.Callee)
-	if request.DeviceID == "" || !calleePattern.MatchString(request.Callee) {
+	destination := strings.TrimSpace(request.DialDestination)
+	if destination == "" {
+		destination = request.Callee
+	}
+	if request.DeviceID == "" || !calleePattern.MatchString(request.Callee) || !calleePattern.MatchString(destination) {
 		return CallView{}, errors.New("phone: device and a valid callee are required")
 	}
 	media, reservation, err := s.reserveControlledMedia(request.Owner, request.MediaID, request.Lease)
@@ -34,7 +38,7 @@ func (s *Service) StartCall(request StartCallRequest) (CallView, error) {
 	}
 	startedAt := time.Now()
 	snapshot, err := s.gateway.BeginCall(s.ctx, voicehost.BeginCallRequest{
-		DeviceID: request.DeviceID, Callee: request.Callee, SDP: media.PlainSDP(),
+		DeviceID: request.DeviceID, Callee: destination, SDP: media.initialOutboundSDP(),
 		CaptureBasePath: s.captureBase(request.DeviceID, startedAt),
 	})
 	// A backend may retain a physical call after a failed dial/cleanup. Keep
@@ -82,10 +86,15 @@ func (s *Service) newOutboundCall(
 ) *activeCall {
 	view := CallView{
 		CallID: snapshot.CallID, DeviceID: request.DeviceID, Direction: "outbound",
-		Peer: request.Callee, Status: StatusCalling, MediaID: request.MediaID, StartedAt: startedAt,
+		UserID: request.Owner, PoolID: request.PoolID, SourceNumber: request.SourceNumber,
+		RequestID: request.RequestID, Peer: request.Callee, Status: StatusCalling,
+		MediaID: request.MediaID, StartedAt: startedAt,
 	}
 	record := CallRecord{
 		CallID: snapshot.CallID, DeviceID: request.DeviceID, ICCID: s.iccid(request.DeviceID),
+		UserID: request.Owner, PoolID: request.PoolID, CardID: request.CardID,
+		ProfileID: request.ProfileID, NumberID: request.NumberID, SourceNumber: request.SourceNumber,
+		RequestID: request.RequestID, ResourceLeaseID: request.ResourceLeaseID,
 		Direction: "outbound", Peer: request.Callee, Status: StatusCalling, StartedAt: startedAt,
 	}
 	if endpoint, err := parseRTPEndpoint(snapshot.ClientSDP); err == nil && endpoint.Codec != "" {
@@ -136,6 +145,7 @@ func (s *Service) Answer(ctx context.Context, request ControlRequest) (CallView,
 		return CallView{}, errors.Join(err, hangupErr)
 	}
 	s.startMixedRecording(call, media)
+	s.publish("call_claimed", call)
 	return s.callView(callID, request.Lease), nil
 }
 
@@ -163,7 +173,12 @@ func (s *Service) Reject(request ControlRequest) error {
 		call.owner, call.lease, call.mediaID = request.Owner, request.Lease, reservation.mediaID
 		call.view.MediaID = reservation.mediaID
 	}
+	previousUserID := call.view.UserID
 	call.userRejected = true
+	if previousUserID == "" {
+		call.view.UserID = request.Owner
+		call.record.UserID = request.Owner
+	}
 	deviceID := call.view.DeviceID
 	mediaID := call.mediaID
 	s.mu.Unlock()
@@ -171,6 +186,12 @@ func (s *Service) Reject(request ControlRequest) error {
 	if err := s.gateway.RejectIncomingCall(voicehost.RejectRequest{
 		DeviceID: deviceID, CallID: request.CallID, StatusCode: 486,
 	}); err != nil {
+		s.mu.Lock()
+		if s.calls[request.CallID] == call && !call.terminal {
+			call.userRejected = false
+			call.view.UserID, call.record.UserID = previousUserID, previousUserID
+		}
+		s.mu.Unlock()
 		return err
 	}
 	s.finishCall(voicehost.CallEvent{
@@ -284,25 +305,30 @@ func (s *Service) claimIncomingWithMedia(request ControlRequest, allowMissingMed
 		}
 		return s.claimIncomingWithoutMedia(request, err)
 	}
-	s.mu.Lock()
-	call := s.calls[request.CallID]
-	if call == nil || call.terminal || call.view.Direction != "inbound" || call.controlPending {
-		s.mu.Unlock()
+	call, err := s.markIncomingClaim(request)
+	if err != nil {
 		s.releaseMediaReservation(reservation)
-		return nil, nil, nil, errors.New("phone: pending incoming call not found")
+		return nil, nil, nil, err
+	}
+	return call, media, reservation, nil
+}
+
+func (s *Service) markIncomingClaim(request ControlRequest) (*activeCall, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	call := s.calls[request.CallID]
+	if call == nil || call.terminal || !isPendingIncoming(call.view) || call.controlPending {
+		return nil, ErrAccessDenied
 	}
 	if call.lease != "" && (!secureEqual(call.lease, request.Lease) || call.owner != request.Owner) {
-		s.mu.Unlock()
-		s.releaseMediaReservation(reservation)
-		return nil, nil, nil, errors.New("phone: call is controlled by another browser")
+		return nil, ErrAccessDenied
 	}
 	call.controlPending = true
 	if call.autoAnswerTimer != nil {
 		call.autoAnswerTimer.Stop()
 		call.autoAnswerTimer = nil
 	}
-	s.mu.Unlock()
-	return call, media, reservation, nil
+	return call, nil
 }
 
 // claimIncomingWithoutMedia handles the reject path when the caller's media is
@@ -312,9 +338,9 @@ func (s *Service) claimIncomingWithMedia(request ControlRequest, allowMissingMed
 func (s *Service) claimIncomingWithoutMedia(request ControlRequest, cause error) (*activeCall, *MediaSession, *mediaReservation, error) {
 	s.mu.Lock()
 	call := s.calls[request.CallID]
-	if call == nil || call.terminal || call.view.Direction != "inbound" || call.controlPending {
+	if call == nil || call.terminal || !isPendingIncoming(call.view) || call.controlPending {
 		s.mu.Unlock()
-		return nil, nil, nil, errors.New("phone: pending incoming call not found")
+		return nil, nil, nil, ErrAccessDenied
 	}
 	if call.lease != "" {
 		s.mu.Unlock()
@@ -389,6 +415,10 @@ func (s *Service) assignControl(callID string, reservation *mediaReservation) er
 		return err
 	}
 	call.owner, call.lease, call.mediaID = reservation.media.Owner, reservation.media.Lease, reservation.mediaID
+	if call.view.UserID == "" {
+		call.view.UserID = reservation.media.Owner
+		call.record.UserID = reservation.media.Owner
+	}
 	call.view.MediaID = reservation.mediaID
 	s.mu.Unlock()
 	s.resumePendingMediaDrop(reservation.mediaID, pendingMediaDrop)
