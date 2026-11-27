@@ -447,12 +447,14 @@ class PhoneKeypad extends StatelessWidget {
     required this.keySize,
     this.onLongZero,
     this.showLetters = true,
+    this.digitSize,
   });
 
   final ValueChanged<String> onDigit;
   final double keySize;
   final VoidCallback? onLongZero;
   final bool showLetters;
+  final double? digitSize;
 
   static const _digits = '123456789*0#';
   static const _letters = [
@@ -506,7 +508,7 @@ class PhoneKeypad extends StatelessWidget {
                               Text(
                                 _digits[index],
                                 style: TextStyle(
-                                  fontSize: size < 65 ? 25 : 34,
+                                  fontSize: digitSize ?? (size < 65 ? 25 : 34),
                                   fontWeight: FontWeight.w500,
                                   height: 1.04,
                                 ),

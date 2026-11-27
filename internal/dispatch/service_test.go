@@ -101,6 +101,46 @@ func TestReserveAutomaticKeepsSelectedPoolAndUserLimit(t *testing.T) {
 	}
 }
 
+func TestMemberRoundRobinPreviewAndReservation(t *testing.T) {
+	now := time.Now()
+	service, _ := newTestService(t, &now)
+	candidates := []Candidate{
+		eligibleCandidate("dev-a", "card-a", "profile-a", "num-a"),
+		eligibleCandidate("dev-b", "card-b", "profile-b", "num-b"),
+		eligibleCandidate("dev-c", "card-c", "profile-c", "num-c"),
+	}
+	for i := range candidates {
+		candidates[i].AlreadyActive, candidates[i].IMSReady = true, true
+		candidates[i].Priority = 5 - i
+	}
+	candidates[1].PoolID = "pool-2"
+	for i, expected := range []string{"num-a", "num-c", "num-a", "num-b", "num-c"} {
+		now = now.Add(time.Second)
+		candidates[1].Busy = i == 1
+		next, err := service.NextRoundRobinNumber(t.Context(), "member", candidates)
+		if err != nil || next != expected {
+			t.Fatalf("preview step %d = %q, %v; want %q", i, next, err, expected)
+		}
+		reservation, err := service.ReserveRoundRobin(t.Context(), "member", "+12025550100", candidates)
+		if err != nil || reservation.Lease.NumberID != expected {
+			t.Fatalf("reserve step %d = %+v, %v; want %q", i, reservation, err, expected)
+		}
+		if _, err := service.ReserveRoundRobin(t.Context(), "member", "+12025550100", candidates); !errors.Is(err, ErrActiveUserLease) {
+			t.Fatalf("second reservation err=%v", err)
+		}
+		if err := service.BindCall(t.Context(), reservation.Lease.ID, "call-"+reservation.Request.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Release(t.Context(), reservation.Lease.ID, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next, err := service.NextRoundRobinNumber(t.Context(), "another member", candidates[1:])
+	if err != nil || next != "num-b" {
+		t.Fatalf("new member preview = %q, %v", next, err)
+	}
+}
+
 func TestReserveEnforcesDeviceAndUserLease(t *testing.T) {
 	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	service, _ := newTestService(t, &now)

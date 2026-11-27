@@ -32,6 +32,7 @@ class DialController extends ChangeNotifier {
   bool managed = false;
   List<BoundDialLine> boundLines = const [];
   String selectedNumberID = '';
+  String? _nextNumberID;
   bool otherCall = false;
   bool muted = false;
   bool loudspeaker = false;
@@ -53,13 +54,24 @@ class DialController extends ChangeNotifier {
   int _missingSnapshots = 0;
   bool _syncing = false;
   bool _disposed = false;
+  int _availabilityRevision = 0;
 
   bool get busy => phase != DialPhase.idle;
   bool get canDial =>
       !busy &&
       !otherCall &&
       authorized == true &&
-      (!managed || selectedNumberID.isNotEmpty);
+      (!managed || boundLines.isNotEmpty);
+  BoundDialLine? get displayedNumber {
+    if (boundLines.length < 2) return boundLines.firstOrNull;
+    final id = selectedNumberID.isNotEmpty
+        ? selectedNumberID
+        : _nextNumberID ?? boundLines.first.id;
+    return boundLines.where((line) => line.id == id).firstOrNull;
+  }
+
+  bool get automaticSelection =>
+      _nextNumberID != null && selectedNumberID.isEmpty;
   bool get answering => _answeringId != null;
   String get currentPeer =>
       call?.peer.isNotEmpty == true ? call!.peer : _attemptPeer ?? '';
@@ -133,36 +145,43 @@ class DialController extends ChangeNotifier {
   }
 
   Future<void> refreshAvailability() async {
+    final revision = ++_availabilityRevision;
     try {
       final access = await api.dispatchAccess();
+      if (_disposed || revision != _availabilityRevision) return;
       authorized = access.authorized;
       managed = access.managed;
       boundLines = access.lines;
+      _nextNumberID = access.nextNumberID;
       if (!boundLines.any((line) => line.id == selectedNumberID)) {
-        selectedNumberID = boundLines.length == 1 ? boundLines.single.id : '';
+        selectedNumberID = '';
       }
     } catch (error) {
+      if (_disposed || revision != _availabilityRevision) return;
       authorized = null;
       message = visibleError(error, '查询线路授权失败');
     }
     _notify();
   }
 
-  void selectNumber(String? id) {
-    if (busy || !boundLines.any((line) => line.id == id)) return;
-    selectedNumberID = id!;
+  void selectNumber(String id) {
+    if (busy || (id.isNotEmpty && !boundLines.any((line) => line.id == id))) {
+      return;
+    }
+    selectedNumberID = id;
     _notify();
   }
 
   Future<void> dial(String value) async {
     if (!canDial) return;
-    final source = selectedNumberID;
     final number = validatedCallee(value);
     if (number == null) {
       message = '请输入有效的被叫号码，国际号码请加 + 和国家区号';
       _notify();
       return;
     }
+    final source = automaticSelection ? '' : displayedNumber?.id ?? '';
+    selectedNumberID = '';
     phase = DialPhase.preparing;
     _attemptPeer = number;
     message = '';
@@ -378,6 +397,7 @@ class DialController extends ChangeNotifier {
   }
 
   Future<void> _finish(String description) async {
+    final outgoing = _answeringId == null && _submissionAt != null;
     _ticket = null;
     _answeringId = null;
     _submissionAt = null;
@@ -391,6 +411,7 @@ class DialController extends ChangeNotifier {
     muted = false;
     loudspeaker = false;
     _notify();
+    if (outgoing && !_disposed) unawaited(refreshAvailability());
   }
 
   void _notify() {

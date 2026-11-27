@@ -81,7 +81,18 @@ func (s *Server) handlePhoneDispatchStatus(c *gin.Context) {
 			}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"authorized": authorized, "managed": access.Managed, "lines": lines})
+	var nextNumberID string
+	if authorized && !admin {
+		candidates, err := s.buildDispatchCandidates(c.Request.Context(), false, pools...)
+		if err == nil {
+			nextNumberID, err = s.dispatcher.NextRoundRobinNumber(c.Request.Context(), principal.UserID, candidates)
+		}
+		if err != nil {
+			writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"authorized": authorized, "managed": access.Managed, "lines": lines, "next_number_id": nextNumberID})
 }
 
 func (s *Server) handleDispatchCallRequest(c *gin.Context) {
@@ -113,6 +124,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	automatic := !admin && request.NumberID == ""
 	var poolViews []resourcecatalog.NumberPoolView
 	if admin {
 		pool, err := s.resourceCatalog.GetNumberPool(ctx, request.PoolID, principal.UserID, true)
@@ -138,34 +150,28 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			respondBillingError(c, billing.ErrSubscriptionInactive)
 			return
 		}
-		lines := access.Subscription.Lines
-		if request.NumberID == "" && len(lines) == 1 {
-			request.NumberID = lines[0].NumberID
-		}
-		if request.NumberID == "" {
-			writeDispatchError(c, http.StatusBadRequest, "number_required", "请选择已绑定的主叫号码")
-			return
-		}
 		request.PoolID = ""
-		for _, line := range lines {
-			if line.NumberID == request.NumberID {
-				request.PoolID = line.PoolID
-				break
+		if !automatic {
+			for _, line := range access.Subscription.Lines {
+				if line.NumberID == request.NumberID {
+					request.PoolID = line.PoolID
+					break
+				}
 			}
-		}
-		if request.PoolID == "" {
-			respondBillingError(c, billing.ErrForbidden)
-			return
+			if request.PoolID == "" {
+				respondBillingError(c, billing.ErrForbidden)
+				return
+			}
 		}
 		poolViews = pools
 	}
 
-	candidates, err := s.dispatchCandidates(ctx, poolViews...)
+	candidates, err := s.buildDispatchCandidates(ctx, !automatic, poolViews...)
 	if err != nil {
 		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
 		return
 	}
-	if !admin {
+	if !admin && !automatic {
 		selected := candidates[:0]
 		for _, candidate := range candidates {
 			if candidate.NumberID == request.NumberID && candidate.PoolID == request.PoolID {
@@ -211,6 +217,8 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			reservation, reserveErr = s.dispatcher.Reserve(ctx, dispatch.ReserveInput{
 				UserID: principal.UserID, PoolID: request.PoolID, Callee: request.Callee,
 			}, candidates)
+		} else if automatic {
+			reservation, reserveErr = s.dispatcher.ReserveRoundRobin(ctx, principal.UserID, request.Callee, candidates)
 		} else {
 			reservation, reserveErr = s.dispatcher.ReserveAutomatic(ctx, principal.UserID, request.Callee, candidates)
 		}
@@ -320,6 +328,10 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 }
 
 func (s *Server) dispatchCandidates(ctx context.Context, pools ...resourcecatalog.NumberPoolView) ([]dispatch.Candidate, error) {
+	return s.buildDispatchCandidates(ctx, true, pools...)
+}
+
+func (s *Server) buildDispatchCandidates(ctx context.Context, rankByUsage bool, pools ...resourcecatalog.NumberPoolView) ([]dispatch.Candidate, error) {
 	active, err := s.dispatcher.ActiveLeases(ctx)
 	if err != nil {
 		return nil, err
@@ -335,13 +347,17 @@ func (s *Server) dispatchCandidates(ctx context.Context, pools ...resourcecatalo
 			}
 		}
 	}
-	usage, err := s.dispatcher.DailyUsageCounts(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	lastUsed, err := s.dispatcher.LastUsedTimes(ctx)
-	if err != nil {
-		return nil, err
+	var usage map[string]int64
+	var lastUsed map[string]time.Time
+	if rankByUsage {
+		usage, err = s.dispatcher.DailyUsageCounts(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		lastUsed, err = s.dispatcher.LastUsedTimes(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	learned, err := db.GetLearnedSIMPhoneNumberIndex()
 	if err != nil {

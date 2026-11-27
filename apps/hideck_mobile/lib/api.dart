@@ -139,6 +139,7 @@ class DispatchAccess {
   DispatchAccess.fromJson(JsonObject data)
     : authorized = data['authorized'] == true,
       managed = data['managed'] == true,
+      nextNumberID = data['next_number_id'] as String?,
       lines = objects(data['lines'])
           .map(BoundDialLine.fromJson)
           .where((line) => line.id.isNotEmpty && line.number.isNotEmpty)
@@ -146,6 +147,7 @@ class DispatchAccess {
 
   final bool authorized;
   final bool managed;
+  final String? nextNumberID;
   final List<BoundDialLine> lines;
 }
 

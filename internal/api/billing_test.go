@@ -16,7 +16,7 @@ import (
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
 )
 
-func TestBillingMemberMustExplicitlySelectBoundSource(t *testing.T) {
+func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 	test := newResourceAPITest(t)
 	ctx := t.Context()
 	s := test.server
@@ -134,12 +134,13 @@ func TestBillingMemberMustExplicitlySelectBoundSource(t *testing.T) {
 	now = now.AddDate(0, 0, 1)
 	access := resourceRequest(router, "member", http.MethodGet, "/api/phone/dispatch-status", "")
 	var allowed struct {
-		Authorized bool `json:"authorized"`
-		Managed    bool `json:"managed"`
-		Lines      []struct{ ID string }
+		Authorized   bool `json:"authorized"`
+		Managed      bool `json:"managed"`
+		Lines        []struct{ ID string }
+		NextNumberID *string `json:"next_number_id"`
 	}
 	if err := json.Unmarshal(access.Body.Bytes(), &allowed); access.Code != http.StatusOK || err != nil ||
-		!allowed.Authorized || !allowed.Managed || len(allowed.Lines) != 2 {
+		!allowed.Authorized || !allowed.Managed || len(allowed.Lines) != 2 || allowed.NextNumberID == nil || *allowed.NextNumberID != "" {
 		t.Fatalf("member line access HTTP %d: %s", access.Code, access.Body.String())
 	}
 	_, views, err := s.memberPoolViews(ctx, test.member.ID)
@@ -151,7 +152,7 @@ func TestBillingMemberMustExplicitlySelectBoundSource(t *testing.T) {
 		status   int
 		code     string
 	}{
-		{"", http.StatusBadRequest, "number_required"},
+		{"", http.StatusConflict, "no_resource"},
 		{members[2].PhoneNumberID, http.StatusForbidden, "number_not_bound"},
 		{lines[0].NumberID, http.StatusConflict, "no_resource"},
 	} {

@@ -515,9 +515,12 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
           : null,
       appBar: smsTab
           ? null
-          : phoneTab
-          ? phoneScreenAppBar(context, title)
-          : AppBar(title: Text(title)),
+          : AppBar(
+              title: Text(title),
+              backgroundColor: phoneTab
+                  ? phoneScreenSurface(Theme.of(context).colorScheme)
+                  : null,
+            ),
       body: SafeArea(top: smsTab, child: body),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
@@ -556,38 +559,42 @@ class DialTab extends StatelessWidget {
     if (number.text.length < 29) number.text += digit;
   }
 
-  static String _tail(BoundDialLine? line) {
-    if (line == null) return '请选择';
-    final value = line.number;
-    return '尾号 ${value.length > 4 ? value.substring(value.length - 4) : value}';
-  }
-
   Widget _callerSelector(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final lines = controller.boundLines;
     if (!controller.otherCall &&
         controller.authorized == true &&
         controller.managed &&
         lines.isNotEmpty) {
-      final selected = lines
-          .where((line) => line.id == controller.selectedNumberID)
-          .firstOrNull;
+      final selected = controller.displayedNumber;
       final multiple = lines.length > 1;
       final label = Padding(
         padding: EdgeInsets.symmetric(
           horizontal: multiple ? 12 : 0,
-          vertical: 7,
+          vertical: 4,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Flexible(child: Text('主叫号码', overflow: TextOverflow.ellipsis)),
-            const SizedBox(width: 8),
-            Text(
-              _tail(selected),
-              style: TextStyle(
-                color: colors.onSurface,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    multiple && controller.automaticSelection ? '自动主叫' : '主叫号码',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  Text(
+                    selected?.number ?? '暂无可用号码',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
             ),
             if (multiple) ...[
@@ -608,11 +615,14 @@ class DialTab extends StatelessWidget {
           tooltip: '选择主叫号码',
           enabled: !controller.busy,
           position: PopupMenuPosition.under,
-          initialValue: controller.selectedNumberID.isEmpty
-              ? null
-              : controller.selectedNumberID,
+          initialValue: controller.selectedNumberID,
           onSelected: controller.selectNumber,
           itemBuilder: (context) => [
+            CheckedPopupMenuItem(
+              value: '',
+              checked: controller.selectedNumberID.isEmpty,
+              child: const Text('自动轮询'),
+            ),
             for (final line in lines)
               CheckedPopupMenuItem(
                 value: line.id,
@@ -650,8 +660,9 @@ class DialTab extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 460),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final keySize = ((constraints.maxHeight - 242) / 4)
-                .clamp(49.0, 88.0)
+            final messageSpace = controller.message.isEmpty ? 0 : 40;
+            final keySize = ((constraints.maxHeight - 218 - messageSpace) / 4)
+                .clamp(44.0, 64.0)
                 .toDouble();
             return Column(
               children: [
@@ -673,7 +684,7 @@ class DialTab extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 9),
+                      const SizedBox(height: 5),
                       TextField(
                         key: const Key('callee'),
                         controller: number,
@@ -681,18 +692,18 @@ class DialTab extends StatelessWidget {
                         textAlign: TextAlign.center,
                         textDirection: TextDirection.ltr,
                         style: TextStyle(
-                          fontSize: 35,
+                          fontSize: 26,
                           fontWeight: FontWeight.w500,
                           color: colors.onSurface,
                         ),
                         decoration: InputDecoration(
                           hintText: '输入被叫号码',
                           hintStyle: TextStyle(
-                            fontSize: 24,
+                            fontSize: 18,
                             color: colors.onSurfaceVariant,
                           ),
                           contentPadding: const EdgeInsets.symmetric(
-                            vertical: 13,
+                            vertical: 8,
                           ),
                           enabledBorder: UnderlineInputBorder(
                             borderSide: BorderSide(
@@ -720,12 +731,15 @@ class DialTab extends StatelessWidget {
                           child: Text(
                             controller.message,
                             textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: colors.onSurfaceVariant),
                           ),
                         ),
-                      SizedBox(height: constraints.maxHeight < 580 ? 16 : 42),
+                      const SizedBox(height: 12),
                       PhoneKeypad(
                         keySize: keySize,
+                        digitSize: 22,
                         onDigit: _key,
                         onLongZero: () => _key('+'),
                       ),
@@ -740,7 +754,7 @@ class DialTab extends StatelessWidget {
                     style: IconButton.styleFrom(
                       backgroundColor: const Color(0xff176b45),
                       foregroundColor: Colors.white,
-                      fixedSize: Size.square(keySize.clamp(61, 80).toDouble()),
+                      fixedSize: Size.square(keySize.clamp(52, 60).toDouble()),
                     ),
                     onPressed: controller.canDial
                         ? () {
@@ -748,7 +762,7 @@ class DialTab extends StatelessWidget {
                             unawaited(controller.dial(number.text));
                           }
                         : null,
-                    icon: const Icon(Icons.call, size: 34),
+                    icon: const Icon(Icons.call, size: 28),
                   ),
                 ),
               ],
@@ -947,7 +961,7 @@ class _CallHistoryTabState extends State<CallHistoryTab> {
                 padding: const EdgeInsets.fromLTRB(2, 15, 0, 11),
                 child: Text(
                   heading,
-                  style: theme.textTheme.titleMedium?.copyWith(
+                  style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
                     color: colors.onSurfaceVariant,
                   ),
@@ -1091,7 +1105,6 @@ class _HistoryRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
-                        fontSize: 19,
                         fontWeight: FontWeight.w600,
                       ),
                     ),

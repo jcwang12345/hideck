@@ -298,18 +298,10 @@ class _SmsTabState extends State<SmsTab> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(22, 24, 14, 10),
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
           child: Row(
             children: [
-              Expanded(
-                child: Text(
-                  '短信',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
+              Expanded(child: Text('短信', style: theme.textTheme.titleLarge)),
               IconButton(
                 tooltip: _searching ? '关闭搜索' : '搜索短信',
                 icon: Icon(_searching ? Icons.close : Icons.search),
@@ -389,7 +381,7 @@ class _SmsTabState extends State<SmsTab> {
   Widget _filterChip(BuildContext context, String label, String? id) => Padding(
     padding: const EdgeInsets.only(right: 6),
     child: ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 15)),
+      label: Text(label),
       selected: _filter == id,
       showCheckmark: false,
       shape: const StadiumBorder(),
@@ -417,7 +409,6 @@ class _SmsThreadRow extends StatelessWidget {
     final colors = theme.colorScheme;
     final muted = theme.textTheme.bodyMedium?.copyWith(
       color: colors.onSurfaceVariant,
-      fontSize: 15,
     );
     return InkWell(
       onTap: onTap,
@@ -455,8 +446,7 @@ class _SmsThreadRow extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -1210,7 +1200,7 @@ class _SmsBubble extends StatelessWidget {
                     ),
                     child: SelectableText(
                       text,
-                      style: theme.textTheme.bodyLarge?.copyWith(fontSize: 18),
+                      style: theme.textTheme.bodyLarge,
                     ),
                   ),
                 ),
@@ -1316,16 +1306,14 @@ InputDecoration _smsInput(
 
 ButtonStyle _smsButton(BuildContext context) => FilledButton.styleFrom(
   minimumSize: const Size(0, 52),
-  textStyle: Theme.of(
-    context,
-  ).textTheme.labelLarge?.copyWith(fontSize: 18, fontWeight: FontWeight.w600),
+  textStyle: Theme.of(context).textTheme.labelLarge,
   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
 );
 
 AppBar _smsAppBar(BuildContext context, String title, {String subtitle = ''}) {
   final theme = Theme.of(context);
   return AppBar(
-    toolbarHeight: MediaQuery.sizeOf(context).height < 720 ? 68 : 88,
+    toolbarHeight: subtitle.isEmpty ? 56 : 68,
     titleSpacing: 4,
     backgroundColor: phoneScreenSurface(theme.colorScheme),
     title: Column(
@@ -1335,9 +1323,7 @@ AppBar _smsAppBar(BuildContext context, String title, {String subtitle = ''}) {
           title,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.w700,
-          ),
+          style: theme.textTheme.titleLarge,
         ),
         if (subtitle.isNotEmpty)
           Text(subtitle, style: theme.textTheme.bodyMedium),

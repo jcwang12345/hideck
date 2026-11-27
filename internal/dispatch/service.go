@@ -114,15 +114,30 @@ func (s *Service) Reserve(ctx context.Context, input ReserveInput, candidates []
 	if input.PoolID == "" {
 		return Reservation{}, errors.New("dispatch: pool is required")
 	}
-	return s.reserve(ctx, input, candidates)
+	return s.reserve(ctx, input, candidates, false)
 }
 
 // ReserveAutomatic ranks candidates from the caller's authorized pools together.
 func (s *Service) ReserveAutomatic(ctx context.Context, userID, callee string, candidates []Candidate) (Reservation, error) {
-	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates)
+	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates, false)
 }
 
-func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []Candidate) (Reservation, error) {
+func (s *Service) ReserveRoundRobin(ctx context.Context, userID, callee string, candidates []Candidate) (Reservation, error) {
+	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates, true)
+}
+
+func (s *Service) NextRoundRobinNumber(ctx context.Context, userID string, candidates []Candidate) (string, error) {
+	ranked := s.rankCandidates(ctx, "", candidates, s.now())
+	if err := orderRoundRobin(s.db.WithContext(ctx), userID, ranked); err != nil {
+		return "", err
+	}
+	if len(ranked) == 0 {
+		return "", nil
+	}
+	return ranked[0].NumberID, nil
+}
+
+func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []Candidate, roundRobin bool) (Reservation, error) {
 	input.UserID = strings.TrimSpace(input.UserID)
 	input.Callee = strings.TrimSpace(input.Callee)
 	if input.UserID == "" || input.Callee == "" {
@@ -148,6 +163,11 @@ func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []
 			if count > 0 {
 				allocationErr = ErrActiveUserLease
 				return markRequestFailed(tx, &request, "user_busy", allocationErr.Error(), now)
+			}
+		}
+		if roundRobin {
+			if err := orderRoundRobin(tx, input.UserID, ranked); err != nil {
+				return err
 			}
 		}
 		for _, candidate := range ranked {
@@ -285,6 +305,31 @@ func (s *Service) rankCandidates(ctx context.Context, poolID string, candidates 
 		return a.NumberID < b.NumberID
 	})
 	return ranked
+}
+
+func orderRoundRobin(db *gorm.DB, userID string, candidates []Candidate) error {
+	if len(candidates) < 2 {
+		return nil
+	}
+	var last CallRequest
+	// Advance from the last allocated line that actually bound an outbound call.
+	if err := db.Select("selected_number_id").Where("user_id = ? AND call_id <> '' AND selected_number_id <> ''", userID).
+		Order("created_at DESC, id DESC").Limit(1).Find(&last).Error; err != nil {
+		return err
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		aReady, bReady := a.AlreadyActive && a.IMSReady, b.AlreadyActive && b.IMSReady
+		if aReady != bReady {
+			return aReady
+		}
+		aAfter, bAfter := a.NumberID > last.SelectedNumberID, b.NumberID > last.SelectedNumberID
+		if aAfter != bAfter {
+			return aAfter
+		}
+		return a.NumberID < b.NumberID
+	})
+	return nil
 }
 
 func validCandidate(candidate Candidate) bool {

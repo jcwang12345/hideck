@@ -55,7 +55,7 @@ class _FakeMedia implements CallMedia {
 }
 
 void main() {
-  test('套餐绑定多个号码时，拨号请求使用用户手动选择的主叫号码', () async {
+  test('套餐主叫默认由后端轮询，手动指定只覆盖本次拨号', () async {
     final requests = <Object?>[];
     final api = HideckApi(
       client: MockClient((request) async {
@@ -64,6 +64,7 @@ void main() {
             return _json({
               'authorized': true,
               'managed': true,
+              'next_number_id': 'line-a',
               'lines': [
                 {'id': 'line-a', 'number': '+12025550101'},
                 {'id': 'line-b', 'number': '+12025550102'},
@@ -72,6 +73,8 @@ void main() {
           case ('POST', '/api/phone/call-requests'):
             requests.add(jsonDecode(request.body)['number_id']);
             return _json({'call': _bound}, 202);
+          case ('DELETE', '/api/phone/calls/call-test'):
+            return http.Response('', 204);
           default:
             fail('Unexpected request ${request.method} ${request.url.path}');
         }
@@ -81,14 +84,64 @@ void main() {
     addTearDown(api.dispose);
     addTearDown(controller.dispose);
     await controller.refreshAvailability();
-    expect(controller.canDial, isFalse);
-    await controller.dial(_callee);
-    expect(requests, isEmpty);
+    expect(controller.displayedNumber?.number, '+12025550101');
+    expect(controller.canDial, isTrue);
     controller.selectNumber('not-bound');
-    expect(controller.canDial, isFalse);
+    await controller.dial(_callee);
+    expect(requests, [null]);
+    await controller.hangup();
     controller.selectNumber('line-b');
     await controller.dial(_callee);
-    expect(requests, ['line-b']);
+    expect(requests, [null, 'line-b']);
+    await controller.hangup();
+    await controller.dial(_callee);
+    expect(requests, [null, 'line-b', null]);
+  });
+
+  testWidgets('窄屏首屏能按到所有拨号键和呼叫按钮', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final api = HideckApi(
+      client: MockClient((request) async {
+        if (request.url.path == '/api/phone/dispatch-status') {
+          return _json({
+            'authorized': true,
+            'managed': true,
+            'next_number_id': 'only',
+            'lines': [
+              {'id': 'only', 'number': '+12025550102'},
+            ],
+          });
+        }
+        expect(request.url.path, '/api/phone/calls/active');
+        return _json({'calls': []});
+      }),
+      eventClient: () =>
+          MockClient((_) async => http.Response(': ready\n\n', 200)),
+    );
+    addTearDown(api.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MemberHome(
+          api: api,
+          user: const {'username': 'member'},
+          signOut: () async {},
+          callMedia: _FakeMedia(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('+12025550102'), findsOneWidget);
+    for (final key in '123456789*0#'.split('')) {
+      expect(find.text(key).hitTestable(), findsOneWidget, reason: key);
+    }
+    expect(find.byKey(const Key('dial-two-way')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('拨号后进入通话页，挂断后回到拨号盘', (tester) async {
@@ -102,6 +155,7 @@ void main() {
     JsonObject? lastRecord;
     String? sentDigit;
     var hangups = 0;
+    var dials = 0;
     final api = HideckApi(
       client: MockClient((request) async {
         switch ((request.method, request.url.path)) {
@@ -109,6 +163,7 @@ void main() {
             return _json({
               'authorized': true,
               'managed': true,
+              'next_number_id': 'line-a',
               'lines': [
                 {'id': 'line-a', 'number': '+12025550101'},
                 {'id': 'line-b', 'number': '+12025550102'},
@@ -123,7 +178,10 @@ void main() {
               'records': [?lastRecord],
             });
           case ('POST', '/api/phone/call-requests'):
-            expect(jsonDecode(request.body)['number_id'], 'line-b');
+            expect(
+              jsonDecode(request.body)['number_id'],
+              dials++ == 0 ? 'line-b' : null,
+            );
             active = {..._bound, 'status': 'calling'};
             return _json({'call': active}, 202);
           case ('POST', '/api/phone/calls/call-test/dtmf'):
@@ -157,14 +215,15 @@ void main() {
     final selector = find.byKey(const Key('caller-line-selector'));
     expect(find.text('仅听呼叫'), findsNothing);
     expect(find.text('双向呼叫'), findsNothing);
-    expect(tester.widget<IconButton>(dial).onPressed, isNull);
+    expect(tester.widget<IconButton>(dial).onPressed, isNotNull);
+    expect(find.text('+12025550101'), findsOneWidget);
     await tester.tap(selector);
     await tester.pumpAndSettle();
     await tester.tap(
       find.widgetWithText(CheckedPopupMenuItem<String>, '+12025550102'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('尾号 0102'), findsOneWidget);
+    expect(find.text('+12025550102'), findsOneWidget);
     await tester.tap(dial);
     await tester.pumpAndSettle();
     expect(find.textContaining('请输入有效的被叫号码'), findsOneWidget);
