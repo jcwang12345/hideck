@@ -134,7 +134,7 @@ func TestRegisterTCPRetriesUDPAfter503BeforeAuthentication(t *testing.T) {
 	tcpSeen := make(chan string, 1)
 	udpSeen := make(chan string, 1)
 	tcpResult := make(chan error, 1)
-	go serveTCPRegisterStatusCode(tcpRegistrar, 503, tcpSeen, tcpResult)
+	startTCPRegisterResponder(t, tcpRegistrar, 503, tcpSeen, tcpResult)
 	go serveRegisterStatus(udpRegistrar, 200, udpSeen)
 
 	svc, err := New(registerTransportTestConfig("tcp", tcpRegistrar.Addr().String()))
@@ -318,7 +318,7 @@ func TestRegisterTCPDoesNotRetryUDPAfter403(t *testing.T) {
 	defer tcpRegistrar.Close()
 	defer udpRegistrar.Close()
 	tcpResult := make(chan error, 1)
-	go serveTCPRegisterStatusCode(tcpRegistrar, 403, nil, tcpResult)
+	startTCPRegisterResponder(t, tcpRegistrar, 403, nil, tcpResult)
 
 	svc, err := New(registerTransportTestConfig("tcp", tcpRegistrar.Addr().String()))
 	if err != nil {
@@ -351,21 +351,30 @@ func listenRegisterTransports(t *testing.T) (*net.TCPListener, *net.UDPConn) {
 	return tcpRegistrar, udpRegistrar
 }
 
-func serveTCPRegisterStatusCode(listener *net.TCPListener, status int, seen chan<- string, result chan<- error) {
-	conn, err := listener.AcceptTCP()
-	if err != nil {
-		result <- err
-		return
-	}
-	defer conn.Close()
-	request, err := readSIPStreamMessage(bufio.NewReader(conn))
-	if err == nil {
-		if seen != nil {
-			seen <- request
+func startTCPRegisterResponder(t *testing.T, listener *net.TCPListener, status int, seen chan<- string, result chan<- error) {
+	t.Helper()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	go func() {
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			result <- err
+			return
 		}
-		_, err = conn.Write([]byte(registerWireResponse(request, status, "")))
-	}
-	result <- err
+		defer conn.Close()
+		request, err := readSIPStreamMessage(bufio.NewReader(conn))
+		if err == nil {
+			if seen != nil {
+				seen <- request
+			}
+			_, err = conn.Write([]byte(registerWireResponse(request, status, "")))
+		}
+		result <- err
+		if err == nil {
+			// Keep the test transport alive while the client processes the SIP response.
+			<-release
+		}
+	}()
 }
 
 func assertNoUDPRegister(t *testing.T, registrar *net.UDPConn) {
@@ -392,23 +401,6 @@ func registerTransportTestConfig(transport, registrar string) *IMSConfig {
 			AccessType: "wlan1", ContactOrder: []string{"access_type"},
 		},
 	}
-}
-
-func serveTCPRegisterStatus(listener *net.TCPListener, seen chan<- string, result chan<- error) {
-	conn, err := listener.AcceptTCP()
-	if err != nil {
-		result <- err
-		return
-	}
-	defer conn.Close()
-	request, err := readSIPStreamMessage(bufio.NewReader(conn))
-	if err != nil {
-		result <- err
-		return
-	}
-	seen <- request
-	_, err = conn.Write([]byte(registerWireResponse(request, 200, "")))
-	result <- err
 }
 
 func TestRegisterContactUsesRecoveredCarrierTemplate(t *testing.T) {

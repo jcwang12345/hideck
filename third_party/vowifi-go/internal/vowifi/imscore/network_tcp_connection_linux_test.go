@@ -66,7 +66,7 @@ func referenceSupportsMPTCPMSS(t *testing.T, addr *net.TCPAddr) bool {
 		return false
 	}
 	err = setRawTCPMSS(listener)
-	if errors.Is(err, syscall.EOPNOTSUPP) {
+	if errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOPROTOOPT) {
 		return false
 	}
 	if err != nil {

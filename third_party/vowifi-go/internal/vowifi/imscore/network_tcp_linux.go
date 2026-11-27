@@ -27,7 +27,7 @@ func listenSystemIMSTCP(addr *net.TCPAddr, allowFallback bool) (net.Listener, er
 		return nil, fmt.Errorf("imscore: close incompatible MPTCP listener: %w", err)
 	}
 	logging.WarnRate("ims-mptcp-mss", "IMS MPTCP listener cannot set TCP_MAXSEG; retrying with TCP",
-		"err", syscall.EOPNOTSUPP, "mss", ipsec3gppTCPMSS)
+		"mss", ipsec3gppTCPMSS)
 	var config net.ListenConfig
 	config.SetMultipathTCP(false)
 	if addr == nil {
@@ -65,7 +65,7 @@ func mptcpMSSNeedsTCP(protocol int, setMSS func() error) (bool, error) {
 		return false, nil
 	}
 	err := setMSS()
-	if errors.Is(err, syscall.EOPNOTSUPP) {
+	if errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOPROTOOPT) {
 		return true, nil
 	}
 	return false, err

@@ -20,6 +20,7 @@ func TestMPTCPMSSNeedsTCP(t *testing.T) {
 		{name: "plain TCP", protocol: syscall.IPPROTO_TCP},
 		{name: "compatible MPTCP", protocol: unix.IPPROTO_MPTCP},
 		{name: "MPTCP missing MSS", protocol: unix.IPPROTO_MPTCP, setErr: syscall.EOPNOTSUPP, wantFallback: true},
+		{name: "MPTCP without TCP_MAXSEG", protocol: unix.IPPROTO_MPTCP, setErr: syscall.ENOPROTOOPT, wantFallback: true},
 		{name: "permission error", protocol: unix.IPPROTO_MPTCP, setErr: syscall.EPERM, wantErr: syscall.EPERM},
 		{name: "invalid option", protocol: unix.IPPROTO_MPTCP, setErr: syscall.EINVAL, wantErr: syscall.EINVAL},
 	} {
@@ -52,7 +53,7 @@ func TestSystemIMSListenerPreservesCompatibleMPTCP(t *testing.T) {
 			protocol := tcpListenerProtocol(t, reference)
 			mssErr := setRawTCPMSS(reference)
 			wantProtocol := protocol
-			if protocol == unix.IPPROTO_MPTCP && errors.Is(mssErr, syscall.EOPNOTSUPP) {
+			if protocol == unix.IPPROTO_MPTCP && (errors.Is(mssErr, syscall.EOPNOTSUPP) || errors.Is(mssErr, syscall.ENOPROTOOPT)) {
 				wantProtocol = syscall.IPPROTO_TCP
 			} else if mssErr != nil {
 				t.Fatalf("reference MSS: %v", mssErr)

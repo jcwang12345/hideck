@@ -126,7 +126,17 @@ func (s *Service) expirePendingSMSAfter(callID string, delay time.Duration) {
 		s.takePendingSMSByCallID(callID)
 		return
 	}
+	// StopCurrent closes stop and acquires outboundMu to clear pending SMS
+	// before waiting for networkDone. Do not add timers once shutdown starts.
+	s.outboundMu.Lock()
+	select {
+	case <-s.stop:
+		s.outboundMu.Unlock()
+		return
+	default:
+	}
 	s.networkDone.Add(1)
+	s.outboundMu.Unlock()
 	go func() {
 		defer s.networkDone.Done()
 		timer := time.NewTimer(delay)

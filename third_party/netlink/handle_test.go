@@ -40,7 +40,8 @@ func TestHandleCreateClose(t *testing.T) {
 }
 
 func TestHandleCreateNetns(t *testing.T) {
-	skipUnlessRoot(t)
+	tearDown := setUpNetlinkTest(t)
+	defer tearDown()
 
 	id := make([]byte, 4)
 	if _, err := io.ReadFull(rand.Reader, id); err != nil {
@@ -67,6 +68,9 @@ func TestHandleCreateNetns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer newNs.Close()
+	if err := netns.Set(curNs); err != nil {
+		t.Fatal(err)
+	}
 
 	nh, err := NewHandleAt(newNs)
 	if err != nil {

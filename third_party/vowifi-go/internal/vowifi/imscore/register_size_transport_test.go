@@ -23,7 +23,7 @@ func TestAutoRegisterOverUDPLimitUsesTCP(t *testing.T) {
 	defer udpRegistrar.Close()
 	seen := make(chan string, 1)
 	result := make(chan error, 1)
-	go serveTCPRegisterStatus(tcpRegistrar, seen, result)
+	startTCPRegisterResponder(t, tcpRegistrar, 200, seen, result)
 
 	svc, err := New(largeRegisterTestConfig(tcpRegistrar.Addr().String()))
 	if err != nil {
@@ -75,7 +75,7 @@ func TestAutoRegisterOverUDPLimitDoesNotRetryUDPAfterSIPFailure(t *testing.T) {
 	defer tcpRegistrar.Close()
 	defer udpRegistrar.Close()
 	tcpResult := make(chan error, 1)
-	go serveTCPRegisterStatusCode(tcpRegistrar, 503, nil, tcpResult)
+	startTCPRegisterResponder(t, tcpRegistrar, 503, nil, tcpResult)
 
 	svc, err := New(largeRegisterTestConfig(tcpRegistrar.Addr().String()))
 	if err != nil {

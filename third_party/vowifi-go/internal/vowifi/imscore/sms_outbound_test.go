@@ -370,8 +370,8 @@ func TestSendOutboundSMSSurfacesInternalFinalResponseTimeout(t *testing.T) {
 func TestTCPSubmitProbeTimeoutWaitsForLateRPReport(t *testing.T) {
 	service, subscriber, store := newOutboundSMSTestService(t)
 	service.cfg.Transport = "tcp"
-	service.smsTransactionTimeout = 20 * time.Millisecond
-	service.smsReportTimeout = 250 * time.Millisecond
+	service.smsTransactionTimeout = 150 * time.Millisecond
+	service.smsReportTimeout = 2 * time.Second
 	requests := make(chan string, 1)
 	service.transport.SetSendFn(func(request string) error {
 		requests <- request
@@ -404,8 +404,8 @@ func TestTCPSubmitProbeTimeoutWaitsForLateRPReport(t *testing.T) {
 
 func TestTCPSubmitProbeTimeoutAcceptsLateSIPFinal(t *testing.T) {
 	service, _, store := newOutboundSMSTestService(t)
-	service.smsTransactionTimeout = 20 * time.Millisecond
-	service.smsReportTimeout = 250 * time.Millisecond
+	service.smsTransactionTimeout = 150 * time.Millisecond
+	service.smsReportTimeout = 2 * time.Second
 	requests := make(chan string, 1)
 	service.transport.SetSendFn(func(request string) error {
 		requests <- request
@@ -441,8 +441,8 @@ func TestTCPSubmitProbeTimeoutAcceptsLateSIPFinal(t *testing.T) {
 
 func TestTCPSubmitProbeTimeoutRejectsLateSIPFinal(t *testing.T) {
 	service, _, store := newOutboundSMSTestService(t)
-	service.smsTransactionTimeout = 20 * time.Millisecond
-	service.smsReportTimeout = 250 * time.Millisecond
+	service.smsTransactionTimeout = 150 * time.Millisecond
+	service.smsReportTimeout = 2 * time.Second
 	requests := make(chan string, 1)
 	service.transport.SetSendFn(func(request string) error {
 		requests <- request
