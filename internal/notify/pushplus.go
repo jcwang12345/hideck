@@ -40,7 +40,7 @@ func (c *PushplusChannel) Send(text string) error {
 }
 
 func (c *PushplusChannel) SendWithContext(ctx NotificationContext) error {
-	title := fmt.Sprintf("[HiDeck] %s", ctx.NotificationTitle())
+	title := fmt.Sprintf("[sky-card平台] %s", ctx.NotificationTitle())
 
 	payload := map[string]interface{}{
 		"token":    c.cfg.Token,

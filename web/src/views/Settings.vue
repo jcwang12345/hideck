@@ -454,7 +454,7 @@ onMounted(() => {
       class="settings-workspace-stage"
       compact
       kicker="GATEWAY CONTROL"
-      title="HiDeck Gateway"
+      title="sky-card平台 网关"
       subtitle="管理访问安全、运行环境、系统集成与消息通知通道"
       status="系统配置已加载"
       tone="success"
@@ -496,7 +496,7 @@ onMounted(() => {
                无法确认密码来源，修改功能已暂时禁用。
              </div>
              <div v-else-if="passwordManagedByEnvironment" class="rounded-[var(--ui-radius-lg)] border border-amber-300/60 bg-amber-50/80 dark:border-amber-500/30 dark:bg-amber-500/10 px-4 py-3 text-sm leading-6 text-amber-800 dark:text-amber-200">
-               当前密码由环境变量 <code>{{ passwordStatus.environment_variable || 'PROXY_WEB_PASSWORD' }}</code> 管理。请在部署环境中修改后重启 HiDeck；控制台不会覆盖它。
+               当前密码由环境变量 <code>{{ passwordStatus.environment_variable || 'PROXY_WEB_PASSWORD' }}</code> 管理。请在部署环境中修改后重启 sky-card平台；控制台不会覆盖它。
              </div>
              <div v-else-if="passwordStatus.change_required" class="rounded-[var(--ui-radius-lg)] border border-amber-300/60 bg-amber-50/80 dark:border-amber-500/30 dark:bg-amber-500/10 px-4 py-3 text-sm leading-6 text-amber-800 dark:text-amber-200">
                当前密码为初始明文凭证或强度不足，请尽快修改。
@@ -570,7 +570,7 @@ onMounted(() => {
               <FieldRow label="配置路径" :value="systemInfo.config" monospace copyable />
             </div>
             <div class="p-3 bg-[var(--ui-surface-muted)] rounded-[var(--ui-radius-lg)]">
-              <FieldRow label="项目主页" value="https://github.com/yibaiba/hideck" monospace copyable />
+              <FieldRow label="上游项目主页" value="https://github.com/yibaiba/hideck" monospace copyable />
             </div>
             <div class="ui-panel-muted px-4 py-4">
               <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -956,7 +956,7 @@ onMounted(() => {
                       type="textarea"
                       :rows="7"
                       resize="vertical"
-                      placeholder="留空使用 HiDeck 默认 JSON 请求体"
+                      placeholder="留空使用 sky-card平台默认 JSON 请求体"
                       class="font-mono"
                     />
                     <div class="text-xs leading-relaxed text-[var(--ui-muted)] mt-1">

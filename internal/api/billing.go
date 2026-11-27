@@ -237,7 +237,7 @@ func (s *Server) listBillingInvoices(c *gin.Context) {
 		}
 	}
 	writer.Flush()
-	c.Header("Content-Disposition", `attachment; filename="hideck-billing.csv"`)
+	c.Header("Content-Disposition", `attachment; filename="sky-card-billing.csv"`)
 	c.Data(http.StatusOK, "text/csv; charset=utf-8", content.Bytes())
 }
 

@@ -51,7 +51,7 @@ export const en: typeof zhCN = {
     expandSidebar: 'Expand sidebar',
     collapseSidebar: 'Collapse sidebar',
     logout: 'Sign out',
-    logoutConfirm: 'Sign out of HiDeck?',
+    logoutConfirm: 'Sign out of sky-card平台?',
     logoutTitle: 'Sign out',
     logoutAction: 'Sign out',
     admin: 'Admin',
@@ -70,11 +70,11 @@ export const en: typeof zhCN = {
     switchToEn: 'Switch to English'
   },
   login: {
-    productAria: 'HiDeck product',
+    productAria: 'sky-card平台 product',
     statusAria: 'Console status',
     headline: 'Modem control console',
     lede: 'Manage devices, network, SMS, and VoWiFi from one place.',
-    title: 'Sign in to HiDeck',
+    title: 'Sign in to sky-card平台',
     subtitle: 'Use an admin account to open the console',
     username: 'Username',
     usernamePlaceholder: 'Enter username',
@@ -87,7 +87,7 @@ export const en: typeof zhCN = {
     welcome: 'Welcome back',
     changePassword: 'Change password',
     weakPasswordTitle: 'Change the weak password',
-    weakPasswordEnv: 'The login password is too weak and is managed by {variable}. HiDeck will not overwrite the environment variable. Change it in the deploy environment and restart.',
+    weakPasswordEnv: 'The login password is too weak and is managed by {variable}. sky-card平台 will not overwrite the environment variable. Change it in the deploy environment and restart.',
     weakPasswordAck: 'OK',
     passwordUpdated: 'Password updated'
   },
@@ -400,11 +400,11 @@ export const en: typeof zhCN = {
     subtitle: 'Call forwarding, CLIP, and barring. Change one item at a time.'
   },
   disclaimer: {
-    title: 'HiDeck end-user license and disclaimer',
-    p1: 'HiDeck is a spare-time tool from an independent developer, for research, learning, and personal testing. Do not use it commercially or as production infrastructure.',
-    p2: 'You must follow local law. Do not use HiDeck for fraud, unsolicited SMS, illegal proxies, or unauthorized intrusion testing.',
+    title: 'sky-card平台 end-user license and disclaimer',
+    p1: 'sky-card平台 is a spare-time tool from an independent developer, for research, learning, and personal testing. Do not use it commercially or as production infrastructure.',
+    p2: 'You must follow local law. Do not use sky-card平台 for fraud, unsolicited SMS, illegal proxies, or unauthorized intrusion testing.',
     p3: 'The software talks to modems at a low level and may have unknown defects. Hardware damage, unexpected charges, and privacy loss are your responsibility.',
-    p4: 'Continuing means you accept this agreement. If you refuse, HiDeck will uninstall and clean up.',
+    p4: 'Continuing means you accept this agreement. If you refuse, sky-card平台 will uninstall and clean up.',
     typeHint: 'Type “{phrase}” to unlock the button',
     placeholder: 'Type: {phrase}',
     phrase: 'I agree and confirm',

@@ -1,6 +1,6 @@
 appname=hideck
 version=@VERSION@
-display_name=HiDeck
+display_name=sky-card平台
 desc=USB 模组管理、短信、WiFi Calling 与模组直拨。通过 Docker 运行，需要 host 网络及 USB 设备访问。
 platform=all
 source=thirdparty

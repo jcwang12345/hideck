@@ -1,6 +1,6 @@
-# HiDeck MCP 接入
+# sky-card平台 MCP 接入
 
-HiDeck 通过 MCP 向 CLI 和 IDE 中的 AI 助手提供 125 个业务工具。服务默认关闭，在网页「设置 → MCP 接入」开启，使用独立令牌连接。
+sky-card平台 通过 MCP 向 CLI 和 IDE 中的 AI 助手提供 125 个业务工具。服务默认关闭，在网页「设置 → MCP 接入」开启，使用独立令牌连接。
 
 ## 连接
 
@@ -22,9 +22,9 @@ HiDeck 通过 MCP 向 CLI 和 IDE 中的 AI 助手提供 125 个业务工具。�
 | [Pi Agent](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) | `~/.pi/agent/mcp.json` | 新版内置 MCP，使用 URL 与请求头；`pi mcp list` 验证，`/reload` 重载 |
 | [Grok Build](https://docs.x.ai/build/features/mcp-servers) | `~/.grok/config.toml`，支持 `GROK_HOME` | TOML 的 `mcp_servers.hideck`，使用 `headers`；`grok mcp doctor hideck` 诊断，`/mcps` 中按 `r` 刷新 |
 
-HiDeck 服务已经运行在服务端，以上客户端直接连接远程地址。配置应合并到原文件，保留其他连接及设置；自定义配置目录以客户端的实际设置为准。Agent 所在机器必须能访问服务地址，使用本地 CA 的 HTTPS 服务时需信任该 CA。旧版 Pi 若没有 `pi mcp` 命令，需升级到支持内置 MCP 的版本，或使用该版本已安装的 MCP 扩展配置，不能照搬新版配置。
+sky-card平台 服务已经运行在服务端，以上客户端直接连接远程地址。配置应合并到原文件，保留其他连接及设置；自定义配置目录以客户端的实际设置为准。Agent 所在机器必须能访问服务地址，使用本地 CA 的 HTTPS 服务时需信任该 CA。旧版 Pi 若没有 `pi mcp` 命令，需升级到支持内置 MCP 的版本，或使用该版本已安装的 MCP 扩展配置，不能照搬新版配置。
 
-服务地址为 HiDeck 访问地址加 `/mcp`，支持 HTTP 和 HTTPS，例如 `http://<主机>:<HTTP 端口>/mcp` 或 `https://hideck.example.com/mcp`。网页配置使用当前网页的协议、主机和端口；跨机器连接时，应填写 Agent 实际能够访问的地址。
+服务地址为 sky-card平台 访问地址加 `/mcp`，支持 HTTP 和 HTTPS，例如 `http://<主机>:<HTTP 端口>/mcp` 或 `https://hideck.example.com/mcp`。网页配置使用当前网页的协议、主机和端口；跨机器连接时，应填写 Agent 实际能够访问的地址。
 
 连接使用 Streamable HTTP，协议版本自动协商。支持等待参数的模板提供六分钟等待窗口，以覆盖五分钟 eSIM 下载操作。各客户端的验证范围见 [验证说明](mcp-validation.md)。
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-# HiDeck
+# sky-card平台
 
 **Qualcomm 4G / LTE / 5G 모뎀용 셀프 호스팅 콘솔**
 
@@ -41,7 +41,7 @@
 
 HiDeck은 장치, 네트워크, SMS, 연락처, 전화, eSIM, MBN, 프록시, 명령, 잔액, 작업, 진단을 위한 MCP 도구 125개를 제공합니다. 기본적으로 비활성화되어 있습니다. 설정의 「MCP 接入」에서 활성화하고 전용 토큰을 만드세요. 토큰 원문은 생성할 때 한 번만 표시됩니다.
 
-Codex, Claude Code, Cursor, Gemini CLI, Hermes Agent, DeepSeek dsh, Pi Agent, Grok Build용 설정 템플릿을 제공합니다. 설정을 복사하거나 「复制给 Agent」를 통해 로컬 설정을 수정할 수 있는 Agent에 전달하세요. 실행 중인 HiDeck에 Streamable HTTP로 연결하므로 Agent 컴퓨터에 별도의 HiDeck MCP 서버를 설치할 필요가 없습니다.
+Codex, Claude Code, Cursor, Gemini CLI, Hermes Agent, DeepSeek dsh, Pi Agent, Grok Build용 설정 템플릿을 제공합니다. 설정을 복사하거나 「复制给 Agent」를 통해 로컬 설정을 수정할 수 있는 Agent에 전달하세요. 실행 중인 HiDeck에 Streamable HTTP로 연결하므로 Agent 컴퓨터에 별도의 sky-card平台 MCP 서버를 설치할 필요가 없습니다.
 
 주소는 `http://YOUR_IP:7575/mcp` 또는 HTTPS의 같은 경로입니다. 토큰은 공개된 모든 업무 기능의 권한을 가지며 설정에서 폐기하거나 삭제할 수 있습니다. 브라우저 오디오를 사용하는 통화 제어는 전화 페이지의 「连接 MCP」에서 토큰을 승인하고 페이지를 열어 두어야 합니다.
 

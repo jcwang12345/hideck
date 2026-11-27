@@ -34,7 +34,7 @@ $(eval $(call Download,brotli))
 define Package/hideck-adb
   SECTION:=utils
   CATEGORY:=Utilities
-  TITLE:=Private modern ADB for HiDeck module voice
+  TITLE:=Private modern ADB for sky-card平台 module voice
   URL:=https://github.com/nmeum/android-tools
   DEPENDS:=+libstdcpp +libatomic +libusb-1.0 +liblz4 +libzstd +protobuf +zlib
 endef

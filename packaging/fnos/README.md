@@ -10,7 +10,7 @@
 - 镜像发布支持 Linux amd64、arm64；FPK 本身不包含平台二进制，声明 `platform=all`。不据此声明支持 32 位 ARM 或其他架构。
 - USB 模组接入 NAS；虚拟机中的 fnOS 还需要把物理 USB 设备直通给虚拟机。
 - 宿主机需要对应的 USB 串口/QMI/MBIM 驱动。模组直拨另需 `snd_usb_audio`；ADB、ALSA 用户态工具和已适配模组语音资源需要由包含这些改动的镜像提供，FPK 不会为旧镜像补装。
-- 不要同时运行另一套 HiDeck 或其他程序控制同一模组。安装不会停止、替换原有部署或迁移原有数据。
+- 不要同时运行另一套 sky-card平台 或其他程序控制同一模组。安装不会停止、替换原有部署或迁移原有数据。
 
 容器沿用主项目的 `network_mode: host`、`privileged: true`、`/dev:/dev`，这意味着广泛的宿主机设备访问。安装向导要求明确确认。安装脚本不安装宿主机软件包、不改内核或设备权限，不自动开启 ADB、切换 RF/通话模式或重启模组。
 
@@ -39,7 +39,7 @@ python3 packaging/fnos/build.py --version "$HIDECK_RELEASE_VERSION" \
 1. 解析版本 tag 对应的 Git commit，以及镜像多架构 index digest。
 2. 通过不可变的子镜像 digest 检查 amd64/arm64 的源码、版本和架构标签，必须都与目标 tag 一致。
 3. 默认配置和 LICENSE 通过 `git show <commit>:<path>` 获取，不复制当前工作区可能较新或未提交的内容。
-4. 在无网络、无宿主挂载、无硬件访问、只读且非 root 的临时容器中检查 ADB 的 `-t` / `-L` 能力、ALSA 程序及 HiDeck 可执行文件存在。只运行工具版本/帮助命令，不启动 HiDeck 或 ADB 服务；超时清理本次唯一命名的检查容器。
+4. 在无网络、无宿主挂载、无硬件访问、只读且非 root 的临时容器中检查 ADB 的 `-t` / `-L` 能力、ALSA 程序及 sky-card平台 可执行文件存在。只运行工具版本/帮助命令，不启动 sky-card平台 或 ADB 服务；超时清理本次唯一命名的检查容器。
 5. FPK 的 Compose 固定到 index digest；`app/defaults/release.json` 记录版本、源码 commit、镜像和默认配置哈希。
 
 这些检查证明镜像工具可执行和版本一致，不替代模组真机功能验收。镜像同名标签后续变化不会改变已经生成的 FPK 所使用的内容。
@@ -48,10 +48,10 @@ GitHub Actions 的 **Build and Push Docker Image** 成功后，会把该次发�
 
 1. 在与包相同的目录核对 `sha256sum -c hideck_<版本>_fnos.fpk.sha256`。
 2. 在飞牛应用中心选择手动安装此包，选择应用存储位置并确认权限提示。
-3. 从桌面打开 HiDeck；默认管理地址为 `http://NAS_IP:7575`，初始账号为 `admin / admin`，首次登录立即修改密码。
-4. 在 HiDeck 中检查设备后，再明确选择需要的通话模式。安装包本身不改变原有运营商兼容策略。
+3. 从桌面打开 sky-card平台；默认管理地址为 `http://NAS_IP:7575`，初始账号为 `admin / admin`，首次登录立即修改密码。
+4. 在 sky-card平台 中检查设备后，再明确选择需要的通话模式。安装包本身不改变原有运营商兼容策略。
 
-桌面入口使用独立标签页，默认仅管理员可见。这只是飞牛入口可见性，不是 HiDeck 鉴权；知道地址的客户端仍能访问 HiDeck 登录页。不要将管理端口无保护地暴露到互联网。
+桌面入口使用独立标签页，默认仅管理员可见。这只是飞牛入口可见性，不是 sky-card平台 鉴权；知道地址的客户端仍能访问 sky-card平台 登录页。不要将管理端口无保护地暴露到互联网。
 
 ## 数据与升级
 
@@ -70,14 +70,14 @@ GitHub Actions 的 **Build and Push Docker Image** 成功后，会把该次发�
 
 ## HTTPS、IPv6 与 WebRTC
 
-安装向导和安装后的应用配置向导可修改桌面入口协议、端口。例如，先在 HiDeck 启用 HTTPS、信任证书并验证 `https://NAS_IP:7576`，再把入口选为 `https`、`7576`。配置保存在 `${TRIM_PKGETC}/fnos-entry.conf`，重启、升级后重新生成入口，不会被包内 HTTP 默认值覆盖。
+安装向导和安装后的应用配置向导可修改桌面入口协议、端口。例如，先在 sky-card平台 启用 HTTPS、信任证书并验证 `https://NAS_IP:7576`，再把入口选为 `https`、`7576`。配置保存在 `${TRIM_PKGETC}/fnos-entry.conf`，重启、升级后重新生成入口，不会被包内 HTTP 默认值覆盖。
 
-入口仍使用访问飞牛桌面的主机名/IP，不支持另填不同域名；不同域名的反向代理地址应直接用浏览器访问。设置入口不改变 HiDeck 的 HTTP/HTTPS 监听、不生成证书，也不转发 WebRTC UDP。使用当前协议/端口成功打开桌面不能证明证书或语音媒体链路已正常。
+入口仍使用访问飞牛桌面的主机名/IP，不支持另填不同域名；不同域名的反向代理地址应直接用浏览器访问。设置入口不改变 sky-card平台 的 HTTP/HTTPS 监听、不生成证书，也不转发 WebRTC UDP。使用当前协议/端口成功打开桌面不能证明证书或语音媒体链路已正常。
 
 - 管理 HTTP 默认 `7575/TCP`；内置 HTTPS 默认 `7576/TCP`，只有配置启用后才监听；WebRTC 媒体默认 `7580/UDP`。
 - 使用 host 网络，不额外关闭 IPv6。实际 IPv4/IPv6 可达性仍取决于 NAS、路由器和防火墙；不是“有 HTTPS 就有音频”。
-- 飞牛桌面或 FN Connect 的 HTTPS 不会自动使另一个 HTTP 端口成为受信任页面，也不能保证转发 HiDeck 的 UDP 媒体。
-- 双向麦克风使用受信任的 HiDeck HTTPS 页面。配置方法见 [HTTPS 与 WebRTC](../../docs/https-webrtc.md)；使用本地 CA 时客户端仍需正确安装信任。
+- 飞牛桌面或 FN Connect 的 HTTPS 不会自动使另一个 HTTP 端口成为受信任页面，也不能保证转发 sky-card平台 的 UDP 媒体。
+- 双向麦克风使用受信任的 sky-card平台 HTTPS 页面。配置方法见 [HTTPS 与 WebRTC](../../docs/https-webrtc.md)；使用本地 CA 时客户端仍需正确安装信任。
 - 飞牛可能占用或重定向 80/443；不要让 Caddy/Nginx 抢占系统端口。先查看[官方端口说明](https://help.fnnas.com/articles/v1/settings/port-customization)，可选独立 HTTPS 端口，并同步配置媒体可达性。
 
 PC/SC 读卡器还需要宿主机 pcscd 与 socket 共享，见 [Docker PC/SC 说明](../../DOCKERHUB.md#pcsc-smart-card-readers)。基础 FPK 不替宿主机安装 pcscd，也不默认挂载不存在的 socket。

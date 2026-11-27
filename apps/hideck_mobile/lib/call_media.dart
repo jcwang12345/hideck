@@ -133,7 +133,7 @@ class NativeCallMedia implements CallMedia {
         'video': false,
       });
     } catch (_) {
-      throw StateError('无法启用麦克风，请在手机设置中授权 HiDeck');
+      throw StateError('无法启用麦克风，请在手机设置中授权 sky-card');
     }
   }
 

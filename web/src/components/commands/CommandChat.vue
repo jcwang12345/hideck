@@ -64,13 +64,13 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <section class="chat-shell" aria-label="HiDeck 命令会话">
+  <section class="chat-shell" aria-label="sky-card平台 命令会话">
     <header class="chat-header">
       <div class="chat-heading">
         <span class="chat-title-icon" aria-hidden="true"><el-icon><Chat24Regular /></el-icon></span>
         <div>
           <div class="chat-title-row">
-            <h2>HiDeck 命令会话</h2>
+            <h2>sky-card平台 命令会话</h2>
             <span class="stream-state" :class="{ online: streamConnected }" aria-live="polite">
               <el-icon><PlugConnected24Regular /></el-icon>
               {{ streamConnected ? '实时连接' : streamStarted ? '正在重连' : '实时连接已暂停' }}

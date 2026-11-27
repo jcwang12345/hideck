@@ -88,20 +88,20 @@ onMounted(load)
 
 <template>
   <main class="app-page app-releases">
-    <PageHeader title="App 管理" subtitle="发布 Android 安装包。新版 App 启动时会检查这里的最新版本。">
+    <PageHeader title="App 管理" subtitle="发布 sky-card 的 Android 安装包。App 启动时会检查这里的最新版本。">
       <template #actions><RefreshButton :loading="loading" :disabled="publishing" @click="load" /></template>
     </PageHeader>
 
     <div class="release-grid">
       <section class="ui-card release-panel">
-        <h2>最新 Android 版本</h2>
+        <h2>sky-card 最新版本</h2>
         <p v-if="loading && !release" role="status">正在读取版本…</p>
         <p v-else-if="!release">暂无已发布版本。</p>
         <template v-else>
           <div class="release-version"><strong>{{ release.version_name }}</strong><span>构建 {{ release.version_code }}</span></div>
           <p>{{ sizeLabel }} · {{ displayDate(release.published_at) }} 发布</p>
           <p v-if="release.notes" class="release-notes">{{ release.notes }}</p>
-          <a class="el-button el-button--primary download-link" :href="release.download_url" download>下载 APK</a>
+          <a class="el-button el-button--primary download-link" :href="release.download_url" download>下载 sky-card APK</a>
           <details class="checksum">
             <summary>文件校验值（SHA-256）</summary>
             <code>{{ release.sha256 }}</code>

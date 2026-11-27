@@ -239,13 +239,13 @@ function waitForMediaConnection(peer: RTCPeerConnection, dependencies: PhoneMedi
   if (peer.connectionState === 'connected') return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     const timeout = dependencies.setTimer(
-      () => finish(new Error('听筒连接超时，请检查浏览器到 HiDeck 的 UDP 媒体通道')),
+      () => finish(new Error('听筒连接超时，请检查浏览器到 sky-card平台 的 UDP 媒体通道')),
       MEDIA_CONNECTION_TIMEOUT_MS
     )
     const onChange = () => {
       if (peer.connectionState === 'connected') finish()
       else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
-        finish(new Error('听筒媒体连接失败，请检查浏览器到 HiDeck 的 UDP 媒体通道'))
+        finish(new Error('听筒媒体连接失败，请检查浏览器到 sky-card平台 的 UDP 媒体通道'))
       }
     }
     const finish = (error?: Error) => {

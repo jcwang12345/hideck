@@ -1,6 +1,6 @@
 <div align="center">
 
-# HiDeck
+# sky-card平台
 
 **Console auto-hébergée pour modems Qualcomm 4G / LTE / 5G**
 
@@ -39,9 +39,9 @@ Notes de protocole : [VoWiFi](../docs/vowifi-protocol-alignment.md) · [VoLTE](.
 
 ## MCP / assistants IA
 
-HiDeck fournit 125 outils MCP pour les appareils, réseaux, SMS, contacts, appels, eSIM, MBN, proxies, commandes, solde, tâches et diagnostics. Le service est désactivé par défaut. Activez-le dans « MCP 接入 » des paramètres et créez un jeton indépendant ; sa valeur complète ne s’affiche qu’une fois.
+sky-card平台 fournit 125 outils MCP pour les appareils, réseaux, SMS, contacts, appels, eSIM, MBN, proxies, commandes, solde, tâches et diagnostics. Le service est désactivé par défaut. Activez-le dans « MCP 接入 » des paramètres et créez un jeton indépendant ; sa valeur complète ne s’affiche qu’une fois.
 
-Des modèles sont disponibles pour Codex, Claude Code, Cursor, Gemini CLI, Hermes Agent, DeepSeek dsh, Pi Agent et Grok Build. Copiez la configuration ou utilisez « 复制给 Agent » pour qu’un Agent ayant accès à la configuration locale l’intègre. La connexion utilise Streamable HTTP vers HiDeck déjà en cours d’exécution ; aucun serveur MCP HiDeck supplémentaire n’est nécessaire sur la machine de l’Agent.
+Des modèles sont disponibles pour Codex, Claude Code, Cursor, Gemini CLI, Hermes Agent, DeepSeek dsh, Pi Agent et Grok Build. Copiez la configuration ou utilisez « 复制给 Agent » pour qu’un Agent ayant accès à la configuration locale l’intègre. La connexion utilise Streamable HTTP vers sky-card平台 déjà en cours d’exécution ; aucun serveur MCP sky-card平台 supplémentaire n’est nécessaire sur la machine de l’Agent.
 
 Utilisez `http://YOUR_IP:7575/mcp` ou le même chemin en HTTPS. Les jetons donnent accès à toutes les fonctions métier exposées et peuvent être révoqués ou supprimés dans les paramètres. Pour les appels utilisant l’audio du navigateur, autorisez le jeton via « 连接 MCP » sur la page téléphone et gardez cette page ouverte.
 

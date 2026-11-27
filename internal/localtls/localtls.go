@@ -132,7 +132,7 @@ func createCA(certificatePath, keyPath string) (*x509.Certificate, *ecdsa.Privat
 		return nil, nil, err
 	}
 	template := &x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: "HiDeck Local CA"},
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "sky-card Local CA"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), IsCA: true,
 		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}

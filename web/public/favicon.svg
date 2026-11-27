@@ -11,5 +11,5 @@
     stroke="#66efbd"
     stroke-width="1"
   />
-  <path d="M9.5 9 H13 V14.25 H19 V9 H22.5 V23 H19 V17.5 H13 V23 H9.5 Z" fill="#f4fffb"/>
+  <path d="M22 9.5 H14 A4.25 4.25 0 0 0 14 18 H18 A1.25 1.25 0 0 1 18 20.5 H10 V23.5 H18 A4.25 4.25 0 0 0 18 15 H14 A1.25 1.25 0 0 1 14 12.5 H22 Z" fill="#f4fffb"/>
 </svg>

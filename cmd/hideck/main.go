@@ -75,12 +75,12 @@ func main() {
 	// pkg/logger adds one caller skip for its own wrappers and the engine
 	// wrappers add theirs, so take one back to report the real caller.
 	enginelogger.Set(logger.ZapLogger().WithOptions(zap.AddCallerSkip(-1)))
-	logger.Info("HiDeck 模组管理器启动中...")
+	logger.Info("sky-card平台 模组管理器启动中...")
 
 	go func() {
 		disclaimer := `
 ======================================================================
-【HiDeck 免责与使用声明】
+【sky-card平台 免责与使用声明】
 1. 本软件仅供个人技术测试与研究交流，严禁任何商业用途。
 2. 严禁将本软件用于任何非法或违规场景。
 3. 本软件涉及底层通信操作，因测试产生的硬件、资费或网络风险由用户自行承担。

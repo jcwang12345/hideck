@@ -249,9 +249,9 @@ func releaseMessage(hasUpdate, isDocker bool, latestVersion string) string {
 		return "当前版本不低于 Docker Hub 最新稳定版本。"
 	}
 	if isDocker {
-		return fmt.Sprintf("Docker Hub 已发布 HiDeck %s，请拉取最新镜像并重新创建容器。", latestVersion)
+		return fmt.Sprintf("Docker Hub 已发布上游版本 %s，请拉取最新镜像并重新创建容器。", latestVersion)
 	}
-	return fmt.Sprintf("Docker Hub 已发布 HiDeck %s；当前构建不支持应用内热替换，请按现有部署方式升级。", latestVersion)
+	return fmt.Sprintf("Docker Hub 已发布上游版本 %s；当前构建不支持应用内热替换，请按现有部署方式升级。", latestVersion)
 }
 
 func DetectDockerEnvironment() bool {

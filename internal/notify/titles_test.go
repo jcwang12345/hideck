@@ -17,7 +17,7 @@ func TestNotificationTitleByEvent(t *testing.T) {
 		{event: "call_ended", want: "通话结束"},
 		{event: "ip_rotated", want: "公网切换"},
 		{event: "wecom_test", want: "通知测试"},
-		{event: "", want: "HiDeck 通知"},
+		{event: "", want: "sky-card平台 通知"},
 	}
 	for _, test := range tests {
 		if got := notificationTitle(test.event); got != test.want {

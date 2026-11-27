@@ -19,12 +19,12 @@ func findADB(lookup func(string) (string, error), lstat func(string) (fs.FileInf
 	if statErr == nil {
 		path, err := lookup(PackagedADBPath)
 		if err != nil {
-			return "", fmt.Errorf("HiDeck 专用 ADB 不可用：%w", err)
+			return "", fmt.Errorf("sky-card平台 专用 ADB 不可用：%w", err)
 		}
 		return path, nil
 	}
 	if !errors.Is(statErr, fs.ErrNotExist) {
-		return "", fmt.Errorf("检查 HiDeck 专用 ADB 失败：%w", statErr)
+		return "", fmt.Errorf("检查 sky-card平台 专用 ADB 失败：%w", statErr)
 	}
 	path, err := lookup("adb")
 	if err != nil {

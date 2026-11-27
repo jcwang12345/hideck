@@ -138,9 +138,9 @@ async function redirectAfterLogin() {
       </div>
 
       <div class="identity-topline">
-        <span class="identity-mark">H</span>
+        <span class="identity-mark">S</span>
         <div>
-          <strong>HiDeck</strong>
+          <strong>sky-card平台</strong>
           <span>MODEM CONTROL</span>
         </div>
       </div>
@@ -205,7 +205,7 @@ async function redirectAfterLogin() {
           </button>
         </form>
 
-        <footer>HiDeck · 2026</footer>
+        <footer>sky-card平台 · 2026</footer>
       </div>
     </section>
 

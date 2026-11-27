@@ -12,7 +12,7 @@ OpenWrt 必须使用 musl 构建、无 UPX 的程序，不能使用依赖 glibc 
 
 仅使用 WiFi Calling、短信等功能时不必安装后两个包。安装包不会切换通话模式、修改 USB 配置或重启模组。
 
-`hideck-adb` 从 [android-tools](https://github.com/nmeum/android-tools) 固定版本源码编译，不覆盖 `/usr/bin/adb`、不在安装时启动 ADB 服务。HiDeck 优先使用专用路径，没有安装时才查找系统 ADB；专用程序存在但不可执行时会报错。
+`hideck-adb` 从 [android-tools](https://github.com/nmeum/android-tools) 固定版本源码编译，不覆盖 `/usr/bin/adb`、不在安装时启动 ADB 服务。sky-card平台 优先使用专用路径，没有安装时才查找系统 ADB；专用程序存在但不可执行时会报错。
 
 [OpenWrt 官方 adb 配方](https://github.com/openwrt/openwrt/blob/main/package/utils/adb/Makefile)基于旧版 Android，缺少需要的 `-t`、`-L` 参数，不能代替此包。模组语音资源已内嵌，但宿主机仍需要新版 ADB、ALSA 和内核 USB 音频支持。
 
@@ -93,7 +93,7 @@ curl -fsSL https://raw.githubusercontent.com/yibaiba/hideck/main/deploy-binary.s
 
 ## 原生动态 musl 二进制（通话录音）
 
-HiDeck 使用动态加载的编码库生成 MP3。静态 musl 程序调用 `dlopen` 会报
+sky-card平台 使用动态加载的编码库生成 MP3。静态 musl 程序调用 `dlopen` 会报
 `Dynamic loading not supported`；仅安装 `lame-lib` 不能解决这一问题。
 Release 自动提供 `hideck_<版本>_openwrt_dynamic_<架构>` 及其 SHA256 文件。
 它保留动态加载能力，并由 IPK/APK 打包流程及 `deploy-binary.sh` 自动选择。
@@ -113,7 +113,7 @@ GitHub Actions 只缓存完整且通过固定 SHA-256 校验的 SDK，每次命�
 缓存受 GitHub 的分支/tag 访问范围约束。后续制包任务通过 Docker named context
 复用同一 SDK，不在容器内重复下载。单独构建 SDK 镜像时，BuildKit cache mount
 保留已验证文件和中断下载，重新执行相同构建可继续下载。校验失败需要人工检查并
-清理对应坏缓存，不会悄悄跳过。缓存不包含 HiDeck 配置或凭证。
+清理对应坏缓存，不会悄悄跳过。缓存不包含 sky-card平台 配置或凭证。
 
 本地也可直接调用：
 
@@ -156,7 +156,7 @@ PCMU 模组直拨的 MP3 编码已验证；AMR 实时编解码仍需对应库。
 
 ## 本地 SDK 构建
 
-需要 Docker（SDK 构建主机为 Linux x86_64）和已经构建好的对应架构动态 musl HiDeck。先构建前端，再用 [build.sh](build.sh) 构建二进制；不能用普通 `CGO_ENABLED=0 go build` 代替 OpenWrt SDK 动态链接流程。
+需要 Docker（SDK 构建主机为 Linux x86_64）和已经构建好的对应架构动态 musl sky-card平台。先构建前端，再用 [build.sh](build.sh) 构建二进制；不能用普通 `CGO_ENABLED=0 go build` 代替 OpenWrt SDK 动态链接流程。
 
 以下以 24.10.8 x86/64 为例，输入放在仓库 `input/` 下，输出使用空目录：
 
@@ -175,6 +175,6 @@ docker run --rm --platform linux/amd64 \
   hideck-openwrt-sdk timeout 3500 sh /src/packaging/openwrt/build-packages.sh
 ```
 
-脚本验证 ELF 架构、动态 musl 解释器并校验输入哈希，使用 SDK 固定的 feeds revision 编译 ADB，仅收集三个 HiDeck 包。主包封装已经编译好的动态程序，并声明 `libgcc`、`lame-lib`、QMI 与内核组件依赖，由目标系统的 opkg/apk 检查并安装。输出带 SHA256SUMS；APK 额外签名并验证。标准库和内核依赖从目标系统匹配的软件源安装，不随附件混装。
+脚本验证 ELF 架构、动态 musl 解释器并校验输入哈希，使用 SDK 固定的 feeds revision 编译 ADB，仅收集三个 sky-card平台 包。主包封装已经编译好的动态程序，并声明 `libgcc`、`lame-lib`、QMI 与内核组件依赖，由目标系统的 opkg/apk 检查并安装。输出带 SHA256SUMS；APK 额外签名并验证。标准库和内核依赖从目标系统匹配的软件源安装，不随附件混装。
 
-二进制发布工作流自动调用 [openwrt-packages.yml](../../.github/workflows/openwrt-packages.yml)，使用同次构建的 HiDeck，避免把尚不识别专用 ADB 路径的旧版本包装进来。也可手动触发 **Build Release Binaries** 从当前源码构建整套产物；源码提交和二进制版本会写入 `BUILDINFO`。`dev` 构建的包管理版本为 `0.0.0`，程序内版本仍为 `dev`；正式发布使用数字版本。
+二进制发布工作流自动调用 [openwrt-packages.yml](../../.github/workflows/openwrt-packages.yml)，使用同次构建的 sky-card平台，避免把尚不识别专用 ADB 路径的旧版本包装进来。也可手动触发 **Build Release Binaries** 从当前源码构建整套产物；源码提交和二进制版本会写入 `BUILDINFO`。`dev` 构建的包管理版本为 `0.0.0`，程序内版本仍为 `dev`；正式发布使用数字版本。

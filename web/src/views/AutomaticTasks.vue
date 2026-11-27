@@ -185,7 +185,7 @@ function taskToInput(task: AutomaticTask, overrides: Partial<AutomaticTaskInput>
   <div class="app-page automation-page">
     <header class="page-heading">
       <div>
-        <span>HIDECK / AUTOMATION</span>
+        <span>sky-card平台 / AUTOMATION</span>
         <h1>{{ t('tasks.title') }}</h1>
         <p>定时执行短信、通话与公网 IP 任务</p>
       </div>

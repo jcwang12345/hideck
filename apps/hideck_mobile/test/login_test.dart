@@ -40,6 +40,8 @@ void main() {
     );
     await tester.pumpWidget(HideckApp(api: api));
     await tester.pumpAndSettle();
+    expect(tester.widget<WidgetsApp>(find.byType(WidgetsApp)).title, 'sky-card');
+    expect(find.text('登录 sky-card'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('username')), 'member');
     await tester.enterText(
       find.byKey(const Key('password')),

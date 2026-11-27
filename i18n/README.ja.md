@@ -1,6 +1,6 @@
 <div align="center">
 
-# HiDeck
+# sky-card平台
 
 **Qualcomm 4G / LTE / 5G モデム向けセルフホストコンソール**
 
@@ -39,9 +39,9 @@ USB モデム、セルラープロキシ、SMS、WiFi calling / IMS 音声、eSI
 
 ## MCP / AI アシスタント
 
-HiDeck は、デバイス、ネットワーク、SMS、連絡先、電話、eSIM、MBN、プロキシ、コマンド、残高、タスク、診断を扱う 125 個の MCP ツールを提供します。サービスは初期状態では無効です。設定の「MCP 接入」で有効にし、専用トークンを作成してください。トークンの平文は作成時に一度だけ表示されます。
+sky-card平台 は、デバイス、ネットワーク、SMS、連絡先、電話、eSIM、MBN、プロキシ、コマンド、残高、タスク、診断を扱う 125 個の MCP ツールを提供します。サービスは初期状態では無効です。設定の「MCP 接入」で有効にし、専用トークンを作成してください。トークンの平文は作成時に一度だけ表示されます。
 
-Codex、Claude Code、Cursor、Gemini CLI、Hermes Agent、DeepSeek dsh、Pi Agent、Grok Build の設定テンプレートを用意しています。設定をコピーするか、「复制给 Agent」でローカル設定を変更できる Agent に渡してください。既存の HiDeck に Streamable HTTP で接続するため、Agent 側に別の HiDeck MCP サーバーをインストールする必要はありません。
+Codex、Claude Code、Cursor、Gemini CLI、Hermes Agent、DeepSeek dsh、Pi Agent、Grok Build の設定テンプレートを用意しています。設定をコピーするか、「复制给 Agent」でローカル設定を変更できる Agent に渡してください。既存の sky-card平台 に Streamable HTTP で接続するため、Agent 側に別の sky-card平台 MCP サーバーをインストールする必要はありません。
 
 接続先は `http://YOUR_IP:7575/mcp` または HTTPS の同じパスです。トークンは公開されている全業務機能への権限を持ち、設定で失効・削除できます。ブラウザ音声を使う通話操作では、電話ページの「连接 MCP」でトークンを承認し、ページを開いたままにしてください。
 

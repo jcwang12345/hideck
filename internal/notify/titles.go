@@ -30,7 +30,7 @@ func notificationTitle(event string) string {
 	case "wecom_test", "bark_test", "webhook_test":
 		return "通知测试"
 	default:
-		return "HiDeck 通知"
+		return "sky-card平台 通知"
 	}
 }
 

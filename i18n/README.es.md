@@ -1,6 +1,6 @@
 <div align="center">
 
-# HiDeck
+# sky-card平台
 
 **Consola autoalojada para módems Qualcomm 4G / LTE / 5G**
 
@@ -39,9 +39,9 @@ Notas de protocolo: [VoWiFi](../docs/vowifi-protocol-alignment.md) · [VoLTE](..
 
 ## MCP / asistentes de IA
 
-HiDeck ofrece 125 herramientas MCP para dispositivos, redes, SMS, contactos, llamadas, eSIM, MBN, proxies, comandos, saldo, tareas y diagnóstico. El servicio está desactivado por defecto. Actívelo en «MCP 接入» en los ajustes y cree un token independiente; el token completo se muestra una sola vez.
+sky-card平台 ofrece 125 herramientas MCP para dispositivos, redes, SMS, contactos, llamadas, eSIM, MBN, proxies, comandos, saldo, tareas y diagnóstico. El servicio está desactivado por defecto. Actívelo en «MCP 接入» en los ajustes y cree un token independiente; el token completo se muestra una sola vez.
 
-Hay plantillas para Codex, Claude Code, Cursor, Gemini CLI, Hermes Agent, DeepSeek dsh, Pi Agent y Grok Build. Copie la configuración o use «复制给 Agent» para que un Agent con acceso a su configuración local la integre. La conexión usa Streamable HTTP con HiDeck ya en ejecución; no hace falta instalar otro servidor MCP de HiDeck en el equipo del Agent.
+Hay plantillas para Codex, Claude Code, Cursor, Gemini CLI, Hermes Agent, DeepSeek dsh, Pi Agent y Grok Build. Copie la configuración o use «复制给 Agent» para que un Agent con acceso a su configuración local la integre. La conexión usa Streamable HTTP con sky-card平台 ya en ejecución; no hace falta instalar otro servidor MCP de sky-card平台 en el equipo del Agent.
 
 Use `http://YOUR_IP:7575/mcp` o la misma ruta por HTTPS. Los tokens tienen todos los permisos de negocio expuestos y pueden revocarse o eliminarse en los ajustes. Para controlar llamadas con audio del navegador, autorice el token mediante «连接 MCP» en la página de teléfono y manténgala abierta.
 

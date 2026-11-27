@@ -1,6 +1,6 @@
 <div align="center">
 
-# HiDeck
+# sky-card平台
 
 **面向高通 4G / LTE / 5G 模组的自托管控制台**
 
@@ -82,7 +82,7 @@ docker compose logs -f hideck
 
 ## MCP / AI 助手
 
-HiDeck 内置远程 MCP 服务，采用 Streamable HTTP，与现有 HTTP/HTTPS 共用端口，地址为 `/mcp`，默认关闭。Agent 直接连接已经运行的 HiDeck，无需在 Agent 所在机器另装 HiDeck MCP 服务端。
+sky-card平台 内置远程 MCP 服务，采用 Streamable HTTP，与现有 HTTP/HTTPS 共用端口，地址为 `/mcp`，默认关闭。Agent 直接连接已经运行的 sky-card平台，无需在 Agent 所在机器另装 sky-card平台 MCP 服务端。
 
 1. 登录网页并确认当前版本的免责声明，在 **设置 → MCP 接入** 开启服务，创建有明确名称的令牌。明文只显示一次，创建后及时保存。
 2. 选择客户端并复制连接配置；也可点击 **复制给 Agent**，让有本机配置权限的 Agent 合并配置，保留原有设置。

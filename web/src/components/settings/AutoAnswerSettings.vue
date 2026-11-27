@@ -129,7 +129,7 @@ async function toggleDevice(row: DeviceRow, value: string | number | boolean) {
   }
   try {
     await ElMessageBox.confirm(
-      `${row.name} 来电持续 ${row.delay_seconds} 秒无人接听时，HiDeck 将自动接听、播放录音、保存对方语音，并发送到 QQ、飞书、Telegram、微信或企业微信机器人。保存修改后生效。`,
+      `${row.name} 来电持续 ${row.delay_seconds} 秒无人接听时，sky-card平台 将自动接听、播放录音、保存对方语音，并发送到 QQ、飞书、Telegram、微信或企业微信机器人。保存修改后生效。`,
       '启用自动接听',
       { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' }
     )

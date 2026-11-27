@@ -75,11 +75,11 @@ internal class AppUpdateInstaller(private val activity: MainActivity) {
 
             activity.runOnUiThread {
                 if (!valid) {
-                    result.error("invalid_package", "安装包的签名、应用 ID 或版本与当前 HiDeck 不匹配。", null)
+                    result.error("invalid_package", "安装包的签名、应用 ID 或版本与当前 sky-card 不匹配。", null)
                     return@runOnUiThread
                 }
                 if (activity.isFinishing || activity.isDestroyed || !canInstall()) {
-                    result.error("install_unavailable", "请返回 HiDeck 后重新检查更新。", null)
+                    result.error("install_unavailable", "请返回 sky-card 后重新检查更新。", null)
                     return@runOnUiThread
                 }
                 try {
@@ -87,7 +87,7 @@ internal class AppUpdateInstaller(private val activity: MainActivity) {
                     val intent = Intent(Intent.ACTION_VIEW)
                         .setDataAndType(uri, "application/vnd.android.package-archive")
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    intent.clipData = ClipData.newRawUri("HiDeck APK", uri)
+                    intent.clipData = ClipData.newRawUri("sky-card APK", uri)
                     activity.startActivity(intent)
                     result.success(null)
                 } catch (_: Exception) {

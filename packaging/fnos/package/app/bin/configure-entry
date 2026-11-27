@@ -45,7 +45,7 @@ trap 'exit 1' HUP INT TERM
 ui_tmp=$(mktemp "$TRIM_APPDEST/ui/.config.XXXXXX")
 printf '%s|%s\n' "$protocol" "$port" > "$entry_tmp"
 # Both interpolated values have strict allowlists; no raw wizard text enters JSON or shell.
-printf '{".url":{"hideck.main":{"title":"HiDeck","icon":"images/icon_{0}.png","type":"url","protocol":"%s","port":"%s","url":"/","allUsers":false,"control":{"accessPerm":"readonly"}}}}\n' "$protocol" "$port" > "$ui_tmp"
+printf '{".url":{"hideck.main":{"title":"sky-card平台","icon":"images/icon_{0}.png","type":"url","protocol":"%s","port":"%s","url":"/","allUsers":false,"control":{"accessPerm":"readonly"}}}}\n' "$protocol" "$port" > "$ui_tmp"
 chmod 644 "$ui_tmp"
 mv -f "$entry_tmp" "$entry_file" || fail '无法保存桌面入口配置。'
 mv -f "$ui_tmp" "$TRIM_APPDEST/ui/config" || fail '无法更新桌面入口，请检查应用目录权限。'

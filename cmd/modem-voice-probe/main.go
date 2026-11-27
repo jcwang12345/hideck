@@ -28,7 +28,7 @@ type options struct {
 
 func main() {
 	var o options
-	flag.StringVar(&o.server, "server", "http://127.0.0.1:7575", "local HiDeck API")
+	flag.StringVar(&o.server, "server", "http://127.0.0.1:7575", "local sky-card平台 API")
 	flag.StringVar(&o.device, "device", "", "explicit device ID")
 	flag.StringVar(&o.iccid, "iccid", "", "expected SIM ICCID; checked before dialing")
 	flag.StringVar(&o.number, "number", "", "authorized test destination")

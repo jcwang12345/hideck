@@ -34,8 +34,8 @@ test('mode availability follows SIM capability and RF lock, not country alone', 
 })
 
 test('ML307C blocks native voice and cellular IMS modes and preserves One NZ WiFi calling', () => {
-  const reason = 'ML307C 在 HiDeck 中不支持原生 VoLTE 和模组直拨'
-  const cellularReason = 'ML307C 在 HiDeck 中不支持通过模组蜂窝数据使用软件 IMS'
+  const reason = 'ML307C 在 sky-card平台 中不支持原生 VoLTE 和模组直拨'
+  const cellularReason = 'ML307C 在 sky-card平台 中不支持通过模组蜂窝数据使用软件 IMS'
   const oneNZ = {
     ...device(), phone_region: 'NZ', native_voice_unavailable_reason: reason,
     cellular_ims_unavailable_reason: cellularReason

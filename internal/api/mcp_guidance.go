@@ -1,6 +1,6 @@
 package api
 
-const mcpInstructions = `HiDeck 用于管理设备、SIM/eSIM、短信、电话、联系人、代理和任务。
+const mcpInstructions = `sky-card平台 用于管理设备、SIM/eSIM、短信、电话、联系人、代理和任务。
 先调用 hideck_device_list 获取 device_id；需要当前 SIM 身份时读取设备概览/配置，不要猜测 device_id、ICCID、IMSI 或复用切卡前身份。
 结果同时提供 structuredContent 和等价 JSON 文本。先判断 isError；普通业务结果为 {status_code,data}，data 是原有业务响应，204 的 data 为 null。文件识别、MBN 上传和网页音频连接分别返回 {activation}、{asset}、{connections}，不包业务信封。
 isError=true 表示失败；保留原始 error、data.code、data.message、data.error 等原因。202 仅表示已受理，不代表任务完成；200 也不保证短信已送达或电话已接通。

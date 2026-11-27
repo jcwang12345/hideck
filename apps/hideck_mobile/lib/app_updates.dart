@@ -172,7 +172,7 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
       if (await _channel.invokeMethod<bool>('canInstall') != true) {
         if (askPermission) {
           _awaitingPermission = release;
-          _message('请允许 HiDeck 安装应用，返回后将继续下载');
+          _message('请允许 sky-card 安装应用，返回后将继续下载');
           await _channel.invokeMethod<void>('openInstallSettings');
         } else {
           _message('安装权限未开启，可在「我的」中重新检查更新');
@@ -239,7 +239,7 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
       }
       if (!mounted) return;
       if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-        _message('请回到 HiDeck 后重新检查更新');
+        _message('请回到 sky-card 后重新检查更新');
         return;
       }
       await _channel.invokeMethod<void>('install', release.code);

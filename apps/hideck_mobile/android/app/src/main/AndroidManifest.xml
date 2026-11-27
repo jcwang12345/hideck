@@ -5,9 +5,9 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
-        android:label="HiDeck"
+        android:label="sky-card"
         android:name="${applicationName}"
-        android:icon="@drawable/ic_hideck"
+        android:icon="@drawable/ic_sky_card"
         android:allowBackup="false"
         android:usesCleartextTraffic="false">
         <activity

@@ -1,16 +1,16 @@
 openapi: 3.0.3
 info:
-  title: HiDeck Main API
+  title: sky-card平台 Main API
   version: 1.0.0-main
   description: |
-    HiDeck 主服务控制面 API。
+    sky-card平台 主服务控制面 API。
     - 服务器前缀：`/api`
     - 登录方式：`POST /auth/login`
     - 受保护接口统一使用 `Authorization: Bearer <token>`
     - 文档页面：`GET /docs`
 servers:
   - url: /api
-    description: HiDeck main API prefix
+    description: sky-card平台 main API prefix
 security:
   - BearerAuth: []
 tags:
@@ -1137,7 +1137,7 @@ paths:
     get:
       tags: [settings]
       summary: 获取免责声明同意状态
-      description: 从 HiDeck 数据库读取当前免责声明版本的全局同意状态。
+      description: 从 sky-card平台 数据库读取当前免责声明版本的全局同意状态。
       responses:
         '200':
           description: 当前数据库中的同意状态
@@ -1152,7 +1152,7 @@ paths:
     put:
       tags: [settings]
       summary: 同意当前免责声明
-      description: 把当前免责声明版本及服务端接受时间持久化到 HiDeck 数据库。
+      description: 把当前免责声明版本及服务端接受时间持久化到 sky-card平台 数据库。
       requestBody:
         required: true
         content:

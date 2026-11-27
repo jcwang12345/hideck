@@ -1,4 +1,4 @@
-# HiDeck Android 联调版
+# sky-card Android 联调版
 
 Flutter 联调版连接 `https://hd.frp.suilongkeji.com:4390` 上的 `sim-dev`。用开发机的普通用户账号登录。点击拨号盘的绿色电话图标并授权麦克风，App 会建立双向通话。套餐绑定多个号码时，先选择主叫号码。已接通状态会显示当前会话的发送与接收 RTP 包数，双方实际听到声音后再记录双向语音验收通过。
 

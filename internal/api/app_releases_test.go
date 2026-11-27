@@ -53,6 +53,8 @@ func TestAndroidReleaseAccessAndDownload(t *testing.T) {
 	}
 	if reply := send(http.MethodGet, url, "", "", "bytes=0-3"); reply.Code != http.StatusPartialContent || reply.Body.String() != "fake" || reply.Header().Get("Content-Type") != appAPKType {
 		t.Fatalf("APK byte range: %d %s", reply.Code, reply.Body.String())
+	} else if name := reply.Header().Get("Content-Disposition"); name != `attachment; filename="sky-card-Android-7.apk"` {
+		t.Fatalf("APK download name: %s", name)
 	}
 	if reply := send(http.MethodGet, "/api/app-releases/android/download/latest.json", "", "", ""); reply.Code != http.StatusNotFound {
 		t.Fatalf("non-APK download accepted: %d", reply.Code)

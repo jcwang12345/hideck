@@ -1,6 +1,6 @@
 # 模组硬件与协议说明
 
-本文整理 HiDeck 使用高通模组时涉及的实体 SIM 检测、USB 身份恢复，以及 AT、QMI、MBIM 通道说明。
+本文整理 sky-card平台 使用高通模组时涉及的实体 SIM 检测、USB 身份恢复，以及 AT、QMI、MBIM 通道说明。
 
 ## EC25 与 SIM 检测
 
@@ -13,7 +13,7 @@ AT+CFUN=1,1
 
 `QSIMDET=0,0` 会关闭基于 `SIM_DET` 引脚的检测。请在模组断电时插好 SIM 后重新上电，也可以在插卡后执行 `AT+CFUN=1,1` 软重启。
 
-HiDeck **不会**自动写 `QSIMDET`，也不要在排查时改成 `1,0`：检测脚极性不对时，插着的卡也会被模组报成没插，且该值进 NV、重启还在。关检测后热插拔没有 `+QSIMSTAT` URC；页面若显示已插卡但 `AT+CIMI` 失败，以 AT/实时 UIM 为准，不要用过期 QMI 快照。换实体卡后若仍是飞行，在设备页关掉飞行（`CFUN=1`），不要指望只重启就能认新卡——策略会把射频再投影回飞行。
+sky-card平台 **不会**自动写 `QSIMDET`，也不要在排查时改成 `1,0`：检测脚极性不对时，插着的卡也会被模组报成没插，且该值进 NV、重启还在。关检测后热插拔没有 `+QSIMSTAT` URC；页面若显示已插卡但 `AT+CIMI` 失败，以 AT/实时 UIM 为准，不要用过期 QMI 快照。换实体卡后若仍是飞行，在设备页关掉飞行（`CFUN=1`），不要指望只重启就能认新卡——策略会把射频再投影回飞行。
 
 重启后通过 AT 端口验证：
 
@@ -54,7 +54,7 @@ echo 'AT+CFUN=1,1' | socat - /dev/ttyUSB2,crnl
 | QMI | `/dev/cdc-wdm*` + `qmi_wwan` | 高通模组控制面、SIM、短信和蜂窝数据拨号 |
 | MBIM | `/dev/cdc-wdm*` + `cdc_mbim` | USB-IF 标准化控制面和蜂窝数据拨号 |
 
-同一块模组可以保留 AT 串口，同时把网络控制组合配置为 QMI 或 MBIM。HiDeck 在 QMI 模式管理控制面和数据面；在 MBIM 模式管理网络，短信和人工 AT 命令仍由同一个 AT 调度器串行执行。
+同一块模组可以保留 AT 串口，同时把网络控制组合配置为 QMI 或 MBIM。sky-card平台 在 QMI 模式管理控制面和数据面；在 MBIM 模式管理网络，短信和人工 AT 命令仍由同一个 AT 调度器串行执行。
 
 MBIM 支持取决于具体硬件和固件的 USB 组合，不能只看产品系列或 `AT+QCFG="usbnet"` 是否接受参数。切换后至少确认：
 
@@ -62,7 +62,7 @@ MBIM 支持取决于具体硬件和固件的 USB 组合，不能只看产品系�
 2. 标准 MBIM `OPEN` 能收到 `OPEN_DONE`；
 3. `DeviceCaps` 能返回当前模组 IMEI。
 
-只出现 `cdc_mbim` 接口不足以证明协议可用。当前测试的大疆定制 EC25 在 `usbnet=2` 时可以枚举 `cdc_mbim`，但标准 `OPEN` 无响应，因此 HiDeck 会拒绝持久化 MBIM 并保留或恢复 QMI 配置。其他型号必须逐台验证。
+只出现 `cdc_mbim` 接口不足以证明协议可用。当前测试的大疆定制 EC25 在 `usbnet=2` 时可以枚举 `cdc_mbim`，但标准 `OPEN` 无响应，因此 sky-card平台 会拒绝持久化 MBIM 并保留或恢复 QMI 配置。其他型号必须逐台验证。
 
 ## EC20 / OrbStack QMI 请求重叠
 

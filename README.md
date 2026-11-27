@@ -1,6 +1,6 @@
 <div align="center">
 
-# HiDeck
+# sky-card平台
 
 **Self-hosted console for Qualcomm 4G / LTE / 5G modems**
 
@@ -83,9 +83,9 @@ Compose override described in [Docker PC/SC setup](DOCKERHUB.md#pcsc-smart-card-
 
 ## MCP / AI assistants
 
-HiDeck includes a remote MCP server using Streamable HTTP. It shares the existing HTTP/HTTPS port at `/mcp` and is disabled by default. The Agent connects to your running HiDeck instance; no separate HiDeck MCP server installation is needed on the Agent's machine.
+sky-card平台 includes a remote MCP server using Streamable HTTP. It shares the existing HTTP/HTTPS port at `/mcp` and is disabled by default. The Agent connects to your running sky-card平台 instance; no separate sky-card平台 MCP server installation is needed on the Agent's machine.
 
-1. Sign in to HiDeck and accept the current disclaimer. Enable MCP in **Settings → MCP**, then create a named token. Save it when shown: the plaintext is displayed only once.
+1. Sign in to sky-card平台 and accept the current disclaimer. Enable MCP in **Settings → MCP**, then create a named token. Save it when shown: the plaintext is displayed only once.
 2. Choose your client and copy its configuration, or use **Copy for Agent** (「复制给 Agent」) to let an Agent with local configuration access merge it into the existing settings.
 3. Use an address reachable from the Agent, such as `http://YOUR_IP:7575/mcp` or `https://hideck.example.com/mcp`. Reload the client and ask it to list devices to verify the connection.
 
@@ -113,7 +113,7 @@ Use **Check connection** (「检查接入」) in Settings for server readiness a
 
 ## Binary install
 
-The installer also installs ADB, ALSA tools and recording libraries, then checks ADB capabilities and host USB audio support. Missing dependencies produce a nonzero exit status even if the HiDeck service was installed; they are not reported as a fully successful deployment. These checks do not connect to or reboot a modem.
+The installer also installs ADB, ALSA tools and recording libraries, then checks ADB capabilities and host USB audio support. Missing dependencies produce a nonzero exit status even if the sky-card平台 service was installed; they are not reported as a fully successful deployment. These checks do not connect to or reboot a modem.
 
 OpenWrt keeps module voice optional: use the separate `hideck-adb` and `hideck-modem-voice` packages. See [OpenWrt packaging](packaging/openwrt/README.md) for IPK/APK installation and target matching.
 

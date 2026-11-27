@@ -6,7 +6,7 @@ async function source(path: string) {
   return readFile(new URL(path, import.meta.url), 'utf8')
 }
 
-test('production Vue surfaces present the HiDeck brand consistently', async () => {
+test('production Vue surfaces present the sky-card brand consistently', async () => {
   const [app, shell, login, loading, header, commands, automation, settings, atConsole, zhCN] = await Promise.all([
     source('../src/App.vue'),
     source('../src/layouts/AuthenticatedShell.vue'),
@@ -24,22 +24,22 @@ test('production Vue surfaces present the HiDeck brand consistently', async () =
   for (const content of visibleSources) {
     assert.doesNotMatch(content, /VoHive|VOHIVE/)
   }
-  assert.match(shell, /sidebar-brand-icon">H</)
-  assert.match(shell, /sidebar-brand-title">HiDeck</)
-  assert.match(shell, /topbar-product">HIDECK</)
-  assert.match(login, /identity-mark">H</)
+  assert.match(shell, /sidebar-brand-icon">S</)
+  assert.match(shell, /sidebar-brand-title">sky-card平台</)
+  assert.match(shell, /topbar-product">sky-card平台</)
+  assert.match(login, /identity-mark">S</)
   assert.match(login, /t\('login\.title'\)/)
-  assert.match(zhCN, /login:\s*\{[\s\S]*?title:\s*'登录 HiDeck'/)
+  assert.match(zhCN, /login:\s*\{[\s\S]*?title:\s*'登录 sky-card平台'/)
   assert.match(app, /t\('disclaimer\.title'\)/)
   assert.match(app, /<el-input[\s\S]*?v-model="confirmText"/)
   assert.match(app, /<el-button[\s\S]*?rejectDisclaimer/)
   assert.doesNotMatch(app, /<input[\s\S]*?v-model="confirmText"/)
-  assert.match(zhCN, /disclaimer:\s*\{[\s\S]*?title:\s*'HiDeck 最终用户许可与免责声明'/)
-  assert.match(commands, /HiDeck 命令会话/)
-  assert.match(settings, /title="HiDeck Gateway"/)
+  assert.match(zhCN, /disclaimer:\s*\{[\s\S]*?title:\s*'sky-card平台 最终用户许可与免责声明'/)
+  assert.match(commands, /sky-card平台 命令会话/)
+  assert.match(settings, /title="sky-card平台 网关"/)
 })
 
-test('frontend integration identifiers use the HiDeck namespace', async () => {
+test('frontend integration identifiers retain the established namespace', async () => {
   const [app, systemService, websheet, sensitive, phoneSession, settingsStore] = await Promise.all([
     source('../src/App.vue'),
     source('../src/services/system.ts'),

@@ -15,7 +15,7 @@ const subtitleText = computed(() => props.subtitle || t('common.loadingHint'))
     <div class="loading-state">
       <div class="loading-context">
         <span class="loading-dot" aria-hidden="true" />
-        <span>HIDECK CONTROL PLANE</span>
+        <span>sky-card平台 / CONTROL PLANE</span>
       </div>
       <div class="loading-copy">
         <strong>{{ titleText }}</strong>

@@ -21,8 +21,8 @@ func atDeviceRulesFor(profile modem.ATProfile) atDeviceRules {
 			simStatusSource:              "ml307c_sim_status",
 			model:                        "ML307C",
 			storedSMSInbox:               true,
-			nativeVoiceUnavailableReason: "ML307C 在 HiDeck 中不支持原生 VoLTE 和模组直拨",
-			cellularIMSUnavailableReason: "ML307C 在 HiDeck 中不支持通过模组蜂窝数据使用软件 IMS",
+			nativeVoiceUnavailableReason: "ML307C 在 sky-card平台 中不支持原生 VoLTE 和模组直拨",
+			cellularIMSUnavailableReason: "ML307C 在 sky-card平台 中不支持通过模组蜂窝数据使用软件 IMS",
 		}
 	default:
 		return atDeviceRules{model: "EC20"}

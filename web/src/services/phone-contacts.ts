@@ -171,7 +171,7 @@ export const phoneContactsService = {
     const link = document.createElement('a')
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
     link.href = url
-    link.download = `hideck-contacts-${stamp}.${format}`
+    link.download = `sky-card-contacts-${stamp}.${format}`
     document.body.appendChild(link)
     link.click()
     link.remove()

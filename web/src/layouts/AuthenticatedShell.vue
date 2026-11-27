@@ -216,9 +216,9 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
       class="h-full transition-[width] duration-200 relative sidebar-shell app-sidebar"
     >
       <div class="h-16 px-4 flex items-center sidebar-brand" :class="effectiveCollapsed ? 'justify-center px-0' : ''">
-        <div class="sidebar-brand-icon">H</div>
+        <div class="sidebar-brand-icon">S</div>
         <div v-if="!effectiveCollapsed" class="ml-3 min-w-0">
-          <div class="sidebar-brand-title">HiDeck</div>
+          <div class="sidebar-brand-title">sky-card平台</div>
           <div class="sidebar-brand-subtitle">MODEM CONTROL</div>
         </div>
       </div>
@@ -267,9 +267,9 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
     <el-drawer v-model="drawerOpen" direction="ltr" size="256px" :with-header="false" class="mobile-drawer">
       <div class="h-full relative sidebar-shell app-sidebar">
         <div class="h-16 px-4 flex items-center">
-          <div class="sidebar-brand-icon">H</div>
+          <div class="sidebar-brand-icon">S</div>
           <div class="ml-3 min-w-0">
-            <div class="sidebar-brand-title">HiDeck</div>
+            <div class="sidebar-brand-title">sky-card平台</div>
             <div class="sidebar-brand-subtitle">MODEM CONTROL</div>
           </div>
         </div>
@@ -314,7 +314,7 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
             </el-icon>
           </el-button>
           <div class="topbar-context">
-            <span class="topbar-product">HIDECK</span>
+            <span class="topbar-product">sky-card平台</span>
             <strong>{{ activeMenuItem?.label || t('nav.forbidden') }}</strong>
           </div>
         </div>

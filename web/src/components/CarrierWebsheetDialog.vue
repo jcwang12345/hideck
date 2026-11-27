@@ -135,7 +135,7 @@ onUnmounted(() => {
   >
     <div class="websheet-guidance">
       <strong>请在运营商页面填写实际使用地址</strong>
-      <span>该地址仅用于紧急呼叫定位；完成后页面会自动返回 HiDeck。</span>
+      <span>该地址仅用于紧急呼叫定位；完成后页面会自动返回 sky-card平台。</span>
     </div>
     <div class="websheet-frame-shell relative overflow-hidden rounded-[var(--ui-radius-lg)] border border-[var(--ui-border)]">
       <div v-if="!loaded" class="absolute inset-0 z-10 flex items-center justify-center bg-[color-mix(in_srgb,var(--ui-surface)_82%,transparent)] text-sm text-[var(--ui-muted)]">

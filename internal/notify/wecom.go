@@ -116,7 +116,7 @@ func validateWeComURL(rawURL string) (string, error) {
 func ValidateWeComPayloadTemplate(template string) error {
 	_, err := renderWeComPayload(template, NotificationContext{
 		Event:     "test",
-		Text:      "HiDeck notification test",
+		Text:      "sky-card平台 notification test",
 		Timestamp: time.Unix(0, 0),
 	})
 	return err

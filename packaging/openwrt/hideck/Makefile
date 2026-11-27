@@ -17,7 +17,7 @@ else ifeq ($(ARCH),arm)
   HIDECK_BINARCH:=armv7
 else
 ifneq ($(DUMP),1)
-  $(error HiDeck OpenWrt package supports x86_64, aarch64, and arm)
+  $(error sky-card平台 OpenWrt package supports x86_64, aarch64, and arm)
 endif
 endif
 
@@ -31,13 +31,13 @@ include $(INCLUDE_DIR)/package.mk
 define Package/hideck
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=HiDeck modem management
+  TITLE:=sky-card平台 modem management
   URL:=https://github.com/yibaiba/hideck
   DEPENDS:=+libgcc +lame-lib +libqmi +kmod-usb-net-qmi-wwan +kmod-usb-serial-option
 endef
 
 define Package/hideck/description
-  Prebuilt dynamic-musl HiDeck for OpenWrt with native MP3 call recording.
+  Prebuilt dynamic-musl sky-card平台 for OpenWrt with native MP3 call recording.
   Do not use the UPX GitHub linux_* binaries; those need glibc.
 endef
 
@@ -48,13 +48,13 @@ endef
 define Package/hideck-modem-voice
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=HiDeck optional module direct calling dependencies
+  TITLE:=sky-card平台 optional module direct calling dependencies
   DEPENDS:=+hideck +hideck-adb +alsa-utils +kmod-usb-audio
 endef
 
 define Package/hideck-modem-voice/description
   Optional USB audio and modern private ADB for supported module firmware.
-  WiFi calling and other HiDeck features do not require this package.
+  WiFi calling and other sky-card平台 features do not require this package.
 endef
 
 define Build/Prepare

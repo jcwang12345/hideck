@@ -121,7 +121,7 @@ async function exportInvoices() {
     const url = URL.createObjectURL(file)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `HiDeck-账单-${month.value}.csv`
+    anchor.download = `sky-card-账单-${month.value}.csv`
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 0)
   } catch (err) {

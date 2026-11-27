@@ -1,11 +1,11 @@
 # HTTPS 与 WebRTC 部署指南
 
-HiDeck 的网页、API、SSE 和 WebRTC 信令使用 HTTP/HTTPS；通话音频使用独立的 WebRTC UDP 媒体通道。两者可以使用相同的端口号，因为 TCP 和 UDP 是不同协议。
+sky-card平台 的网页、API、SSE 和 WebRTC 信令使用 HTTP/HTTPS；通话音频使用独立的 WebRTC UDP 媒体通道。两者可以使用相同的端口号，因为 TCP 和 UDP 是不同协议。
 
 | 公网入口 | 用途 | 处理方 |
 | --- | --- | --- |
 | `443/TCP` | HTTPS 页面、API、SSE、WebRTC 信令 | Nginx、Caddy 或 Lucky |
-| `443/UDP` | WebRTC 音频媒体 | HiDeck 直连或 Nginx/Lucky 转发 |
+| `443/UDP` | WebRTC 音频媒体 | sky-card平台 直连或 Nginx/Lucky 转发 |
 
 使用自定义端口时，可以把两项同时改为 `8443/TCP` 和 `8443/UDP`。浏览器入口相应变为 `https://hideck.example.com:8443`。
 
@@ -13,13 +13,13 @@ HiDeck 的网页、API、SSE 和 WebRTC 信令使用 HTTP/HTTPS；通话音频�
 
 域名需要创建 `A` 或 `AAAA` 记录并指向实际接收 TCP、UDP 流量的公网服务器。双栈部署同时创建 `A` 和 `AAAA`，并确保两个地址都能接收相同端口的 TCP、UDP。不要启用只能代理 HTTP 的 CDN 模式，否则域名解析出的地址无法直接接收 WebRTC UDP。
 
-跨公网或存在 NAT 时，请分别保证 HTTPS 的 TCP 端口和 WebRTC 的 UDP 端口可访问。`server.webrtc_public_host` 填写公网媒体域名，HiDeck 启动时会检查域名解析，并在每次创建 WebRTC 媒体会话时重新解析 IPv4、IPv6 地址以发布公网 ICE 地址。DNS 更新后，新会话会使用新地址，已有会话继续使用之前的地址。域名解析失败时，创建媒体会话会报错。
+跨公网或存在 NAT 时，请分别保证 HTTPS 的 TCP 端口和 WebRTC 的 UDP 端口可访问。`server.webrtc_public_host` 填写公网媒体域名，sky-card平台 启动时会检查域名解析，并在每次创建 WebRTC 媒体会话时重新解析 IPv4、IPv6 地址以发布公网 ICE 地址。DNS 更新后，新会话会使用新地址，已有会话继续使用之前的地址。域名解析失败时，创建媒体会话会报错。
 
 如果 FRP 或 NAT 把公网 UDP 端口映射到不同的本机端口，例如 `4390/UDP → 2200/UDP`，请将 `server.webrtc_public_port` 设为 `4390`，`server.webrtc_udp_address` 设为 `":2200"`，并在 `server.webrtc_public_host` 填写公网媒体域名。端口相同的部署可省略 `webrtc_public_port`。
 
 ## 使用内置 HTTPS
 
-不使用反向代理时，可以启用 HiDeck 内置 HTTPS：
+不使用反向代理时，可以启用 sky-card平台 内置 HTTPS：
 
 ```yaml
 server:
@@ -31,11 +31,11 @@ server:
 
 此时通过 `7576/TCP` 访问 HTTPS，并确保公网 IPv4、IPv6 可以访问 `7580/UDP`。
 
-## Nginx 与 HiDeck 同机
+## Nginx 与 sky-card平台 同机
 
-这是同机部署的推荐方式。Nginx 只监听 `443/TCP`，HiDeck 直接监听 `443/UDP`。两者端口号相同但协议不同，不会冲突，也不需要使用 Nginx `stream` 转发 UDP。
+这是同机部署的推荐方式。Nginx 只监听 `443/TCP`，sky-card平台 直接监听 `443/UDP`。两者端口号相同但协议不同，不会冲突，也不需要使用 Nginx `stream` 转发 UDP。
 
-三种网络模式对应的域名记录和 HiDeck UDP 地址如下：
+三种网络模式对应的域名记录和 sky-card平台 UDP 地址如下：
 
 | 模式 | DNS 记录 | `server.webrtc_udp_address` |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ server:
 | 仅 IPv6 | 只配置 `AAAA` | `[::]:443` |
 | IPv4+IPv6 双栈 | 同时配置 `A`、`AAAA` | `:443` |
 
-公共 HiDeck 配置中的 `webrtc_udp_address` 按上表选择：
+公共 sky-card平台 配置中的 `webrtc_udp_address` 按上表选择：
 
 ```yaml
 server:
@@ -160,22 +160,22 @@ server {
 
 ```text
 443/TCP (IPv4/IPv6) -> Nginx 所在服务器
-443/UDP (IPv4/IPv6) -> HiDeck 所在同一服务器
+443/UDP (IPv4/IPv6) -> sky-card平台 所在同一服务器
 ```
 
-不要配置 `listen 443 quic` 或其他 HTTP/3 UDP 监听，否则 Nginx 会与 HiDeck 争用 `443/UDP`。
+不要配置 `listen 443 quic` 或其他 HTTP/3 UDP 监听，否则 Nginx 会与 sky-card平台 争用 `443/UDP`。
 
 ## Nginx 作为独立网关
 
-当 Nginx 与 HiDeck 位于不同服务器时，Nginx 可以在公网网关上使用 `stream` 模块转发 UDP。HTTPS 配置仍使用上一节对应的 IPv4、IPv6 或双栈监听方式，只需把 `proxy_pass` 改成后端地址：
+当 Nginx 与 sky-card平台 位于不同服务器时，Nginx 可以在公网网关上使用 `stream` 模块转发 UDP。HTTPS 配置仍使用上一节对应的 IPv4、IPv6 或双栈监听方式，只需把 `proxy_pass` 改成后端地址：
 
-| 后端网络 | HTTPS 后端地址 | HiDeck UDP 地址 |
+| 后端网络 | HTTPS 后端地址 | sky-card平台 UDP 地址 |
 | --- | --- | --- |
 | IPv4 | `http://192.168.1.20:7575` | `0.0.0.0:443` |
 | IPv6 | `http://[fd00::20]:7575` | `[::]:443` |
 | 双栈 | 选择任一可达后端地址 | `:443` |
 
-HiDeck 的 `webrtc_public_host` 始终填写解析到 Nginx 公网网关的域名：
+sky-card平台 的 `webrtc_public_host` 始终填写解析到 Nginx 公网网关的域名：
 
 ```yaml
 server:
@@ -236,15 +236,15 @@ stream {
 
 同时创建 `A`、`AAAA` 记录并放行双栈 `443/TCP`、`443/UDP`。如果后端只有 IPv4 或只有 IPv6，也可以让两个公网监听转发到同一个可达后端地址。
 
-`reuseport` 用于让来自同一地址和端口的数据包进入同一个 UDP 会话。HiDeck 后端防火墙只需允许来自 Nginx 网关的 `443/UDP`。
+`reuseport` 用于让来自同一地址和端口的数据包进入同一个 UDP 会话。sky-card平台 后端防火墙只需允许来自 Nginx 网关的 `443/UDP`。
 
-当前默认 Compose 使用 host 网络。如果 Nginx 和 HiDeck 在同一主机上，不要让 Nginx `stream` 和 HiDeck 同时监听所有地址的 `443/UDP`；使用上一节的 UDP 直连方式即可。
+当前默认 Compose 使用 host 网络。如果 Nginx 和 sky-card平台 在同一主机上，不要让 Nginx `stream` 和 sky-card平台 同时监听所有地址的 `443/UDP`；使用上一节的 UDP 直连方式即可。
 
 ## Lucky 作为网关
 
-当 Lucky 运行在公网路由器或独立网关，HiDeck 位于内网时，需要分别创建 Web 服务规则和 UDP 端口转发规则。以下示例假设 HiDeck 地址为 `192.168.1.20`。
+当 Lucky 运行在公网路由器或独立网关，sky-card平台 位于内网时，需要分别创建 Web 服务规则和 UDP 端口转发规则。以下示例假设 sky-card平台 地址为 `192.168.1.20`。
 
-HiDeck 配置：
+sky-card平台 配置：
 
 ```yaml
 server:
@@ -270,7 +270,7 @@ server:
 | 前端域名 | `hideck.example.com` |
 | 后端地址 | `http://192.168.1.20:7575` |
 
-使用 IPv6 后端时，后端地址填写 `http://[fd00::20]:7575`。Lucky Web 服务默认支持 WebSocket；HiDeck 的页面、API、SSE 和 WebRTC 信令都通过这条 HTTPS 规则。
+使用 IPv6 后端时，后端地址填写 `http://[fd00::20]:7575`。Lucky Web 服务默认支持 WebSocket；sky-card平台 的页面、API、SSE 和 WebRTC 信令都通过这条 HTTPS 规则。
 
 关闭 Lucky 的 HTTP/3/QUIC，避免它占用 `443/UDP`。
 
@@ -287,22 +287,22 @@ server:
 | 目标端口 | `443` |
 | 端口自动放行 | Lucky 运行在 OpenWrt 且由其管理防火墙时开启；Docker 环境关闭 |
 
-不要在此规则中勾选 TCP，因为 `443/TCP` 已由 Lucky Web 服务处理。Lucky 可以在 IPv4、IPv6 监听侧和 IPv4、IPv6 后端之间进行端口转发，因此公网 IPv6 也可以转发到内网 IPv4 的 HiDeck。
+不要在此规则中勾选 TCP，因为 `443/TCP` 已由 Lucky Web 服务处理。Lucky 可以在 IPv4、IPv6 监听侧和 IPv4、IPv6 后端之间进行端口转发，因此公网 IPv6 也可以转发到内网 IPv4 的 sky-card平台。
 
 最终链路：
 
 ```text
-443/TCP (IPv4/IPv6) -> Lucky Web 服务 -> HiDeck 7575/TCP
-443/UDP (IPv4/IPv6) -> Lucky 端口转发 -> HiDeck 443/UDP
+443/TCP (IPv4/IPv6) -> Lucky Web 服务 -> sky-card平台 7575/TCP
+443/UDP (IPv4/IPv6) -> Lucky 端口转发 -> sky-card平台 443/UDP
 ```
 
 Lucky 使用 Docker 运行时建议使用 host 网络，并自行配置宿主机 IPv4、IPv6 防火墙。如果 Lucky 前面还有上级路由器，需要把 `443/TCP` 和 `443/UDP` 的 IPv4 流量转发到 Lucky；IPv6 通常不做 NAT，但仍需在防火墙中放行。
 
-如果 Lucky 与 HiDeck 在同一主机，Lucky Web 服务监听 `443/TCP`，HiDeck 直接监听 `443/UDP`，不要创建监听端口和目标端口同为 `443/UDP` 的回环转发规则。
+如果 Lucky 与 sky-card平台 在同一主机，Lucky Web 服务监听 `443/TCP`，sky-card平台 直接监听 `443/UDP`，不要创建监听端口和目标端口同为 `443/UDP` 的回环转发规则。
 
 ## Caddy 自动部署
 
-自动部署命令在三种网络模式下相同，实际对外协议栈由 DNS 记录和防火墙决定。Caddy 默认监听所有网络接口，HiDeck 默认使用 `:443` 监听 WebRTC UDP，因此无需修改容器配置即可使用 IPv4、IPv6 或双栈。
+自动部署命令在三种网络模式下相同，实际对外协议栈由 DNS 记录和防火墙决定。Caddy 默认监听所有网络接口，sky-card平台 默认使用 `:443` 监听 WebRTC UDP，因此无需修改容器配置即可使用 IPv4、IPv6 或双栈。
 
 ### Caddy 仅 IPv4
 
@@ -331,7 +331,7 @@ curl -fsSL https://raw.githubusercontent.com/yibaiba/hideck/main/deploy.sh | \
   HIDECK_DIR=/opt/hideck sh
 ```
 
-部署脚本会启用 `docker-compose.caddy.yml`，生成权限为 `0600` 的 `caddy.env` 与 `hideck-caddy.env`。Caddy 监听 `443/TCP`，HiDeck 监听 `443/UDP`。Caddy 配置关闭 HTTP/3，避免占用同一个 UDP 端口。
+部署脚本会启用 `docker-compose.caddy.yml`，生成权限为 `0600` 的 `caddy.env` 与 `hideck-caddy.env`。Caddy 监听 `443/TCP`，sky-card平台 监听 `443/UDP`。Caddy 配置关闭 HTTP/3，避免占用同一个 UDP 端口。
 
 无法开放标准 ACME 端口时，可以使用自定义端口和 DNS-01。Cloudflare 示例：
 
@@ -344,11 +344,11 @@ curl -fsSL https://raw.githubusercontent.com/yibaiba/hideck/main/deploy.sh | \
   HIDECK_DIR=/opt/hideck sh
 ```
 
-此时 Caddy 使用 `8443/TCP`，HiDeck 使用 `8443/UDP`，浏览器通过 `https://hideck.example.com:8443` 访问。DNS-01 不需要开放 `80/TCP` 或 `443/TCP` 用于证书验证，但实际业务端口的 TCP 和 UDP 都必须可达。
+此时 Caddy 使用 `8443/TCP`，sky-card平台 使用 `8443/UDP`，浏览器通过 `https://hideck.example.com:8443` 访问。DNS-01 不需要开放 `80/TCP` 或 `443/TCP` 用于证书验证，但实际业务端口的 TCP 和 UDP 都必须可达。
 
 ## Caddy 手工部署
 
-Caddy 使用相同数字端口的 TCP，HiDeck 使用 UDP，因此三种模式都必须关闭 Caddy HTTP/3。
+Caddy 使用相同数字端口的 TCP，sky-card平台 使用 UDP，因此三种模式都必须关闭 Caddy HTTP/3。
 
 ### Caddy 仅 IPv4
 
@@ -367,7 +367,7 @@ https://hideck.example.com:8443 {
 }
 ```
 
-HiDeck 配置：
+sky-card平台 配置：
 
 ```yaml
 server:
@@ -395,7 +395,7 @@ https://hideck.example.com:8443 {
 }
 ```
 
-HiDeck 配置：
+sky-card平台 配置：
 
 ```yaml
 server:
@@ -423,7 +423,7 @@ https://hideck.example.com:8443 {
 }
 ```
 
-HiDeck 配置：
+sky-card平台 配置：
 
 ```yaml
 server:
@@ -466,7 +466,7 @@ Caddy 的证书状态保存在 Compose 的 `caddy_data` 卷中。
 
 ## DNS-01 服务商
 
-设置 `HIDECK_DNS_PROVIDER` 后，部署脚本会拉取预构建的 `yibaiba/hideck-caddy-dns:2.11.4`。该镜像同时包含四个 DNS 模块，实际使用的模块由 `HIDECK_DNS_PROVIDER` 决定。凭证仅写入权限为 `0600` 的 `caddy.env` 并注入 Caddy，不会进入镜像或 HiDeck 容器。
+设置 `HIDECK_DNS_PROVIDER` 后，部署脚本会拉取预构建的 `yibaiba/hideck-caddy-dns:2.11.4`。该镜像同时包含四个 DNS 模块，实际使用的模块由 `HIDECK_DNS_PROVIDER` 决定。凭证仅写入权限为 `0600` 的 `caddy.env` 并注入 Caddy，不会进入镜像或 sky-card平台 容器。
 
 | `HIDECK_DNS_PROVIDER` | 必需环境变量 |
 | --- | --- |

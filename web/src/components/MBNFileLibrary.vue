@@ -27,7 +27,7 @@ async function download(asset: MBNAsset) {
 }
 async function remove(asset: MBNAsset) {
   try {
-    await ElMessageBox.confirm(`删除 ${asset.name}？只删除 HiDeck 保存的文件，不影响模组内的配置。正在使用的文件无法删除。`, '删除文件', { type: 'warning' })
+    await ElMessageBox.confirm(`删除 ${asset.name}？只删除 sky-card平台 保存的文件，不影响模组内的配置。正在使用的文件无法删除。`, '删除文件', { type: 'warning' })
     await mbnService.deleteFile(asset.id); emit('refresh')
   } catch (err) { if (err !== 'cancel' && err !== 'close') emit('error', err) }
 }

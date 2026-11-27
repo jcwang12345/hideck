@@ -68,11 +68,11 @@ export const zhCN = {
     switchToEn: 'Switch to English'
   },
   login: {
-    productAria: 'HiDeck 产品信息',
+    productAria: 'sky-card平台 产品信息',
     statusAria: '控制台状态',
     headline: '通信模组控制台',
     lede: '设备、网络、短信与 VoWiFi 状态集中管理。',
-    title: '登录 HiDeck',
+    title: '登录 sky-card平台',
     subtitle: '使用管理账户进入控制台',
     username: '用户名',
     usernamePlaceholder: '请输入用户名',
@@ -85,7 +85,7 @@ export const zhCN = {
     welcome: '欢迎回来',
     changePassword: '修改登录密码',
     weakPasswordTitle: '请更换弱密码',
-    weakPasswordEnv: '当前登录密码强度不足，并由环境变量 {variable} 管理。控制台不会覆盖环境变量，请在部署环境中修改后重启 HiDeck。',
+    weakPasswordEnv: '当前登录密码强度不足，并由环境变量 {variable} 管理。控制台不会覆盖环境变量，请在部署环境中修改后重启 sky-card平台。',
     weakPasswordAck: '我知道了',
     passwordUpdated: '密码已更新'
   },
@@ -398,8 +398,8 @@ export const zhCN = {
     subtitle: '设置呼叫前转、主叫号码显示和呼叫限制。一次只改一项。'
   },
   disclaimer: {
-    title: 'HiDeck 最终用户许可与免责声明',
-    p1: '本软件（HiDeck）属于个人开发者业余时间开发的工具软件，仅供技术研究、学习交流和个人内部测试使用。严禁用于任何商业用途，严禁作为生产环境的基础设施。',
+    title: 'sky-card平台 最终用户许可与免责声明',
+    p1: '本软件（sky-card平台）属于个人开发者业余时间开发的工具软件，仅供技术研究、学习交流和个人内部测试使用。严禁用于任何商业用途，严禁作为生产环境的基础设施。',
     p2: '使用者承诺将严格遵守所在国家或地区的相关法律法规。严禁将本软件用于电信诈骗、垃圾短信发送、非法网络代理、渗透测试等任何非法或违规场景。',
     p3: '本软件涉及底层 Modem 通信操作，可能包含未知的缺陷。对于因使用本软件引发的硬件损坏、通信资费异常、隐私泄露等直接或间接损失，由使用者自行承担所有责任。',
     p4: '一旦点击继续即表示无条件接受本协议。如果您拒绝，本软件将立即触发自毁与环境清理机制以确保设备安全。',

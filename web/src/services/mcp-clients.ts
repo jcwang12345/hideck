@@ -11,7 +11,7 @@ type McpClient = {
 }
 
 export const MCP_TOKEN_PLACEHOLDER = '<MCP_TOKEN>'
-// Covers HiDeck's existing five-minute eSIM download operation.
+// Covers sky-card平台's existing five-minute eSIM download operation.
 const TOOL_TIMEOUT_SECONDS = 360
 const MILLISECONDS_PER_SECOND = 1000
 
@@ -114,14 +114,14 @@ export function buildMcpAgentInstructions(id: McpClientId, input: ConnectionInpu
     `请检查客户端版本，并按官方说明 ${client.docsUrl} 配置。`,
     `默认配置位置：${client.configPath}。如果已设置自定义配置目录，请使用实际目录。`,
     client.hint,
-    '请只合并 hideck 连接，保留其他配置；HiDeck 服务已部署，无需下载或启动 HiDeck 服务端。',
-    ...(input.token ? [] : ['配置中的 <MCP_TOKEN> 是占位符，请先让我提供有效的 HiDeck MCP 令牌再连接。']),
+    '请只合并 hideck 连接，保留其他配置；sky-card平台 服务已部署，无需下载或启动 sky-card平台 服务端。',
+    ...(input.token ? [] : ['配置中的 <MCP_TOKEN> 是占位符，请先让我提供有效的 sky-card平台 MCP 令牌再连接。']),
     '含令牌的配置只保存到本地用户配置中，不要提交到代码仓库或在回复中展示令牌。',
     'Agent 需能访问服务地址；使用本地 CA 的 HTTPS 时，先为客户端配置信任该 CA。',
     '', `\`\`\`${client.format.toLowerCase()}`, buildMcpClientConfig(id, input), '```', '',
     client.verify,
     '连接后调用 hideck_device_list 验证，并报告实际连接结果；失败时保留真实错误原因。',
-    '需要网页音频的电话工具，须先在 HiDeck 电话页连接 MCP，再使用 audio_connection_id。'
+    '需要网页音频的电话工具，须先在 sky-card平台 电话页连接 MCP，再使用 audio_connection_id。'
   ].join('\n')
 }
 

@@ -190,7 +190,7 @@ class _HideckAppState extends State<HideckApp> {
   Widget build(BuildContext context) {
     final user = _user;
     return MaterialApp(
-      title: 'HiDeck',
+      title: 'sky-card',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorSchemeSeed: const Color(0xff12658a),
@@ -229,7 +229,7 @@ class _HideckAppState extends State<HideckApp> {
                   const Icon(Icons.dialpad, size: 42),
                   const SizedBox(height: 16),
                   Text(
-                    _passwordChange ? '修改登录密码' : '登录 HiDeck',
+                    _passwordChange ? '修改登录密码' : '登录 sky-card',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,

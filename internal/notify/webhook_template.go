@@ -22,7 +22,7 @@ func ValidateWebhookPayloadTemplate(template string) error {
 		return nil
 	}
 	_, err := renderWebhookPayloadTemplate(template, NotificationContext{
-		Event: "test", Text: "HiDeck notification test", Timestamp: time.Unix(0, 0),
+		Event: "test", Text: "sky-card平台 notification test", Timestamp: time.Unix(0, 0),
 	})
 	return err
 }

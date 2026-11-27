@@ -262,11 +262,11 @@ func (s *Server) usePhoneContactsExport(c businessContext) {
 	format := strings.ToLower(strings.TrimSpace(c.Query("format")))
 	stamp := time.Now().Format("20060102")
 	if format == "csv" {
-		c.Header("Content-Disposition", `attachment; filename="hideck-contacts-`+stamp+`.csv"`)
+		c.Header("Content-Disposition", `attachment; filename="sky-card-contacts-`+stamp+`.csv"`)
 		c.Data(http.StatusOK, "text/csv; charset=utf-8", phonebook.ExportCSV(contacts))
 		return
 	}
-	c.Header("Content-Disposition", `attachment; filename="hideck-contacts-`+stamp+`.vcf"`)
+	c.Header("Content-Disposition", `attachment; filename="sky-card-contacts-`+stamp+`.vcf"`)
 	c.Data(http.StatusOK, "text/vcard; charset=utf-8", phonebook.ExportVCard(contacts))
 }
 

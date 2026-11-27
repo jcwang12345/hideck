@@ -26,9 +26,9 @@ case "${1:-}" in
     exec "$TRIM_APPDEST/bin/configure-entry" restore
     ;;
   stop)
-    # fnOS stops the declared Docker project. Do not stop other HiDeck deployments.
+    # fnOS stops the declared Docker project. Do not stop other sky-card平台 deployments.
     exit 0
     ;;
   status) status ;;
-  *) report_error '不支持的 HiDeck 生命周期操作。'; exit 1 ;;
+  *) report_error '不支持的 sky-card平台 生命周期操作。'; exit 1 ;;
 esac

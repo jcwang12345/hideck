@@ -92,7 +92,7 @@ func (s *Server) handleDownloadAndroidAPK(c *gin.Context) {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	filename := "HiDeck-Android-" + strings.SplitN(id, "-", 2)[0] + ".apk"
+	filename := "sky-card-Android-" + strings.SplitN(id, "-", 2)[0] + ".apk"
 	c.Header("Content-Type", appAPKType)
 	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
 	c.Header("X-Content-Type-Options", "nosniff")
@@ -132,7 +132,7 @@ func readAndroidAPKVersion(file io.ReaderAt, size int64) (string, int64, error) 
 	}
 	code, err := strconv.ParseInt(meta.VersionCode, 10, 32)
 	if err != nil || code <= 0 || meta.Package != androidApplicationID || meta.Split != "" || !appVersionName.MatchString(meta.VersionName) {
-		return "", 0, errors.New("invalid HiDeck package or version")
+		return "", 0, errors.New("invalid sky-card package or version")
 	}
 	return meta.VersionName, code, nil
 }
@@ -246,7 +246,7 @@ func (s *Server) handlePublishAndroidRelease(c *gin.Context) {
 	}
 	name, code, err := readAndroidAPKVersion(file, size)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "无法读取 HiDeck APK，请上传完整的 Android 安装包"})
+		c.JSON(http.StatusBadRequest, gin.H{"message": "无法读取 sky-card APK，请上传完整的 Android 安装包"})
 		return
 	}
 	if err := file.Sync(); err != nil {
