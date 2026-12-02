@@ -258,7 +258,7 @@ func (s *Server) reserveSMSSend(ctx context.Context, access smsRequestAccess, se
 	cardID, profileID := strings.TrimSpace(selection.cardID), strings.TrimSpace(selection.profileID)
 	if cardID == "" || profileID == "" {
 		if s.resourceCatalog != nil {
-			resource, resolveErr := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, selection.worker.CurrentICCID(), selection.numberID)
+			resource, resolveErr := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, selection.worker.CurrentICCID(), selection.numberID, "")
 			switch {
 			case resolveErr == nil:
 				cardID, profileID = resource.Card.ID, resource.Profile.ID

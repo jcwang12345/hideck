@@ -68,6 +68,14 @@ type PhoneNumber struct {
 
 func (PhoneNumber) TableName() string { return "resource_phone_numbers" }
 
+// PhoneNumberExclusion remembers an explicit deletion for a detected SIM number.
+type PhoneNumberExclusion struct {
+	ProfileID string `gorm:"column:profile_id;size:64;primaryKey"`
+	E164      string `gorm:"column:e164;size:32;primaryKey"`
+}
+
+func (PhoneNumberExclusion) TableName() string { return "resource_phone_number_exclusions" }
+
 // NumberPool groups phone numbers for inbound or outbound dispatch.
 type NumberPool struct {
 	ID          string    `gorm:"column:id;primaryKey;size:64" json:"id"`

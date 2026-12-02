@@ -14,6 +14,7 @@ import (
 
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/device"
+	"github.com/yibaiba/hideck/internal/outbound"
 
 	"github.com/gin-gonic/gin"
 )
@@ -100,6 +101,73 @@ func TestSystemSettingsHandlerRollsBackRuntimeWhenPersistenceFails(t *testing.T)
 	if mapper.enabled {
 		t.Fatal("runtime setting was not rolled back")
 	}
+}
+
+func TestOutboundCallLimitSettingsPersistAndApply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := []byte("outbound_limits:\n  call_number_daily:\n    per_day: 30\n    timezone: UTC\n  sms_quiet_hours:\n    timezone: America/New_York\n    start_hour: 8\n    end_hour: 21\nsystem:\n  openwrt_dynamic_interfaces: true\n")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limiter, err := outbound.New(unusedUsageStore{}, loaded.OutboundLimits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := device.NewPool(&config.Config{})
+	pool.SetOutboundLimiter(limiter)
+	server := &Server{pool: pool, configPath: path}
+	router := gin.New()
+	router.GET("/limit", server.handleGetOutboundCallLimit)
+	router.PUT("/limit", server.handleUpdateOutboundCallLimit)
+	check := func(method, body string, wantStatus, wantLimit int) {
+		t.Helper()
+		request := httptest.NewRequest(method, "/limit", bytes.NewBufferString(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != wantStatus {
+			t.Fatalf("response = %d %s, want %d", response.Code, response.Body, wantStatus)
+		}
+		if wantStatus == http.StatusOK {
+			var limit outboundCallLimitSettings
+			if err := json.Unmarshal(response.Body.Bytes(), &limit); err != nil {
+				t.Fatal(err)
+			}
+			if limit.PerDay != wantLimit || limit.Timezone != "UTC" {
+				t.Fatalf("response = %+v, want %d UTC", limit, wantLimit)
+			}
+		}
+	}
+	check(http.MethodGet, "", 200, 30)
+	check(http.MethodPut, `{"per_day":100}`, 200, 100)
+	check(http.MethodGet, "", 200, 100)
+	check(http.MethodPut, `{"per_day":0}`, 400, 0)
+	check(http.MethodPut, `{"per_day":1.5}`, 400, 0)
+	check(http.MethodPut, `{"per_day":100001}`, 400, 0)
+	server.configPath = filepath.Join(t.TempDir(), "missing.yaml")
+	check(http.MethodPut, `{"per_day":10}`, 500, 0)
+	check(http.MethodGet, "", 200, 100)
+
+	persisted, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.OutboundLimits.CallNumberDaily == nil || persisted.OutboundLimits.CallNumberDaily.PerDay != 100 ||
+		persisted.OutboundLimits.CallNumberDaily.Zone != "UTC" ||
+		!reflect.DeepEqual(persisted.OutboundLimits.SMSQuietHours, loaded.OutboundLimits.SMSQuietHours) ||
+		!persisted.System.OpenWRTDynamicInterfaces {
+		t.Fatalf("unexpected persisted settings: %+v", persisted.OutboundLimits)
+	}
+}
+
+type unusedUsageStore struct{}
+
+func (unusedUsageStore) Update(context.Context, outbound.Key, func([]outbound.Event) ([]outbound.Event, error)) error {
+	panic("settings API must not modify usage")
 }
 
 func updateSystemSettings(t *testing.T, server *Server, enabled bool) *httptest.ResponseRecorder {

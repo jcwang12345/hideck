@@ -18,7 +18,6 @@ const dayLayout = "2006-01-02"
 var (
 	ErrInvalid              = errors.New("套餐参数无效")
 	ErrNotFound             = errors.New("套餐或用户不存在")
-	ErrConflict             = errors.New("该号码已被其他用户的套餐占用")
 	ErrForbidden            = errors.New("当前套餐未授权此号码")
 	ErrSubscriptionInactive = errors.New("当前账号没有生效的套餐，请联系管理员")
 	ErrSubscriptionUsed     = errors.New("该套餐已有通话或正在计费，不能编辑或删除。可结束套餐后重新开通")
@@ -42,6 +41,19 @@ func New(database *gorm.DB, now func() time.Time) (*Service, error) {
 	if err := database.AutoMigrate(&Plan{}, &PlanVersion{}, &Subscription{}, &Line{}, &CallCharge{}); err != nil {
 		return nil, err
 	}
+	// Preserve the actual dial time in existing invoices before call history can be deleted.
+	if database.Migrator().HasColumn("voice_call_records", "started_at") {
+		if err := database.Exec(`
+			UPDATE billing_call_charges AS b
+			SET started_at = v.started_at
+			FROM voice_call_records AS v
+			WHERE b.started_at IS NULL AND b.ended_at IS NOT NULL
+				AND v.call_id = b.call_id AND v.request_id = b.request_id AND v.user_id = b.user_id
+				AND v.direction = 'outbound' AND date(v.started_at) <> '0001-01-01'
+		`).Error; err != nil {
+			return nil, err
+		}
+	}
 	if err := s.seedPlans(); err != nil {
 		return nil, err
 	}
@@ -50,16 +62,31 @@ func New(database *gorm.DB, now func() time.Time) (*Service, error) {
 
 func (s *Service) today() string { return s.now().In(s.zone).Format(dayLayout) }
 
+func (s *Service) Location() *time.Location { return s.zone }
+
 func (s *Service) seedPlans() error {
 	plans := []PlanVersion{
-		{PlanID: "monthly-number", Version: 1, Name: "按号包月", Pricing: Pricing{
-			MonthlyBasis: PerNumber, MonthlyCents: 60000, Rounding: BySecond, Exclusive: true, Prorate: true,
+		{PlanID: "monthly-number", Version: 1, Name: "按账号包月", Pricing: Pricing{
+			MonthlyBasis: PerUser, MonthlyCents: 60000, Rounding: BySecond, Prorate: true,
 		}},
 		{PlanID: "monthly-usage", Version: 1, Name: "按用户计时", Pricing: Pricing{
 			MonthlyBasis: PerUser, MonthlyCents: 30000, MinuteCents: 60, Rounding: BySecond, Prorate: true,
 		}},
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&PlanVersion{}).Where("plan_id = ? AND name = ? AND monthly_basis = ?", "monthly-number", "按号包月", PerNumber).
+			UpdateColumn("name", "按账号包月").Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&Subscription{}).Where("plan_id = ? AND plan_version > 0 AND plan_name = ? AND monthly_basis = ?", "monthly-number", "按号包月", PerNumber).
+			UpdateColumn("plan_name", "按账号包月").Error; err != nil {
+			return err
+		}
+		for _, model := range []any{&PlanVersion{}, &Subscription{}} {
+			if err := tx.Model(model).Where("monthly_basis = ?", PerNumber).UpdateColumn("monthly_basis", PerUser).Error; err != nil {
+				return err
+			}
+		}
 		for _, terms := range plans {
 			plan := Plan{ID: terms.PlanID, Enabled: true, Version: 1}
 			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&plan)
@@ -79,9 +106,6 @@ func (s *Service) seedPlans() error {
 func validateTerms(name string, pricing Pricing) error {
 	if strings.TrimSpace(name) == "" || len([]rune(name)) > 128 {
 		return fmt.Errorf("%w：请填写最多 128 字的套餐名称", ErrInvalid)
-	}
-	if pricing.MonthlyBasis != PerUser && pricing.MonthlyBasis != PerNumber {
-		return fmt.Errorf("%w：请选择按用户或按号码收月费", ErrInvalid)
 	}
 	if pricing.MonthlyCents < 0 || pricing.MonthlyCents > 100_000_000 ||
 		pricing.MinuteCents < 0 || pricing.MinuteCents > 1_000_000 {
@@ -108,6 +132,7 @@ func (s *Service) Plans(ctx context.Context) ([]Plan, error) {
 }
 
 func (s *Service) SavePlan(ctx context.Context, id, name string, pricing Pricing, enabled bool) (Plan, error) {
+	pricing.MonthlyBasis = PerUser
 	if err := validateTerms(name, pricing); err != nil {
 		return Plan{}, err
 	}
@@ -182,6 +207,21 @@ func (s *Service) UserPlanSummaries(ctx context.Context) (map[string]UserPlanSum
 
 func (s *Service) Access(ctx context.Context, userID string) (Access, error) {
 	return currentAccess(s.db.WithContext(ctx), userID, s.today())
+}
+
+func (s *Service) CountryRouting(ctx context.Context, userID string) (bool, error) {
+	var user identity.User
+	err := s.db.WithContext(ctx).Select("country_routing").First(&user, "id = ? AND role = ?", userID, identity.RoleMember).Error
+	return user.CountryRouting, notFound(err)
+}
+
+func (s *Service) SetCountryRouting(ctx context.Context, userID string, enabled bool) error {
+	result := s.db.WithContext(ctx).Model(&identity.User{}).Where("id = ? AND role = ?", userID, identity.RoleMember).
+		Update("country_routing", enabled)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return result.Error
 }
 
 func currentAccess(tx *gorm.DB, userID, day string) (Access, error) {
@@ -285,6 +325,7 @@ func assignmentTerms(tx *gorm.DB, input Assignment, sub *Subscription) error {
 	if input.Pricing != nil {
 		sub.PlanName, sub.Pricing = strings.TrimSpace(input.Name), *input.Pricing
 	}
+	sub.Pricing.MonthlyBasis = PerUser
 	return validateTerms(sub.PlanName, sub.Pricing)
 }
 
@@ -297,8 +338,8 @@ func bindLines(tx *gorm.DB, sub Subscription, requested []Line) ([]Line, error) 
 		}
 		seen[input.NumberID] = true
 		line := Line{SubscriptionID: sub.ID, NumberID: input.NumberID, PoolID: input.PoolID}
-		var source struct{ Number, Label string }
-		query := tx.Table("resource_number_pool_members AS m").Select("n.e164 AS number, n.label").
+		var source struct{ Number, Label, CardID string }
+		query := tx.Table("resource_number_pool_members AS m").Select("n.e164 AS number, n.label, sp.card_container_id AS card_id").
 			Joins("JOIN resource_number_pools AS p ON p.id = m.number_pool_id AND p.enabled = ?", true).
 			Joins("JOIN resource_phone_numbers AS n ON n.id = m.phone_number_id").
 			Joins("JOIN resource_subscription_profiles AS sp ON sp.id = n.subscription_profile_id").
@@ -309,21 +350,7 @@ func bindLines(tx *gorm.DB, sub Subscription, requested []Line) ([]Line, error) 
 		if source.Number == "" {
 			return nil, fmt.Errorf("%w：所选号码已移出号码池或未绑定 SIM 档案", ErrInvalid)
 		}
-		line.Number, line.Label = source.Number, source.Label
-		var count int64
-		conflicting := tx.Table("billing_lines AS l").
-			Joins("JOIN billing_subscriptions AS s ON s.id = l.subscription_id").
-			Where("l.number_id = ? AND s.user_id <> ? AND (s.ends_on = '' OR (s.ends_on > s.starts_on AND s.ends_on > ?)) AND (s.exclusive = ? OR ? = ?)",
-				line.NumberID, sub.UserID, sub.StartsOn, true, sub.Pricing.Exclusive, true)
-		if sub.EndsOn != "" {
-			conflicting = conflicting.Where("s.starts_on < ?", sub.EndsOn)
-		}
-		if err := conflicting.Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if count > 0 {
-			return nil, fmt.Errorf("%w：%s", ErrConflict, line.Number)
-		}
+		line.Number, line.Label, line.CardID = source.Number, source.Label, source.CardID
 		lines = append(lines, line)
 	}
 	return lines, nil
@@ -362,26 +389,4 @@ func (s *Service) End(ctx context.Context, userID, id, day string) error {
 		}
 		return nil
 	})
-}
-
-func (s *Service) ExclusiveOwners(ctx context.Context, ids []string) (map[string]string, error) {
-	owners := make(map[string]string)
-	if len(ids) == 0 {
-		return owners, nil
-	}
-	return owners, readExclusiveOwners(s.db.WithContext(ctx), ids, s.today(), owners)
-}
-
-func readExclusiveOwners(tx *gorm.DB, ids []string, day string, owners map[string]string) error {
-	var rows []struct{ NumberID, UserID string }
-	if err := tx.Table("billing_lines AS l").Select("l.number_id, s.user_id").
-		Joins("JOIN billing_subscriptions AS s ON s.id = l.subscription_id").
-		Where("l.number_id IN ? AND s.exclusive = ? AND s.starts_on <= ? AND (s.ends_on = '' OR s.ends_on > ?)", ids, true, day, day).
-		Scan(&rows).Error; err != nil {
-		return err
-	}
-	for _, row := range rows {
-		owners[row.NumberID] = row.UserID
-	}
-	return nil
 }

@@ -141,6 +141,49 @@ func TestMemberRoundRobinPreviewAndReservation(t *testing.T) {
 	}
 }
 
+func TestCountryRoundRobinSkipsBusyDeviceAndKeepsSeparateHistory(t *testing.T) {
+	now := time.Now()
+	service, _ := newTestService(t, &now)
+	ctx := t.Context()
+	us := []Candidate{
+		eligibleCandidate("device-us-1", "card-us-1", "profile-us-1", "num-us-1"),
+		eligibleCandidate("device-us-2", "card-us-2", "profile-us-2", "num-us-2"),
+	}
+	my := []Candidate{eligibleCandidate("device-my-1", "card-my-1", "profile-my-1", "num-my-1")}
+	my[0].PoolID = "malaysia"
+	for _, step := range []struct {
+		candidates []Candidate
+		want       string
+	}{
+		{us, "num-us-1"}, {my, "num-my-1"}, {us, "num-us-2"},
+	} {
+		now = now.Add(time.Second)
+		var scope []string
+		for _, candidate := range step.candidates {
+			scope = append(scope, candidate.NumberID)
+		}
+		reservation, err := service.ReserveRoundRobin(ctx, "member", "+12025550100", step.candidates, scope...)
+		if err != nil || reservation.Lease.NumberID != step.want {
+			t.Fatalf("selected %q, %v; want %q", reservation.Lease.NumberID, err, step.want)
+		}
+		if err := service.BindCall(ctx, reservation.Lease.ID, "call-"+reservation.Request.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Release(ctx, reservation.Lease.ID, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, user := range []string{"first", "second"} {
+		reservation, err := service.ReserveRoundRobin(ctx, user, "+12025550100", us, "num-us-1", "num-us-2")
+		if err != nil || reservation.Lease.NumberID != us[i].NumberID {
+			t.Fatalf("shared reservation for %q = %q, %v", user, reservation.Lease.NumberID, err)
+		}
+	}
+	if _, err := service.ReserveRoundRobin(ctx, "third", "+12025550100", us, "num-us-1", "num-us-2"); !errors.Is(err, ErrNoResource) {
+		t.Fatalf("third request with both lines occupied = %v", err)
+	}
+}
+
 func TestReserveEnforcesDeviceAndUserLease(t *testing.T) {
 	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	service, _ := newTestService(t, &now)

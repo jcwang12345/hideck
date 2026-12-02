@@ -189,6 +189,7 @@ type Pool struct {
 	qmiUSBUnsticks   map[string]*qmiUSBUnstickRecord
 
 	mbnService      *mbn.Service
+	outboundMu      sync.RWMutex
 	outboundLimiter OutboundLimiter
 	workers         map[string]*Worker
 	rebuilding      map[string]bool // 标记设备是否正在重载

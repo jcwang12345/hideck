@@ -9,6 +9,8 @@ export type AuthUser = {
   created_at?: string
   updated_at?: string
   permissions?: string[]
+  enterprise_id?: string
+  enterprise_role?: 'admin' | 'employee'
 }
 
 export type AuthSession = {
@@ -70,7 +72,7 @@ export type PhoneNumberResource = {
   status?: string
   allowed_calling_codes?: string[]
   device_verified?: boolean
-  device_status?: 'current' | 'not_present' | 'not_current' | 'inactive_profile' | 'switching' | 'offline' | 'unknown' | 'unverified'
+  device_status?: 'current' | 'not_present' | 'not_current' | 'inactive_profile' | 'switching' | 'offline' | 'unknown' | 'unverified' | 'number_changed'
   device_id?: string
   device_name?: string
   created_at?: string
@@ -126,6 +128,24 @@ export type ManagedUserResource = AuthUser & {
   active_call_count?: number
   pool_count?: number
   plan?: { name: string; starts_on: string; number_count: number; pending: boolean }
+}
+
+export type CallResourceType = 'device' | 'card' | 'profile' | 'number'
+
+export type CallRecordFilters = {
+  resource_type?: CallResourceType
+  resource_id?: string
+  pool_id?: string
+  caller?: string
+  started_from?: string
+  started_to?: string
+}
+
+export type CallRecordOption = { value: string; label: string }
+export type CallRecordFilterOptions = {
+  resources: Record<CallResourceType, CallRecordOption[]>
+  pools: CallRecordOption[]
+  callers: CallRecordOption[]
 }
 
 export type CallRecordResource = {

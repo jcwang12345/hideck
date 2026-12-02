@@ -55,6 +55,17 @@ type catalogNumberProfile struct {
 	number  string
 }
 
+func (s *Server) syncDetectedNumberInventory(ctx context.Context, service *resourcecatalog.Service, profiles map[string]catalogNumberProfile) error {
+	detected := make(map[string]string)
+	for id, source := range profiles {
+		if source.profile.Present && source.profile.Active && source.number != "" &&
+			s.catalogNumberDeviceStatus(source) == "current" {
+			detected[id] = source.number
+		}
+	}
+	return service.SyncDetectedPhoneNumbers(ctx, detected)
+}
+
 func catalogNumberProfiles(ctx context.Context, service *resourcecatalog.Service) (map[string]catalogNumberProfile, error) {
 	index, err := db.GetLearnedSIMPhoneNumberIndex()
 	if err != nil {

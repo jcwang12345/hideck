@@ -5,23 +5,26 @@ import (
 	"errors"
 	"time"
 
+	"github.com/yibaiba/hideck/internal/callquality"
+	"github.com/yibaiba/hideck/internal/calltasks"
 	"github.com/yibaiba/hideck/internal/phone"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 type VoiceCallRecord struct {
-	ID              uint64     `gorm:"primaryKey;autoIncrement"`
-	CallID          string     `gorm:"column:call_id;uniqueIndex;not null"`
-	DeviceID        string     `gorm:"column:device_id;index;not null"`
-	ICCID           string     `gorm:"column:iccid;index"`
-	UserID          string     `gorm:"column:user_id;index"`
-	PoolID          string     `gorm:"column:pool_id;index"`
-	CardID          string     `gorm:"column:card_id;index"`
-	ProfileID       string     `gorm:"column:profile_id;index"`
-	NumberID        string     `gorm:"column:number_id;index"`
-	SourceNumber    string     `gorm:"column:source_number;index"`
-	RequestID       string     `gorm:"column:request_id;index"`
+	ID              uint64 `gorm:"primaryKey;autoIncrement"`
+	CallID          string `gorm:"column:call_id;uniqueIndex;not null"`
+	DeviceID        string `gorm:"column:device_id;index;not null"`
+	ICCID           string `gorm:"column:iccid;index"`
+	UserID          string `gorm:"column:user_id;index"`
+	PoolID          string `gorm:"column:pool_id;index"`
+	CardID          string `gorm:"column:card_id;index"`
+	ProfileID       string `gorm:"column:profile_id;index"`
+	NumberID        string `gorm:"column:number_id;index"`
+	SourceNumber    string `gorm:"column:source_number;index"`
+	RequestID       string `gorm:"column:request_id;index"`
+	CallTaskItemID  string
 	ResourceLeaseID string     `gorm:"column:resource_lease_id;index"`
 	Direction       string     `gorm:"column:direction;index;not null"`
 	Peer            string     `gorm:"column:peer;index"`
@@ -53,15 +56,37 @@ func NewVoiceCallStore(database *gorm.DB) *VoiceCallStore {
 
 func (store *VoiceCallStore) Upsert(ctx context.Context, record phone.CallRecord) error {
 	model := voiceCallRecordFromDomain(record)
-	return store.database.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "call_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"device_id", "iccid", "user_id", "pool_id", "card_id", "profile_id", "number_id",
-			"source_number", "request_id", "resource_lease_id", "direction", "peer", "status", "started_at", "answered_at",
-			"ended_at", "duration_seconds", "end_reason", "codec", "recording_name", "pcap_name",
-			"recording_error", "outcome_kind", "sip_code", "sip_reason", "terminator", "updated_at",
-		}),
-	}).Create(&model).Error
+	query := func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "call_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"device_id", "iccid", "user_id", "pool_id", "card_id", "profile_id", "number_id",
+				"source_number", "request_id", "call_task_item_id", "resource_lease_id", "direction", "peer", "status", "started_at", "answered_at",
+				"ended_at", "duration_seconds", "end_reason", "codec", "recording_name", "pcap_name",
+				"recording_error", "outcome_kind", "sip_code", "sip_reason", "terminator", "updated_at",
+			}),
+		}).Create(&model).Error
+	}
+	database := store.database.WithContext(ctx)
+	trackTask := record.CallTaskItemID != "" && record.Direction == "outbound"
+	quality := record.QualityScope != "" && record.QualityMode != "" && record.RecordingName != "" && record.AnsweredAt != nil && record.EndedAt != nil
+	if !trackTask && !quality {
+		return query(database)
+	}
+	return database.Transaction(func(tx *gorm.DB) error {
+		if err := query(tx); err != nil {
+			return err
+		}
+		if quality {
+			if err := callquality.Enqueue(tx, record.CallID, record.QualityScope, record.QualityMode); err != nil {
+				return err
+			}
+		}
+		if trackTask {
+			return calltasks.NoteDial(tx, record.UserID, record.CallTaskItemID, record.CallID, record.StartedAt)
+		}
+		return nil
+	})
 }
 
 func (store *VoiceCallStore) ListByUser(ctx context.Context, userID string, limit int) ([]phone.CallRecord, error) {
@@ -134,6 +159,13 @@ func (store *VoiceCallStore) delete(ctx context.Context, userID string, ids []ui
 		if len(models) == 0 {
 			return nil
 		}
+		callIDs := make([]string, 0, len(deleted))
+		for _, call := range deleted {
+			callIDs = append(callIDs, call.CallID)
+		}
+		if err := deleteCallQuality(tx, callIDs); err != nil {
+			return err
+		}
 		deleteQuery := tx.Where("id IN ?", ids)
 		if userID != "" {
 			deleteQuery = deleteQuery.Where("user_id = ?", userID)
@@ -141,6 +173,17 @@ func (store *VoiceCallStore) delete(ctx context.Context, userID string, ids []ui
 		return deleteQuery.Delete(&VoiceCallRecord{}).Error
 	})
 	return deleted, err
+}
+
+// Call history and archive cleanup remove the derived transcript and review notes.
+func deleteCallQuality(tx *gorm.DB, callIDs []string) error {
+	if len(callIDs) == 0 || !tx.Migrator().HasTable(&callquality.Job{}) {
+		return nil
+	}
+	if err := tx.Where("call_id IN ?", callIDs).Delete(&callquality.Review{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("call_id IN ?", callIDs).Delete(&callquality.Job{}).Error
 }
 
 func activeCallStatus(status string) bool {
@@ -202,7 +245,8 @@ func voiceCallRecordFromDomain(record phone.CallRecord) VoiceCallRecord {
 		UserID: record.UserID, PoolID: record.PoolID, CardID: record.CardID,
 		ProfileID: record.ProfileID, NumberID: record.NumberID, SourceNumber: record.SourceNumber,
 		RequestID: record.RequestID, ResourceLeaseID: record.ResourceLeaseID,
-		Direction: record.Direction, Peer: record.Peer, Status: record.Status,
+		CallTaskItemID: record.CallTaskItemID,
+		Direction:      record.Direction, Peer: record.Peer, Status: record.Status,
 		StartedAt: record.StartedAt, AnsweredAt: record.AnsweredAt, EndedAt: record.EndedAt,
 		DurationSeconds: record.DurationSeconds, EndReason: record.EndReason, Codec: record.Codec,
 		RecordingName: record.RecordingName, PCAPName: record.PCAPName,
@@ -218,7 +262,8 @@ func voiceCallRecordToDomain(record VoiceCallRecord) phone.CallRecord {
 		UserID: record.UserID, PoolID: record.PoolID, CardID: record.CardID,
 		ProfileID: record.ProfileID, NumberID: record.NumberID, SourceNumber: record.SourceNumber,
 		RequestID: record.RequestID, ResourceLeaseID: record.ResourceLeaseID,
-		Direction: record.Direction, Peer: record.Peer, Status: record.Status,
+		CallTaskItemID: record.CallTaskItemID,
+		Direction:      record.Direction, Peer: record.Peer, Status: record.Status,
 		StartedAt: record.StartedAt, AnsweredAt: record.AnsweredAt, EndedAt: record.EndedAt,
 		DurationSeconds: record.DurationSeconds, EndReason: record.EndReason, Codec: record.Codec,
 		RecordingName: record.RecordingName, PCAPName: record.PCAPName,

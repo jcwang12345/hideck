@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/nyaruka/phonenumbers/v2"
 	"github.com/yibaiba/hideck/internal/billing"
+	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/phone"
@@ -485,12 +486,39 @@ func (s *Server) usePhoneHistory(c businessContext) {
 	if !s.requirePhone(c) {
 		return
 	}
-	scope, _, ok := s.phoneAccess(c)
+	scope, rest, ok := s.phoneAccess(c)
 	if !ok {
 		return
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	records, err := s.phone.HistoryScoped(businessRequestContext(c), scope, limit)
+	ctx := businessRequestContext(c)
+	var records []phone.CallRecord
+	var hasMore bool
+	var err error
+	if rest {
+		scope.Administrator = false
+		if limit < 1 || limit > 200 {
+			limit = 50
+		}
+		search, parseErr := callHistorySearch(c, limit)
+		if parseErr != nil {
+			writeResourceRequestError(c.(*gin.Context), parseErr)
+			return
+		}
+		_, paginated := c.GetQuery("offset")
+		if paginated || search.Resource != "" || search.PoolID != "" || search.Caller != "" ||
+			!search.StartedFrom.IsZero() || !search.StartedTo.IsZero() {
+			if db.DB == nil {
+				s.respondPhoneError(c, phone.ErrScopedStoreUnavailable)
+				return
+			}
+			records, hasMore, err = db.NewVoiceCallStore(db.DB).SearchByUser(ctx, scope.UserID, search)
+		} else {
+			records, err = s.phone.HistoryScoped(ctx, scope, limit)
+		}
+	} else {
+		records, err = s.phone.HistoryScoped(ctx, scope, limit)
+	}
 	if err != nil {
 		s.respondPhoneError(c, err)
 		return
@@ -507,12 +535,12 @@ func (s *Server) usePhoneHistory(c businessContext) {
 	result := make([]historyRow, 0, len(records))
 	for _, record := range records {
 		row := historyRow{CallRecord: record}
-		if detail, ok := charges[record.RequestID]; ok {
+		if detail, ok := charges[record.RequestID]; ok && detail.UserID == record.UserID {
 			row.Billing = &detail
 		}
 		result = append(result, row)
 	}
-	c.JSON(http.StatusOK, gin.H{"records": result})
+	c.JSON(http.StatusOK, gin.H{"records": result, "has_more": hasMore})
 }
 
 func (s *Server) handlePhoneHistoryDelete(c *gin.Context) {
@@ -520,9 +548,12 @@ func (s *Server) handlePhoneHistoryDelete(c *gin.Context) {
 }
 
 func (s *Server) usePhoneHistoryDelete(c businessContext) {
-	scope, _, ok := s.phoneAccess(c)
+	scope, rest, ok := s.phoneAccess(c)
 	if !ok {
 		return
+	}
+	if rest {
+		scope.Administrator = false
 	}
 	releaseOperation, allowed := s.acquireBusinessMutation(c)
 	if !allowed {
@@ -610,6 +641,7 @@ func (s *Server) handlePhoneRecording(c *gin.Context) {
 	if !ok {
 		return
 	}
+	scope.Administrator = false
 	if err := s.phone.AuthorizeRecording(c.Request.Context(), scope, name); err != nil {
 		s.respondPhoneError(c, err)
 		return
@@ -631,11 +663,15 @@ func (s *Server) phoneAccess(c businessContext) (phone.AccessScope, bool, bool) 
 		if !scope.Administrator && s.resourceInitErr == nil && s.resourceCatalog != nil {
 			ctx, userID := rest.Request.Context(), scope.UserID
 			scope.AllowIncoming = func(iccid, callee string) bool {
+				detected, err := db.GetLearnedPhoneNumberByICCID(iccid)
+				if err != nil {
+					return false
+				}
 				if s.billing == nil {
-					allowed, err := s.resourceCatalog.CanReceiveIncoming(ctx, userID, iccid, callee)
+					allowed, err := s.resourceCatalog.CanReceiveIncoming(ctx, userID, iccid, callee, detected)
 					return err == nil && allowed
 				}
-				id, err := s.resourceCatalog.IncomingNumberID(ctx, iccid, callee)
+				id, err := s.resourceCatalog.IncomingNumberID(ctx, iccid, callee, detected)
 				if err != nil || id == "" {
 					return false
 				}

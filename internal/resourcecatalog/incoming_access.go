@@ -9,8 +9,8 @@ import (
 )
 
 // CanReceiveIncoming checks the current pool grants for the live SIM and called number.
-func (s *Service) CanReceiveIncoming(ctx context.Context, userID, iccid, callee string) (bool, error) {
-	numberID, err := s.IncomingNumberID(ctx, iccid, callee)
+func (s *Service) CanReceiveIncoming(ctx context.Context, userID, iccid, callee, detectedNumber string) (bool, error) {
+	numberID, err := s.IncomingNumberID(ctx, iccid, callee, detectedNumber)
 	if err != nil || numberID == "" {
 		return false, err
 	}
@@ -23,7 +23,7 @@ func (s *Service) CanReceiveIncoming(ctx context.Context, userID, iccid, callee 
 	return count > 0, err
 }
 
-func (s *Service) IncomingNumberID(ctx context.Context, iccid, callee string) (string, error) {
+func (s *Service) IncomingNumberID(ctx context.Context, iccid, callee, detectedNumber string) (string, error) {
 	type numberIdentity struct {
 		ID     string
 		E164   string
@@ -32,11 +32,14 @@ func (s *Service) IncomingNumberID(ctx context.Context, iccid, callee string) (s
 	}
 	var numbers []numberIdentity
 	db := s.database.WithContext(ctx)
-	if err := db.Table("resource_phone_numbers AS nums").
+	query := db.Table("resource_phone_numbers AS nums").
 		Select("nums.id, nums.e164, nums.status, profiles.imsi").
 		Joins("JOIN resource_subscription_profiles AS profiles ON profiles.id = nums.subscription_profile_id").
-		Where("profiles.iccid = ? AND profiles.present = ? AND profiles.active = ?", iccid, true, true).
-		Scan(&numbers).Error; err != nil {
+		Where("profiles.iccid = ? AND profiles.present = ? AND profiles.active = ?", iccid, true, true)
+	if ValidE164(detectedNumber) {
+		query = query.Where("nums.e164 = ?", detectedNumber)
+	}
+	if err := query.Scan(&numbers).Error; err != nil {
 		return "", err
 	}
 	if len(numbers) == 0 {

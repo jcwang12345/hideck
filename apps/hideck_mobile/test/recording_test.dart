@@ -14,6 +14,54 @@ import 'package:http/testing.dart';
 const _fileName = 'call_wwan3_sample.mp3';
 
 void main() {
+  testWidgets('通话记录区分主叫忙线、被叫未接和已接通后的中断', (tester) async {
+    final api = HideckApi(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'records': [
+              {
+                'call_id': 'outbound-busy',
+                'direction': 'outbound',
+                'status': 'failed',
+                'sip_code': 486,
+                'end_reason': 'IMS 486 Busy Here',
+              },
+              {
+                'call_id': 'inbound-busy',
+                'direction': 'inbound',
+                'status': 'busy',
+                'end_reason': 'device_busy',
+              },
+              {
+                'call_id': 'connected-then-failed',
+                'direction': 'outbound',
+                'status': 'failed',
+                'sip_code': 486,
+                'answered_at': '2026-11-26T02:17:17Z',
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+    addTearDown(api.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CallHistoryTab(api: api, onNumber: (_) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('呼出 · 对方忙线', findRichText: true), findsOneWidget);
+    expect(find.text('未接（忙线）', findRichText: true), findsOneWidget);
+    expect(find.text('呼出 · 通话中断', findRichText: true), findsOneWidget);
+    expect(find.textContaining('486', findRichText: true), findsNothing);
+  });
+
   testWidgets('history translates call outcomes and hides network details', (
     tester,
   ) async {

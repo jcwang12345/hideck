@@ -318,6 +318,48 @@ func (s *Service) GetPhoneNumber(ctx context.Context, id string) (PhoneNumber, e
 	return number, err
 }
 
+// SyncDetectedPhoneNumbers adds verified, currently active numbers to the
+// inventory. Existing rows retain their metadata, pool memberships and owner.
+func (s *Service) SyncDetectedPhoneNumbers(ctx context.Context, detected map[string]string) error {
+	if len(detected) == 0 {
+		return nil
+	}
+	claims := make(map[string]int, len(detected))
+	for _, e164 := range detected {
+		claims[e164]++
+	}
+	return s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		for profileID, e164 := range detected {
+			if profileID == "" || claims[e164] != 1 || !ValidE164(e164) {
+				continue
+			}
+			number := PhoneNumber{ID: uuid.NewString(), SubscriptionProfileID: &profileID, E164: e164,
+				Status: "available", CreatedAt: now, UpdatedAt: now}
+			result := tx.Exec(`
+				INSERT INTO resource_phone_numbers
+					(id, subscription_profile_id, e164, display_number, label, status, created_at, updated_at)
+				SELECT ?, p.id, ?, '', '', ?, ?, ?
+				FROM resource_subscription_profiles AS p
+				WHERE p.id = ? AND p.present = ? AND p.active = ?
+					AND NOT EXISTS (
+						SELECT 1 FROM resource_phone_number_exclusions AS e
+						WHERE e.profile_id = p.id AND e.e164 = ?
+					)
+				ON CONFLICT(e164) DO NOTHING`, number.ID, e164, number.Status, now, now, profileID, true, true, e164)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 0 {
+				if err := createAudit(tx, "system", "phone_number.detected", "phone_number", number.ID, number, now); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // ImportDeviceNumber accepts a number resolved from an observed SIM by the caller.
 // Repeated imports keep the existing catalog ID and its metadata and pool grants.
 func (s *Service) ImportDeviceNumber(ctx context.Context, actorID string, input PhoneNumberInput) (PhoneNumber, error) {

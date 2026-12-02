@@ -23,7 +23,7 @@ func TestResolveCurrentVoiceResourceUsesDeviceAndCanonicalICCID(t *testing.T) {
 		}
 	}
 
-	got, err := service.ResolveCurrentVoiceResource(ctx, "wwan0", "8901 001", "")
+	got, err := service.ResolveCurrentVoiceResource(ctx, "wwan0", "8901 001", "", "")
 	if err != nil {
 		t.Fatalf("ResolveCurrentVoiceResource() error = %v", err)
 	}
@@ -48,10 +48,10 @@ func TestResolveCurrentVoiceResourceRejectsDisabledOrUnmappedNumber(t *testing.T
 			t.Fatalf("create %T: %v", row, err)
 		}
 	}
-	if _, err := service.ResolveCurrentVoiceResource(ctx, "wwan1", profile.ICCID, ""); !errors.Is(err, ErrNotFound) {
+	if _, err := service.ResolveCurrentVoiceResource(ctx, "wwan1", profile.ICCID, "", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("error = %v, want ErrNotFound", err)
 	}
-	if _, err := service.ResolveCurrentVoiceResource(ctx, "missing", "", ""); !errors.Is(err, ErrNotFound) {
+	if _, err := service.ResolveCurrentVoiceResource(ctx, "missing", "", "", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing device error = %v, want ErrNotFound", err)
 	}
 }

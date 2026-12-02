@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,7 +44,7 @@ func newResourceAPITest(t *testing.T) resourceAPITest {
 	}
 	if err := database.AutoMigrate(
 		&resourcecatalog.CardContainer{}, &resourcecatalog.SubscriptionProfile{},
-		&resourcecatalog.PhoneNumber{}, &resourcecatalog.NumberPool{},
+		&resourcecatalog.PhoneNumber{}, &resourcecatalog.PhoneNumberExclusion{}, &resourcecatalog.NumberPool{},
 		&resourcecatalog.NumberPoolMember{}, &resourcecatalog.NumberPoolUser{},
 		&resourcecatalog.DispatchPolicy{}, &resourcecatalog.AuditEvent{},
 		&db.VoiceCallRecord{}, &db.SIMSubscription{}, &db.PendingPhoneNumber{},
@@ -459,6 +461,27 @@ func TestNumberInventoryUsesCurrentSIMInsteadOfHistoricalVerification(t *testing
 			t.Errorf("phone number list row: %+v, wanted device %+v", row, expected)
 		}
 	}
+	const newNumber = "+12025550134"
+	if err := fixture.db.Model(&db.PendingPhoneNumber{}).
+		Where("iccid = ?", liveICCID).Update("phone_number", newNumber).Error; err != nil {
+		t.Fatal(err)
+	}
+	res = resourceRequest(fixture.router, "admin", http.MethodGet, "/api/phone-numbers", "")
+	if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || res.Code != http.StatusOK || len(result.PhoneNumbers) != len(numbers)+1 {
+		t.Fatalf("automatically refreshed inventory: %d %s (%v)", res.Code, res.Body.String(), err)
+	}
+	var current, changed bool
+	for _, row := range result.PhoneNumbers {
+		switch row.E164 {
+		case newNumber:
+			current = row.DeviceVerified && row.DeviceStatus == "current" && row.DeviceID == "inventory-dev"
+		case numbers[liveICCID]:
+			changed = !row.DeviceVerified && row.DeviceStatus == "number_changed"
+		}
+	}
+	if !current || !changed {
+		t.Fatalf("did not identify the new and superseded numbers: %+v", result.PhoneNumbers)
+	}
 }
 
 func TestPhoneNumberCallingCodeSettings(t *testing.T) {
@@ -639,11 +662,87 @@ func TestCallRecordsAreScopedToCurrentUser(t *testing.T) {
 		t.Fatalf("member records status=%d body=%s", member.Code, member.Body.String())
 	}
 	admin := resourceRequest(test.router, "admin", http.MethodGet, "/api/call-records", "")
-	if admin.Code != http.StatusOK || !strings.Contains(admin.Body.String(), "member-call") || !strings.Contains(admin.Body.String(), "admin-call") {
+	if admin.Code != http.StatusOK || strings.Contains(admin.Body.String(), "member-call") || !strings.Contains(admin.Body.String(), "admin-call") {
 		t.Fatalf("admin records status=%d body=%s", admin.Code, admin.Body.String())
 	}
 	invalidLimit := resourceRequest(test.router, "admin", http.MethodGet, "/api/call-records?limit=0", "")
 	if invalidLimit.Code != http.StatusBadRequest {
 		t.Fatalf("invalid limit status=%d body=%s", invalidLimit.Code, invalidLimit.Body.String())
+	}
+}
+
+func TestCallHistoryFiltersApplyToOwnedHistoryBeforePagination(t *testing.T) {
+	test := newResourceAPITest(t)
+	store := db.NewVoiceCallStore(test.db)
+	start := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
+	number := resourcecatalog.PhoneNumber{ID: "owned-number-resource", E164: "+12025550123"}
+	pool := resourcecatalog.NumberPool{ID: "shared-pool", Name: "Shared pool"}
+	if err := test.db.Create(&number).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := test.db.Create(&pool).Error; err != nil {
+		t.Fatal(err)
+	}
+	base := phone.CallRecord{
+		UserID: test.member.ID, DeviceID: "shared-device", PoolID: pool.ID, CardID: "shared-card",
+		ProfileID: "shared-profile", NumberID: number.ID, Direction: "outbound", Status: phone.StatusCompleted,
+	}
+	insert := func(id, owner string, at time.Time, change func(*phone.CallRecord)) {
+		t.Helper()
+		record := base
+		record.CallID, record.UserID, record.StartedAt = id, owner, at
+		if change != nil {
+			change(&record)
+		}
+		if err := store.Upsert(t.Context(), record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("owned-start", test.member.ID, start.In(time.FixedZone("UTC+8", 8*3600)), nil)
+	insert("owned-middle", test.member.ID, start.Add(time.Minute), func(r *phone.CallRecord) { r.SourceNumber = number.E164 })
+	insert("owned-at-end", test.member.ID, start.Add(2*time.Minute), nil)
+	insert("owned-inbound", test.member.ID, start, func(r *phone.CallRecord) {
+		r.Direction, r.Peer = "inbound", "+12025550155"
+	})
+	insert("foreign-match", test.admin.ID, start.Add(time.Minute), nil)
+	insert("foreign-option", test.admin.ID, start, func(r *phone.CallRecord) {
+		r.DeviceID, r.PoolID, r.SourceNumber = "foreign-device", "foreign-pool", "+12025550199"
+	})
+	insert("unclaimed", "", start, nil)
+
+	query := url.Values{
+		"limit": {"1"}, "resource_type": {"profile"}, "resource_id": {"shared-profile"},
+		"pool_id": {pool.ID}, "caller": {number.E164}, "user_id": {test.admin.ID},
+		"started_from": {start.Format(time.RFC3339)}, "started_to": {start.Add(2 * time.Minute).Format(time.RFC3339)},
+	}
+	for i, expected := range []string{`"call_id":"owned-middle"`, `"call_id":"owned-start"`} {
+		query.Set("offset", fmt.Sprint(i))
+		response := resourceRequest(test.router, "member", http.MethodGet, "/api/call-records?"+query.Encode(), "")
+		body := response.Body.String()
+		if response.Code != http.StatusOK || !strings.Contains(body, expected) ||
+			!strings.Contains(body, fmt.Sprintf(`"has_more":%t`, i == 0)) || strings.Contains(body, "foreign-") {
+			t.Fatalf("page %d status=%d body=%s", i, response.Code, body)
+		}
+	}
+	response := resourceRequest(test.router, "member", http.MethodGet, "/api/call-records?caller=%2B12025550155", "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "owned-inbound") {
+		t.Fatalf("inbound caller filter status=%d body=%s", response.Code, response.Body.String())
+	}
+	filters := resourceRequest(test.router, "member", http.MethodGet, "/api/call-records/filters", "")
+	body := filters.Body.String()
+	for _, expected := range []string{"shared-device", "Shared pool", "shared-profile", number.E164, "+12025550155"} {
+		if filters.Code != http.StatusOK || !strings.Contains(body, expected) {
+			t.Fatalf("missing %s; status=%d body=%s", expected, filters.Code, body)
+		}
+	}
+	if strings.Contains(body, "foreign-") || strings.Contains(body, "+12025550199") {
+		t.Fatalf("leaked another user's filter options: %s", body)
+	}
+	for _, query := range []string{"resource_type=unknown&resource_id=id", "resource_type=device", "offset=-1",
+		"started_from=2026-11-30T12%3A00%3A00", "started_from=2026-12-01T00%3A00%3A00Z&started_to=2026-11-30T00%3A00%3A00Z"} {
+		response := resourceRequest(test.router, "member", http.MethodGet, "/api/call-records?"+query, "")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("query %s status=%d body=%s", query, response.Code, response.Body.String())
+		}
 	}
 }

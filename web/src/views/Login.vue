@@ -99,7 +99,7 @@ async function completeLogin(message: string) {
 
 async function redirectAfterLogin() {
   const queryRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-  let redirect = queryRedirect ? decodeURIComponent(queryRedirect) : ''
+  let redirect = queryRedirect
   if (!redirect) {
     try {
       redirect = sessionStorage.getItem('post_login_redirect') || ''

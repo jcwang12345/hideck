@@ -120,6 +120,7 @@ type autoAnswerRecordingNotifier interface {
 }
 
 type ServiceOptions struct {
+	QualityScope     func(context.Context, string) (string, bool)
 	Gateway          VoiceGateway
 	Store            RecordStore
 	Transcoder       AudioTranscoder
@@ -150,6 +151,7 @@ type CallRecord struct {
 	NumberID        string     `json:"number_id,omitempty"`
 	SourceNumber    string     `json:"source_number,omitempty"`
 	RequestID       string     `json:"request_id,omitempty"`
+	CallTaskItemID  string     `json:"call_task_item_id,omitempty"`
 	ResourceLeaseID string     `json:"resource_lease_id,omitempty"`
 	Direction       string     `json:"direction"`
 	Peer            string     `json:"peer"`
@@ -164,6 +166,8 @@ type CallRecord struct {
 	SIPReason       string     `json:"sip_reason,omitempty"`
 	Terminator      string     `json:"terminator,omitempty"`
 	Codec           string     `json:"codec,omitempty"`
+	QualityScope    string     `json:"-"`
+	QualityMode     string     `json:"-"`
 	RecordingName   string     `json:"recording_name,omitempty"`
 	PCAPName        string     `json:"pcap_name,omitempty"`
 	RecordingError  string     `json:"recording_error,omitempty"`
@@ -206,6 +210,7 @@ type StartCallRequest struct {
 	NumberID        string
 	SourceNumber    string
 	RequestID       string
+	CallTaskItemID  string
 	ResourceLeaseID string
 	DialDestination string // E.164 target checked by the source-number policy.
 }
@@ -239,6 +244,7 @@ type incomingTarget struct {
 }
 
 type activeCall struct {
+	prompt            *outboundPrompt
 	mediaRefresh      sync.Mutex
 	view              CallView
 	record            CallRecord

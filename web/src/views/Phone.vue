@@ -21,7 +21,7 @@ import { t } from '../i18n'
 import PhoneCallHistory from '../components/PhoneCallHistory.vue'
 import PhoneContactsPanel from '../components/PhoneContactsPanel.vue'
 import PhoneDialPad from '../components/PhoneDialPad.vue'
-import type { BoundDialLine, PhoneCall, PhoneDevice, PhoneNumberPool, PhoneRecord } from '../services/phone'
+import type { BoundDialLine, DialCountry, PhoneCall, PhoneDevice, PhoneNumberPool, PhoneRecord } from '../services/phone'
 import { phoneService } from '../services/phone'
 import { devicesService } from '../services/devices'
 import { usePhoneStore } from '../stores/phone'
@@ -60,6 +60,9 @@ const numberPools = ref<PhoneNumberPool[]>([])
 const automaticDialAuthorized = ref(false)
 const memberManaged = ref(false)
 const boundDialLines = ref<BoundDialLine[]>([])
+const countryRouting = ref(false)
+const dialCountries = ref<DialCountry[]>([])
+const destinationRegion = ref('')
 const selectedNumberID = ref('')
 const poolsLoading = ref(true)
 const poolsError = ref('')
@@ -99,7 +102,7 @@ const selected = computed(() => phone.devices.find((device) => device.id === sel
 const selectedPool = computed(() => numberPools.value.find((pool) => pool.id === selectedPoolID.value))
 const dispatchPoolID = computed(() => auth.isAdmin ? selectedPoolID.value : '')
 const identityDeviceID = computed(() => usingDiagnosticDial.value ? selectedDevice.value : '')
-const dialRegion = computed(() => usingDiagnosticDial.value ? selected.value?.phone_region : selectedPool.value?.phone_region)
+const dialRegion = computed(() => countryRouting.value ? destinationRegion.value : usingDiagnosticDial.value ? selected.value?.phone_region : selectedPool.value?.phone_region)
 const dialCountryCode = computed(() => usingDiagnosticDial.value ? selected.value?.phone_country_code : selectedPool.value?.phone_country_code)
 const calleeError = computed(() => dialNumberError(callee.value, dialRegion.value))
 const calleeAttribution = computed(() => {
@@ -119,6 +122,7 @@ const dispatchState = computed(() => {
   if (!memberManaged.value || state.loading || state.error || state.hasActiveCall || state.preparing) return memberState
   if (!automaticDialAuthorized.value) return { ...memberState, title: '套餐线路不可用', detail: '请联系管理员检查套餐和号码绑定。' }
   const line = boundDialLines.value.find(item => item.id === selectedNumberID.value)
+  if (countryRouting.value && !line) return { ...memberState, title: '按被叫国家自动选线' }
   return line
     ? { ...memberState, title: `主叫号码 ${line.number}` }
     : { ...memberState, title: '请选择主叫号码', canDial: false }
@@ -167,8 +171,12 @@ async function loadDialAccess() {
       automaticDialAuthorized.value = access.authorized === true
       memberManaged.value = access.managed === true
       boundDialLines.value = access.lines ?? []
+      if (access.country_routing === true && !countryRouting.value) selectedNumberID.value = ''
+      countryRouting.value = access.country_routing === true
+      dialCountries.value = access.dial_countries ?? []
+      if (!dialCountries.value.some(country => country.region === destinationRegion.value)) destinationRegion.value = ''
       if (!boundDialLines.value.some(line => line.id === selectedNumberID.value)) {
-        selectedNumberID.value = boundDialLines.value.length === 1 ? boundDialLines.value[0]!.id : ''
+        selectedNumberID.value = !countryRouting.value && boundDialLines.value.length === 1 ? boundDialLines.value[0]!.id : ''
       }
     }
   } catch (error) {
@@ -481,7 +489,7 @@ function enableListenOnlyMedia() {
 function startListenOnlyCall() {
   if (!canPlaceCall.value) return
   if (!usingDiagnosticDial.value) {
-    return runDispatchAction('仅听呼叫', () => phone.startPoolListenOnlyCall(dispatchPoolID.value, callee.value, selectedNumberID.value))
+    return runDispatchAction('仅听呼叫', () => phone.startPoolListenOnlyCall(dispatchPoolID.value, callee.value, selectedNumberID.value, destinationRegion.value))
   }
   if (selected.value?.phone_mode === 'cellular') {
     return runAction('仅听呼叫', async () => {
@@ -502,7 +510,7 @@ function startListenOnlyCall() {
 function startTwoWayCall() {
   if (!canPlaceCall.value || !phone.secureContext) return
   if (!usingDiagnosticDial.value) {
-    return runDispatchAction('双向呼叫', () => phone.startPoolCall(dispatchPoolID.value, callee.value, selectedNumberID.value))
+    return runDispatchAction('双向呼叫', () => phone.startPoolCall(dispatchPoolID.value, callee.value, selectedNumberID.value, destinationRegion.value))
   }
   if (selected.value?.phone_mode === 'cellular') {
     return runAction('双向呼叫', async () => {
@@ -533,7 +541,7 @@ function redialRecord(record: PhoneRecord) {
       phone.error = dispatchState.value.detail
       return
     }
-    void runDispatchAction('回拨', () => phone.startPoolCall(dispatchPoolID.value, peer, selectedNumberID.value))
+    void runDispatchAction('回拨', () => phone.startPoolCall(dispatchPoolID.value, peer, selectedNumberID.value, destinationRegion.value))
     return
   }
   const device = phone.devices.find((item) => item.id === record.device_id)
@@ -959,8 +967,16 @@ async function sendDTMF(digit: string) {
           <div class="number-field">
             <div v-if="memberManaged && boundDialLines.length > 1" class="member-dial-line">
               <label for="member-dial-line">主叫号码</label>
-              <el-select id="member-dial-line" v-model="selectedNumberID" placeholder="请选择主叫号码" :disabled="!!action" aria-label="主叫号码">
+              <el-select id="member-dial-line" v-model="selectedNumberID" :placeholder="countryRouting ? '按国家自动选择' : '请选择主叫号码'" :disabled="!!action" aria-label="主叫号码">
+                <el-option v-if="countryRouting" value="" label="按国家自动选择" />
                 <el-option v-for="line in boundDialLines" :key="line.id" :value="line.id" :label="line.number + (line.label ? ' · ' + line.label : '')" />
+              </el-select>
+            </div>
+            <div v-if="countryRouting && dialCountries.length" class="member-dial-line">
+              <label for="destination-region">被叫国家或地区</label>
+              <el-select id="destination-region" v-model="destinationRegion" placeholder="自动识别国际号码" :disabled="!!action">
+                <el-option value="" label="自动识别国际号码" />
+                <el-option v-for="country in dialCountries" :key="country.region" :value="country.region" :label="`${country.name} +${country.calling_code}`" />
               </el-select>
             </div>
             <div class="number-field-heading">

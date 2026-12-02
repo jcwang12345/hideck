@@ -25,6 +25,7 @@ type Service struct {
 	media               *MediaManager
 	events              *eventHub
 	recordingDir        string
+	qualityScope        func(context.Context, string) (string, bool)
 	resolveICCID        func(string) string
 	recoveryGrace       time.Duration
 	ctx                 context.Context
@@ -59,8 +60,8 @@ func NewService(options ServiceOptions) (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &Service{
 		gateway: options.Gateway, store: options.Store, transcoder: options.Transcoder,
-		promptDecoder: options.PromptDecoder,
-		notifier:      options.Notifier, events: newEventHub(), recordingDir: options.RecordingDir,
+		promptDecoder: options.PromptDecoder, qualityScope: options.QualityScope,
+		notifier: options.Notifier, events: newEventHub(), recordingDir: options.RecordingDir,
 		resolveICCID: options.ResolveICCID, recoveryGrace: options.RecoveryGrace,
 		ctx: ctx, cancel: cancel, calls: make(map[string]*activeCall),
 		deviceCalls: make(map[string]string), mediaCalls: make(map[string]string),

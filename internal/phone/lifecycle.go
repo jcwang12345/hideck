@@ -224,6 +224,9 @@ func (s *Service) updateAnswered(event voicehost.CallEvent) {
 	if direction == "outbound" {
 		if media := s.attachOutboundMedia(event.CallID, deviceID, mediaID); media != nil {
 			s.startMixedRecording(call, media)
+			if call.prompt != nil {
+				close(call.prompt.ready)
+			}
 		}
 	}
 	s.mu.RLock()
@@ -339,18 +342,22 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 }
 
 func terminalStatus(call *activeCall, event voicehost.CallEvent) string {
+	connected := call.view.AnsweredAt != nil || call.view.Status == StatusConnected
+	outcome := strings.ToLower(strings.TrimSpace(event.OutcomeKind))
+	if call.view.Direction != "inbound" && !connected &&
+		(outcome == "busy" || (outcome != "local_canceled" && (event.SIPCode == 486 || event.SIPCode == 600))) {
+		return StatusBusy
+	}
 	if event.OutcomeKind == "network_failed" && event.SIPCode >= 400 {
 		return StatusFailed
 	}
-	if call.view.AnsweredAt != nil || call.view.Status == StatusConnected {
+	if connected {
 		return StatusCompleted
 	}
 	if call.view.Direction != "inbound" {
-		switch strings.ToLower(strings.TrimSpace(event.OutcomeKind)) {
+		switch outcome {
 		case "declined", "remote_declined":
 			return StatusDeclined
-		case "busy":
-			return StatusBusy
 		}
 		return StatusFailed
 	}

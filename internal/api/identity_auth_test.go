@@ -163,6 +163,42 @@ func TestIdentityLoginMeLogoutAndAdminRBAC(t *testing.T) {
 	}
 }
 
+func TestNewLoginReplacesSameAccountSession(t *testing.T) {
+	server, router := newIdentityAPITestServer(t)
+	ctx := t.Context()
+	if _, err := server.identityService.CreateUser(ctx, "operator", "OperatorPassword9!", identity.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	admin, _ := loginIdentityAPI(t, router, "admin", "CorrectHorse9!")
+	old, _ := loginIdentityAPI(t, router, "operator", "OperatorPassword9!")
+	if response := performIdentityRequest(router, http.MethodPost, "/api/auth/login", "",
+		`{"username":"operator","password":"wrong"}`); response.Code != http.StatusUnauthorized {
+		t.Fatalf("bad credentials status=%d", response.Code)
+	}
+	if response := performIdentityRequest(router, http.MethodGet, "/api/auth/me", old, ""); response.Code != http.StatusOK {
+		t.Fatalf("failed login removed the current session: %d", response.Code)
+	}
+	response := performIdentityRequest(router, http.MethodPost, "/api/auth/login", "",
+		`{"username":"operator","password":"OperatorPassword9!"}`)
+	var loggedIn struct{ Token string }
+	if err := json.Unmarshal(response.Body.Bytes(), &loggedIn); response.Code != http.StatusOK || err != nil || loggedIn.Token == "" || loggedIn.Token == old {
+		t.Fatalf("second login status=%d; decode error=%v", response.Code, err)
+	}
+	for _, request := range []struct {
+		method, path, token string
+		status              int
+	}{
+		{http.MethodGet, "/api/auth/me", old, http.StatusUnauthorized},
+		{http.MethodPost, "/api/auth/logout", old, http.StatusUnauthorized},
+		{http.MethodGet, "/api/auth/me", loggedIn.Token, http.StatusOK},
+		{http.MethodGet, "/api/auth/me", admin, http.StatusOK},
+	} {
+		if result := performIdentityRequest(router, request.method, request.path, request.token, ""); result.Code != request.status {
+			t.Errorf("%s %s status=%d, want %d", request.method, request.path, result.Code, request.status)
+		}
+	}
+}
+
 func TestAdminCannotDisableOrDemoteLastAdministrator(t *testing.T) {
 	for _, test := range []struct {
 		name, method, body string

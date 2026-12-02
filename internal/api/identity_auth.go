@@ -196,10 +196,15 @@ func (s *Server) handleAuthMe(c *gin.Context) {
 		return
 	}
 	session, _ := currentWebSession(c)
+	permissions := make([]string, 0, 1)
+	if s.qualityPermission(c.Request.Context(), principal) {
+		permissions = append(permissions, "call-quality:review")
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"status":  "ok",
-		"user":    identity.ViewUser(user),
-		"session": identity.ViewSession(session),
+		"status":      "ok",
+		"user":        identity.ViewUser(user),
+		"session":     identity.ViewSession(session),
+		"permissions": permissions,
 	})
 }
 
@@ -288,9 +293,11 @@ func (s *Server) handleAdminCreateUser(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Username string        `json:"username"`
-		Password string        `json:"password"`
-		Role     identity.Role `json:"role"`
+		Username       string                  `json:"username"`
+		Password       string                  `json:"password"`
+		Role           identity.Role           `json:"role"`
+		EnterpriseID   string                  `json:"enterprise_id"`
+		EnterpriseRole identity.EnterpriseRole `json:"enterprise_role"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_request", "message": "参数错误"})
@@ -303,7 +310,7 @@ func (s *Server) handleAdminCreateUser(c *gin.Context) {
 		writeWeakPassword(c)
 		return
 	}
-	user, err := service.CreateUser(c.Request.Context(), request.Username, request.Password, request.Role)
+	user, err := service.CreateUserInEnterprise(c.Request.Context(), request.Username, request.Password, request.Role, request.EnterpriseID, request.EnterpriseRole)
 	if err != nil {
 		writeIdentityError(c, err)
 		return
@@ -317,18 +324,22 @@ func (s *Server) handleAdminUpdateUser(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Username *string        `json:"username"`
-		Role     *identity.Role `json:"role"`
-		Disabled *bool          `json:"disabled"`
+		Username       *string                  `json:"username"`
+		Role           *identity.Role           `json:"role"`
+		Disabled       *bool                    `json:"disabled"`
+		EnterpriseID   *string                  `json:"enterprise_id"`
+		EnterpriseRole *identity.EnterpriseRole `json:"enterprise_role"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_request", "message": "参数错误"})
 		return
 	}
 	user, err := service.UpdateUser(c.Request.Context(), c.Param("id"), identity.UserPatch{
-		Username: request.Username,
-		Role:     request.Role,
-		Disabled: request.Disabled,
+		Username:       request.Username,
+		Role:           request.Role,
+		Disabled:       request.Disabled,
+		EnterpriseID:   request.EnterpriseID,
+		EnterpriseRole: request.EnterpriseRole,
 	})
 	if err != nil {
 		writeIdentityError(c, err)
@@ -427,6 +438,14 @@ func writeWeakPassword(c *gin.Context) {
 
 func writeIdentityError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, identity.ErrEnterpriseInvalid):
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_enterprise", "message": "企业名称、企业归属或企业角色无效"})
+	case errors.Is(err, identity.ErrEnterpriseNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"code": "enterprise_not_found", "message": "企业不存在"})
+	case errors.Is(err, identity.ErrEnterpriseTaken):
+		c.JSON(http.StatusConflict, gin.H{"code": "enterprise_name_taken", "message": "企业名称已存在"})
+	case errors.Is(err, identity.ErrEnterpriseInUse):
+		c.JSON(http.StatusConflict, gin.H{"code": "enterprise_in_use", "message": "请先移出该企业的用户"})
 	case errors.Is(err, identity.ErrInvalidCredentials):
 		c.JSON(http.StatusUnauthorized, gin.H{"status": "error", "code": "invalid_credentials", "message": "用户名或密码错误"})
 	case errors.Is(err, identity.ErrUnauthorized):

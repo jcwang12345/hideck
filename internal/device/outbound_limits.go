@@ -18,9 +18,42 @@ type OutboundLimiter interface {
 
 // SetOutboundLimiter is configured by the application before workers start.
 func (p *Pool) SetOutboundLimiter(limiter OutboundLimiter) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.outboundMu.Lock()
+	defer p.outboundMu.Unlock()
 	p.outboundLimiter = limiter
+}
+
+var ErrOutboundLimiterUnavailable = errors.New("外发额度服务未初始化")
+
+func (p *Pool) CallNumberDailyLimit() (outbound.CallNumberDaily, error) {
+	p.outboundMu.RLock()
+	defer p.outboundMu.RUnlock()
+	limiter, ok := p.outboundLimiter.(*outbound.Limiter)
+	if !ok {
+		return outbound.CallNumberDaily{}, ErrOutboundLimiterUnavailable
+	}
+	return limiter.CallNumberDailyLimit(), nil
+}
+
+// Finish in-flight quota checks before saving and applying a new setting.
+// The replacement limiter continues using the same persistent usage store.
+func (p *Pool) SaveCallNumberDailyLimit(perDay int, persist func(outbound.CallNumberDaily) error) (outbound.CallNumberDaily, error) {
+	p.outboundMu.Lock()
+	defer p.outboundMu.Unlock()
+	current, ok := p.outboundLimiter.(*outbound.Limiter)
+	if !ok {
+		return outbound.CallNumberDaily{}, ErrOutboundLimiterUnavailable
+	}
+	next, err := current.WithCallNumberDailyLimit(perDay)
+	if err != nil {
+		return outbound.CallNumberDaily{}, err
+	}
+	setting := next.CallNumberDailyLimit()
+	if err := persist(setting); err != nil {
+		return outbound.CallNumberDaily{}, err
+	}
+	p.outboundLimiter = next
+	return setting, nil
 }
 
 var outboundNumber = regexp.MustCompile(`^\+?[0-9*#]{1,32}$`)
@@ -110,9 +143,9 @@ func (p *Pool) consumeOutbound(ctx context.Context, w *Worker, request outbound.
 			return err
 		}
 	}
-	p.mu.RLock()
+	p.outboundMu.RLock()
+	defer p.outboundMu.RUnlock()
 	limiter := p.outboundLimiter
-	p.mu.RUnlock()
 	// Embedding hosts/tests may omit the optional policy; main always installs it.
 	if limiter == nil {
 		return nil
@@ -147,9 +180,9 @@ func (p *Pool) consumeOutbound(ctx context.Context, w *Worker, request outbound.
 }
 
 func (p *Pool) CheckSMSWindow() error {
-	p.mu.RLock()
+	p.outboundMu.RLock()
 	limiter := p.outboundLimiter
-	p.mu.RUnlock()
+	p.outboundMu.RUnlock()
 	if window, ok := limiter.(interface{ CheckSMSWindow() error }); ok {
 		return window.CheckSMSWindow()
 	}

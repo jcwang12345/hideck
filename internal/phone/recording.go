@@ -2,6 +2,7 @@ package phone
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,12 +18,16 @@ func (s *Service) startMixedRecording(call *activeCall, media *MediaSession) {
 		path, pathErr := s.mixedRecordingPath(call)
 		var recorder *mixedRecorder
 		var recorderErr error
+		var scope string
+		var capture bool
+		s.mu.RLock()
+		userID, isAuto := call.record.UserID, call.autoAnswered
+		s.mu.RUnlock()
 		if pathErr == nil {
-			if call.autoAnswered {
-				recorder, recorderErr = newIncomingRecorder(path)
-			} else {
-				recorder, recorderErr = newMixedRecorder(path)
+			if s.qualityScope != nil && userID != "" {
+				scope, capture = s.qualityScope(s.ctx, userID)
 			}
+			recorder, recorderErr = newDirectionalRecorder(path, !isAuto, true, capture)
 		}
 		recordingErr := errors.Join(pathErr, recorderErr)
 		s.mu.Lock()
@@ -30,6 +35,12 @@ func (s *Service) startMixedRecording(call *activeCall, media *MediaSession) {
 		terminal := call.terminal
 		if !terminal {
 			call.mixedRecorder, call.mixedAudioPath = recorder, path
+			if capture && recorderErr == nil {
+				call.record.QualityScope, call.record.QualityMode = scope, "both"
+				if isAuto {
+					call.record.QualityMode = "remote"
+				}
+			}
 		}
 		s.mu.Unlock()
 		if terminal && recorder != nil {
@@ -139,11 +150,17 @@ func (s *Service) finalizeRecording(event voicehost.CallEvent) {
 	call.record.RecordingError = joinErrors(
 		call.record.RecordingError, event.RecordingError, recordingErr,
 	)
+	if call.record.QualityMode != "" && (recordingName == "" || call.record.RecordingError != "" || call.record.AnsweredAt == nil) {
+		call.record.QualityMode = ""
+	}
 	call.view.Codec, call.view.RecordingError = call.record.Codec, call.record.RecordingError
 	record := call.record
 	autoAnswered := call.autoAnswered
 	delete(s.calls, event.CallID)
 	s.mu.Unlock()
+	if record.QualityScope != "" && record.QualityMode == "" && mixedPath != "" {
+		_ = os.Remove(qualityWAVPath(mixedPath))
+	}
 	s.persist(record)
 	kind := "recording_ready"
 	if record.RecordingError != "" {

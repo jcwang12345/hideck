@@ -14,6 +14,7 @@ import WeComBotNotificationTab from '../components/settings/WeComBotNotification
 import WeixinNotificationTab from '../components/settings/WeixinNotificationTab.vue'
 import FeishuNotificationTab from '../components/settings/FeishuNotificationTab.vue'
 import AutoAnswerSettings from '../components/settings/AutoAnswerSettings.vue'
+import OutboundCallLimitSettings from '../components/settings/OutboundCallLimitSettings.vue'
 import McpSettings from '../components/settings/McpSettings.vue'
 import WebDAVArchiveSettings from '../components/settings/WebDAVArchiveSettings.vue'
 import { 
@@ -633,6 +634,7 @@ onMounted(() => {
                 @change="updateOpenWRTDynamicInterfaces"
               />
             </div>
+            <OutboundCallLimitSettings />
             <div class="border-t border-[var(--ui-border)] pt-4">
               <AutoAnswerSettings />
             </div>

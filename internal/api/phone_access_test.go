@@ -298,7 +298,7 @@ func TestPhoneRESTScopesHistoryDeleteAndRecordingDownloads(t *testing.T) {
 		t.Fatalf("owned recording status=%d body=%q", ownedRecording.Code, ownedRecording.Body.String())
 	}
 	adminRecording := performPrincipalPhoneRequest(admin, http.MethodGet, "/api/phone/recordings/call_a.mp3", nil)
-	if adminRecording.Code != http.StatusOK {
+	if adminRecording.Code != http.StatusNotFound {
 		t.Fatalf("admin recording status=%d body=%s", adminRecording.Code, adminRecording.Body.String())
 	}
 
@@ -307,17 +307,21 @@ func TestPhoneRESTScopesHistoryDeleteAndRecordingDownloads(t *testing.T) {
 		t.Fatalf("scoped delete status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	adminHistory := performPrincipalPhoneRequest(admin, http.MethodGet, "/api/phone/history", nil)
-	if adminHistory.Code != http.StatusOK {
+	if adminHistory.Code != http.StatusOK || !bytes.Contains(adminHistory.Body.Bytes(), []byte(`"records":[]`)) {
 		t.Fatalf("admin history status=%d body=%s", adminHistory.Code, adminHistory.Body.String())
 	}
 	body = struct {
 		Records []phone.CallRecord `json:"records"`
 	}{}
-	if err := json.Unmarshal(adminHistory.Body.Bytes(), &body); err != nil {
+	memberBHistory := performPrincipalPhoneRequest(memberB, http.MethodGet, "/api/phone/history", nil)
+	if memberBHistory.Code != http.StatusOK {
+		t.Fatalf("member B history status=%d body=%s", memberBHistory.Code, memberBHistory.Body.String())
+	}
+	if err := json.Unmarshal(memberBHistory.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if len(body.Records) != 1 || body.Records[0].CallID != "call-b" {
-		t.Fatalf("admin remaining history = %+v", body.Records)
+		t.Fatalf("member B remaining history = %+v", body.Records)
 	}
 }
 

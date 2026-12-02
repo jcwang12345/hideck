@@ -12,21 +12,11 @@ const perMinute = computed({
   get: () => pricing.value.minute_cents / 100,
   set: (value: number | undefined) => { pricing.value.minute_cents = Math.round((value ?? 0) * 100) }
 })
-function setBasis(value: Pricing['monthly_basis']) {
-  pricing.value.monthly_basis = value
-  pricing.value.exclusive = value === 'number'
-}
 </script>
 
 <template>
   <div class="price-fields">
-    <el-form-item label="月费收取方式" required>
-      <el-select :model-value="pricing.monthly_basis" @change="setBasis">
-        <el-option value="user" label="按用户" />
-        <el-option value="number" label="按号码" />
-      </el-select>
-    </el-form-item>
-    <el-form-item label="月费（元）" required>
+    <el-form-item label="月费（元/账号）" required>
       <el-input-number v-model="monthly" :min="0" :max="1000000" :precision="2" :step="1" controls-position="right" />
     </el-form-item>
     <el-form-item label="通话费（元/分钟）" required>
@@ -37,9 +27,6 @@ function setBasis(value: Pricing['monthly_basis']) {
         <el-option value="seconds" label="按实际接通秒数折算" />
         <el-option value="ceil_minute" label="每通向上取整到分钟" />
       </el-select>
-    </el-form-item>
-    <el-form-item label="号码专属">
-      <el-switch v-model="pricing.exclusive" />
     </el-form-item>
     <el-form-item label="月费按生效天数折算">
       <el-switch v-model="pricing.prorate" />

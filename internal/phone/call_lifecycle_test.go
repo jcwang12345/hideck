@@ -296,6 +296,34 @@ func TestOutboundEventsEmittedBeforeBeginReturnsAreReplayed(t *testing.T) {
 	}
 }
 
+func TestOutboundBusySIPStatusPersistsAndPublishes(t *testing.T) {
+	gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
+	gateway.beginEvents = []voicehost.CallEvent{{
+		Type: "CallFailed", DeviceID: "dev-1", CallID: "outbound-1",
+		OutcomeKind: "network_failed", SIPCode: 486, SIPReason: "Busy Here", Time: time.Now(),
+	}}
+	service := newPhoneTestService(t, gateway, store, time.Second)
+	addStubMedia(t, service, "media-1", "admin", "lease-1")
+	call, err := service.StartCall(StartCallRequest{
+		Owner: "admin", DeviceID: "dev-1", Callee: "888", MediaID: "media-1", Lease: "lease-1",
+	})
+	if err != nil || call.Status != StatusBusy || call.SIPCode != 486 {
+		t.Fatalf("busy response = %+v, err = %v", call, err)
+	}
+	waitForRecordStatus(t, store, call.CallID, StatusBusy)
+	backlog, _, cancel, err := service.SubscribeScoped(AccessScope{UserID: "admin", Administrator: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	for _, event := range backlog {
+		if event.Type == "call_ended" && event.Call.CallID == call.CallID && event.Call.Status == StatusBusy {
+			return
+		}
+	}
+	t.Fatalf("missing busy call end event: %+v", backlog)
+}
+
 func TestHangupPublishesCallEndedWhenGatewayStaysSilent(t *testing.T) {
 	gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
 	gateway.silentHangup = true

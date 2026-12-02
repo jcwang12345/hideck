@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yibaiba/hideck/internal/aivoice"
+	"github.com/yibaiba/hideck/internal/callquality"
+	"github.com/yibaiba/hideck/internal/calltasks"
 	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/mbn"
@@ -167,6 +170,7 @@ func Init(dbPath string) error {
 		&resourcecatalog.CardContainer{},
 		&resourcecatalog.SubscriptionProfile{},
 		&resourcecatalog.PhoneNumber{},
+		&resourcecatalog.PhoneNumberExclusion{},
 		&resourcecatalog.NumberPool{},
 		&resourcecatalog.NumberPoolMember{},
 		&resourcecatalog.NumberPoolUser{},
@@ -202,6 +206,10 @@ func Init(dbPath string) error {
 		&TrafficWeek{},
 		&TrafficMonth{},
 		&VoiceCallRecord{},
+		&callquality.Job{}, &callquality.Rule{}, &callquality.Review{}, &callquality.EnterpriseAccess{},
+		&calltasks.Item{},
+		&calltasks.ImportKey{},
+		&aivoice.Integration{}, &aivoice.Batch{}, &aivoice.Recipient{}, &aivoice.Suppression{},
 		&ArchiveObject{},
 		&PhoneContact{},
 		&DisclaimerAcceptance{},

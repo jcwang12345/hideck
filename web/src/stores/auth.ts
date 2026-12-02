@@ -8,6 +8,11 @@ export const api: AxiosInstance = axios.create({
   baseURL: '/api'
 })
 
+export function sessionAuthorization(): string {
+  const value = api.defaults.headers.common.Authorization
+  return typeof value === 'string' ? value : ''
+}
+
 try {
   const token = localStorage.getItem('token') || ''
   if (token) {
@@ -64,7 +69,11 @@ function normalizeUser(value: unknown, permissions?: unknown): AuthUser | null {
     disabled: raw.disabled === true,
     created_at: String(raw.created_at || '').trim() || undefined,
     updated_at: String(raw.updated_at || '').trim() || undefined,
-    permissions: stringList(raw.permissions ?? permissions)
+    enterprise_id: typeof raw.enterprise_id === 'string' ? raw.enterprise_id : undefined,
+    enterprise_role: raw.enterprise_role === 'admin' || raw.enterprise_role === 'employee' ? raw.enterprise_role : undefined,
+    permissions: stringList(raw.enterprise_role === 'admin'
+      ? [...stringList(raw.permissions ?? permissions), 'enterprise:manage']
+      : raw.permissions ?? permissions)
   }
 }
 
@@ -135,11 +144,14 @@ export const useAuthStore = defineStore('auth', {
       }
       this.initializing = true
       this.initializationError = ''
+      const token = this.token
       try {
         const response = await api.get<MeResponse>('/auth/me')
+        if (this.token !== token) return !!this.user
         this.applyIdentity(response.data || {})
         return true
       } catch (error) {
+        if (this.token !== token) return !!this.user
         this.initializationError = error instanceof Error ? error.message : '读取当前用户失败'
         this.clearSession()
         return false
@@ -149,7 +161,7 @@ export const useAuthStore = defineStore('auth', {
     },
     async login(username: string, password: string): Promise<LoginResult> {
       try {
-        const res = await api.post<LoginResponse>('/auth/login', { username, password })
+        const res = await api.post<LoginResponse>('/auth/login', { username, password, client_type: 'web' })
         const token = String(res.data?.token || '')
         if (!token || !isCredentialStatus(res.data?.credential)) {
           throw new Error('登录响应缺少会话或凭证管理状态')
@@ -173,12 +185,13 @@ export const useAuthStore = defineStore('auth', {
       }
     },
     clearSession() {
+      const token = this.token
       this.token = ''
       this.user = null
       this.session = null
       this.initialized = false
       this.initializationError = ''
-      localStorage.removeItem('token')
+      if (localStorage.getItem('token') === token) localStorage.removeItem('token')
       delete api.defaults.headers.common.Authorization
     },
     async logout() {
@@ -199,22 +212,16 @@ api.interceptors.response.use(
       if (isPasswordValidationError(error)) {
         return Promise.reject(error)
       }
-      try {
-        const current = String(window.location.hash || '').replace(/^#/, '') || '/'
-        if (!current.startsWith('/login')) {
-          sessionStorage.setItem('post_login_redirect', current)
-          debugCollector.recordAuthEvent({ ts: Date.now(), kind: '401_redirect', redirectTo: current })
-          window.location.hash = `#/login?redirect=${encodeURIComponent(current)}`
-          const auth = useAuthStore()
-          auth.clearSession()
-          return Promise.reject(error)
-        }
-      } catch {
-        // Accessing sessionStorage/window hash can fail in restricted contexts.
-      }
       const auth = useAuthStore()
+      const requestAuthorization = error.config?.headers?.get?.('Authorization') ?? error.config?.headers?.Authorization
+      if (!auth.token || requestAuthorization !== `Bearer ${auth.token}` || error.config?.url === '/auth/login') {
+        return Promise.reject(error)
+      }
       auth.clearSession()
-      window.location.hash = '#/login'
+      if (typeof window !== 'undefined') {
+        const redirectTo = window.location.hash.slice(1) || '/'
+        debugCollector.recordAuthEvent({ ts: Date.now(), kind: '401_redirect', redirectTo })
+      }
     }
     return Promise.reject(error)
   }

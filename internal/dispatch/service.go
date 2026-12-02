@@ -47,6 +47,7 @@ type ReserveInput struct {
 	PoolID           string
 	Callee           string
 	EnforceUserLimit bool
+	roundRobinScope  []string
 }
 
 type Reservation struct {
@@ -122,8 +123,8 @@ func (s *Service) ReserveAutomatic(ctx context.Context, userID, callee string, c
 	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates, false)
 }
 
-func (s *Service) ReserveRoundRobin(ctx context.Context, userID, callee string, candidates []Candidate) (Reservation, error) {
-	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates, true)
+func (s *Service) ReserveRoundRobin(ctx context.Context, userID, callee string, candidates []Candidate, numberScope ...string) (Reservation, error) {
+	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true, roundRobinScope: numberScope}, candidates, true)
 }
 
 func (s *Service) NextRoundRobinNumber(ctx context.Context, userID string, candidates []Candidate) (string, error) {
@@ -166,7 +167,7 @@ func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []
 			}
 		}
 		if roundRobin {
-			if err := orderRoundRobin(tx, input.UserID, ranked); err != nil {
+			if err := orderRoundRobin(tx, input.UserID, ranked, input.roundRobinScope...); err != nil {
 				return err
 			}
 		}
@@ -307,14 +308,17 @@ func (s *Service) rankCandidates(ctx context.Context, poolID string, candidates 
 	return ranked
 }
 
-func orderRoundRobin(db *gorm.DB, userID string, candidates []Candidate) error {
+func orderRoundRobin(db *gorm.DB, userID string, candidates []Candidate, numberScope ...string) error {
 	if len(candidates) < 2 {
 		return nil
 	}
 	var last CallRequest
 	// Advance from the last allocated line that actually bound an outbound call.
-	if err := db.Select("selected_number_id").Where("user_id = ? AND call_id <> '' AND selected_number_id <> ''", userID).
-		Order("created_at DESC, id DESC").Limit(1).Find(&last).Error; err != nil {
+	history := db.Select("selected_number_id").Where("user_id = ? AND call_id <> '' AND selected_number_id <> ''", userID)
+	if len(numberScope) > 0 {
+		history = history.Where("selected_number_id IN ?", numberScope)
+	}
+	if err := history.Order("created_at DESC, id DESC").Limit(1).Find(&last).Error; err != nil {
 		return err
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {

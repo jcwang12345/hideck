@@ -16,7 +16,6 @@ import (
 	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/esim"
 	"github.com/yibaiba/hideck/internal/identity"
-	"github.com/yibaiba/hideck/internal/phone"
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
 	"gorm.io/gorm"
 )
@@ -45,6 +44,7 @@ func (s *Server) registerResourceRoutes(api *gin.RouterGroup) {
 	api.POST("/dispatch-policies", admin, s.handleUpsertDispatchPolicy)
 	api.DELETE("/dispatch-policies/:id", admin, s.deleteResource((*resourcecatalog.Service).DeleteDispatchPolicy))
 	api.GET("/call-records", authenticated, s.handleResourceCallRecords)
+	api.GET("/call-records/filters", authenticated, s.handleCallHistoryFilters)
 	api.GET("/audit-events", admin, s.handleResourceAuditEvents)
 }
 
@@ -600,12 +600,21 @@ func (s *Server) handleListPhoneNumbers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	numbers, err := service.ListPhoneNumbers(c.Request.Context())
+	if err := s.syncCachedCardResources(c, service); err != nil {
+		writeResourceError(c, err)
+		return
+	}
+	ctx := c.Request.Context()
+	profiles, err := catalogNumberProfiles(ctx, service)
 	if err != nil {
 		writeResourceError(c, err)
 		return
 	}
-	profiles, err := catalogNumberProfiles(c.Request.Context(), service)
+	if err := s.syncDetectedNumberInventory(ctx, service, profiles); err != nil {
+		writeResourceError(c, err)
+		return
+	}
+	numbers, err := service.ListPhoneNumbers(ctx)
 	if err != nil {
 		writeResourceError(c, err)
 		return
@@ -624,6 +633,8 @@ func (s *Server) handleListPhoneNumbers(c *gin.Context) {
 		row := phoneNumberResponse{PhoneNumber: number, DeviceVerified: verified, DeviceStatus: "unverified"}
 		if verified {
 			row.DeviceStatus = s.catalogNumberDeviceStatus(source)
+		} else if source.card != nil && source.number != "" && s.catalogNumberDeviceStatus(source) == "current" {
+			row.DeviceStatus = "number_changed"
 		}
 		if source.card != nil {
 			row.DeviceID = source.card.LastDeviceID
@@ -818,13 +829,12 @@ func (s *Server) handleResourceCallRecords(c *gin.Context) {
 		writeResourceRequestError(c, err)
 		return
 	}
-	store := db.NewVoiceCallStore(db.DB)
-	var records []phone.CallRecord
-	if principal.Role == identity.RoleAdmin {
-		records, err = store.List(c.Request.Context(), limit)
-	} else {
-		records, err = store.ListByUser(c.Request.Context(), principal.UserID, limit)
+	search, err := callHistorySearch(c, limit)
+	if err != nil {
+		writeResourceRequestError(c, err)
+		return
 	}
+	records, hasMore, err := db.NewVoiceCallStore(db.DB).SearchByUser(c.Request.Context(), principal.UserID, search)
 	if err != nil {
 		writeResourceError(c, err)
 		return
@@ -834,12 +844,11 @@ func (s *Server) handleResourceCallRecords(c *gin.Context) {
 		respondBillingError(c, err)
 		return
 	}
-	userNames := s.resourceUserNames(c)
 	poolNames, numberValues := s.resourceNames(c)
 	result := make([]callRecordResponse, 0, len(records))
 	for _, record := range records {
 		var charge *billing.CallCharge
-		if detail, ok := charges[record.RequestID]; ok {
+		if detail, ok := charges[record.RequestID]; ok && detail.UserID == record.UserID {
 			charge = &detail
 		}
 		localNumber := record.SourceNumber
@@ -847,14 +856,14 @@ func (s *Server) handleResourceCallRecords(c *gin.Context) {
 			localNumber = numberValues[record.NumberID]
 		}
 		result = append(result, callRecordResponse{
-			ID: record.ID, CallID: record.CallID, UserID: record.UserID, Username: userNames[record.UserID],
+			ID: record.ID, CallID: record.CallID, UserID: record.UserID, Username: principal.Username,
 			Direction: record.Direction, Peer: record.Peer, Status: record.Status,
 			StartedAt: record.StartedAt, EndedAt: record.EndedAt, DurationSeconds: record.DurationSeconds,
 			PoolName: poolNames[record.PoolID], LocalNumber: localNumber,
 			DeviceID: record.DeviceID, EndReason: record.EndReason, Billing: charge,
 		})
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "call_records": result})
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "call_records": result, "has_more": hasMore})
 }
 
 type auditEventResponse struct {

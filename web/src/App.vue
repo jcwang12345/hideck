@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { useAuthStore } from './stores/auth'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api, useAuthStore } from './stores/auth'
 import LoadingScreen from './components/LoadingScreen.vue'
 import ErrorState from './components/ErrorState.vue'
+import UnauthenticatedShell from './layouts/UnauthenticatedShell.vue'
 import { ElMessage } from 'element-plus'
 import { systemService } from './services/system'
 import { configureDeviceTime, resetDeviceTime } from './utils/deviceTime'
@@ -19,7 +20,17 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import enLocale from 'element-plus/es/locale/lang/en'
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
+const returningToLogin = computed(() => Boolean(route.meta.requiresAuth) && !auth.isAuthenticated)
+watch(returningToLogin, (waiting) => {
+  if (!waiting) return
+  const target = { name: 'Login', query: { redirect: route.fullPath } }
+  void router.replace(target).catch(() => {
+    window.location.replace(router.resolve(target).href)
+    window.location.reload()
+  })
+}, { immediate: true })
 const { isDark, toggleTheme } = useTheme()
 const disclaimerAccepted = ref(false)
 const confirmText = ref('')
@@ -35,6 +46,36 @@ const disclaimerState = ref<StartupState>(auth.isAuthenticated ? 'loading' : 'id
 const disclaimerError = ref('')
 let deviceTimeGeneration = 0
 let disclaimerGeneration = 0
+let sessionTimer: number | undefined
+let checkingSession = false
+
+async function checkSession() {
+  if (!auth.isAuthenticated || checkingSession) return
+  checkingSession = true
+  try {
+    await api.get('/auth/me', { timeout: 5_000 })
+  } catch {
+    // Unauthorized responses clear the session via the response interceptor.
+  } finally {
+    checkingSession = false
+  }
+}
+
+function checkStoredSession(event: StorageEvent) {
+  if (event.key === 'token') void checkSession()
+}
+
+onMounted(() => {
+  sessionTimer = window.setInterval(checkSession, 5_000)
+  window.addEventListener('focus', checkSession)
+  window.addEventListener('storage', checkStoredSession)
+})
+
+onUnmounted(() => {
+  window.clearInterval(sessionTimer)
+  window.removeEventListener('focus', checkSession)
+  window.removeEventListener('storage', checkStoredSession)
+})
 
 async function syncDeviceTime() {
   const generation = ++deviceTimeGeneration
@@ -130,7 +171,7 @@ watch(() => [auth.isAuthenticated, auth.role] as const, ([isAuthenticated, role]
 
 function rejectDisclaimer() {
   ElMessage.warning(t('disclaimer.uninstalling'))
-  const token = localStorage.getItem('token') || ''
+  const token = auth.token
   fetch('/api/system/uninstall', {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : undefined
@@ -141,7 +182,6 @@ function rejectDisclaimer() {
 }
 
 const AuthenticatedShell = defineAsyncComponent(() => import('./layouts/AuthenticatedShell.vue'))
-const UnauthenticatedShell = defineAsyncComponent(() => import('./layouts/UnauthenticatedShell.vue'))
 const shell = computed(() =>
   auth.isAuthenticated && route.name !== 'Login' ? AuthenticatedShell : UnauthenticatedShell
 )
@@ -174,7 +214,8 @@ function retryStartup() {
 <template>
   <el-config-provider :locale="elLocale">
   <div class="app-root h-screen w-screen overflow-hidden font-sans transition-colors duration-300">
-    <Suspense v-if="canRenderShell">
+    <LoadingScreen v-if="returningToLogin" />
+    <Suspense v-else-if="canRenderShell">
       <template #default>
         <component :is="shell" :is-dark="isDark" @toggle-theme="toggleTheme" />
       </template>

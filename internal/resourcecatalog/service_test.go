@@ -424,6 +424,7 @@ func newTestService(t *testing.T) *Service {
 		&CardContainer{},
 		&SubscriptionProfile{},
 		&PhoneNumber{},
+		&PhoneNumberExclusion{},
 		&NumberPool{},
 		&NumberPoolMember{},
 		&NumberPoolUser{},

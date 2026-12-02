@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { EsimChipInfo, EsimEUICCProfiles, EsimNotificationItem, EsimSpaceDelta } from '../types/api'
 import { devicesService } from '../services/devices'
 import { errorMessage } from '../services/http'
-import { api } from '../stores/auth'
+import { api, sessionAuthorization } from '../stores/auth'
 import { useSensitiveVisibility } from '../composables/useSensitiveVisibility'
 import EsimCardPolicyInline from './EsimCardPolicyInline.vue'
 import { applyOptimisticActiveState } from './deviceEsimOptimistic'
@@ -489,13 +489,13 @@ async function downloadProfile() {
 
   const base = api.defaults.baseURL || ''
   const url = `${base}/devices/${props.deviceId}/esim/actions/download?${params}`
-  const token = localStorage.getItem('token') || ''
+  const authorization = sessionAuthorization()
   const controller = new AbortController()
 
   try {
     const res = await fetch(url, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+      headers: { ...(authorization ? { Authorization: authorization } : {}), Accept: 'text/event-stream' },
       signal: controller.signal
     })
     if (!res.ok) {

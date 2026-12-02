@@ -5,7 +5,6 @@ export type Pricing = {
   monthly_cents: number
   minute_cents: number
   rounding: 'seconds' | 'ceil_minute'
-  exclusive: boolean
   prorate: boolean
 }
 
@@ -42,6 +41,7 @@ export type SubscriptionStatement = Subscription & {
 }
 
 export type CallBilling = {
+  username?: string
   plan_name: string
   source_number: string
   peer: string
@@ -49,6 +49,7 @@ export type CallBilling = {
   connected_seconds: number
   billed_seconds: number
   charge_cents: number
+  started_at?: string
   ended_at?: string
 }
 
@@ -61,12 +62,23 @@ export type BillingInvoice = {
   monthly_cents: number
   usage_cents: number
   total_cents: number
+  connected_seconds: number
   fees: InvoiceFee[]
   calls: CallBilling[]
 }
 
+export type CardBillingInvoice = Omit<BillingInvoice, 'user_id' | 'username' | 'fees'> & {
+  key: string
+  card_id?: string
+  device_id?: string
+  numbers: string[]
+  call_count: number
+  billed_seconds: number
+  fees: (InvoiceFee & { username: string; number?: string })[]
+}
+
 export const newPricing = (): Pricing => ({
-  monthly_basis: 'user', monthly_cents: 0, minute_cents: 0, rounding: 'seconds', exclusive: false, prorate: true
+  monthly_basis: 'user', monthly_cents: 0, minute_cents: 0, rounding: 'seconds', prorate: true
 })
 
 export function cny(cents: number) {
@@ -77,6 +89,15 @@ export function billingToday() {
   const parts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
     .formatToParts(new Date())
   return ['year', 'month', 'day'].map(part => parts.find(value => value.type === part)?.value).join('-')
+}
+
+const billingDateTimeFormat = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23'
+})
+
+export function billingDateTime(value?: string) {
+  const time = value ? new Date(value) : null
+  return time && Number.isFinite(time.getTime()) ? billingDateTimeFormat.format(time) : '—'
 }
 
 const enc = encodeURIComponent
@@ -92,7 +113,13 @@ export const billingService = {
     return response.data.plan
   },
   async subscriptions(userID: string) {
-    return (await api.get<{ subscriptions: Subscription[] }>(`/billing/users/${enc(userID)}`)).data.subscriptions
+    return (await this.userSettings(userID)).subscriptions
+  },
+  async userSettings(userID: string) {
+    return (await api.get<{ subscriptions: Subscription[]; country_routing: boolean }>(`/billing/users/${enc(userID)}`)).data
+  },
+  async setCountryRouting(userID: string, countryRouting: boolean) {
+    await api.patch(`/billing/users/${enc(userID)}/routing`, { country_routing: countryRouting })
   },
   async subscriptionStatements(month: string) {
     return (await api.get<{ subscriptions: SubscriptionStatement[] }>('/billing/subscriptions', { params: { month } })).data.subscriptions
@@ -112,8 +139,11 @@ export const billingService = {
   async invoices(month: string, userID = '') {
     return (await api.get<{ invoices: BillingInvoice[] }>('/billing/invoices', { params: { month, user_id: userID || undefined } })).data.invoices
   },
-  async exportInvoices(month: string, userID = '') {
-    return (await api.get<Blob>('/billing/invoices', {
+  async cardInvoices(month: string, userID = '') {
+    return (await api.get<{ invoices: CardBillingInvoice[] }>('/billing/card-invoices', { params: { month, user_id: userID || undefined } })).data.invoices
+  },
+  async exportInvoices(month: string, userID = '', group: 'user' | 'card' = 'user') {
+    return (await api.get<Blob>(group === 'card' ? '/billing/card-invoices' : '/billing/invoices', {
       params: { month, user_id: userID || undefined, format: 'csv' }, responseType: 'blob'
     })).data
   }

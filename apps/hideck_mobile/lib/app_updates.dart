@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 // Match the Material API used by the rest of the app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -11,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
+import 'update_download.dart';
 
 class _AndroidRelease {
   _AndroidRelease(JsonObject value)
@@ -18,7 +18,8 @@ class _AndroidRelease {
       code = value['version_code'] as int,
       notes = textOf(value, 'notes'),
       size = value['size'] as int,
-      digest = textOf(value, 'sha256') {
+      digest = textOf(value, 'sha256'),
+      advertisedDownload = textOf(value, 'download_url') {
     if (name.isEmpty ||
         code < 1 ||
         size < 1 ||
@@ -33,9 +34,13 @@ class _AndroidRelease {
   final String notes;
   final int size;
   final String digest;
+  final String advertisedDownload;
 
-  Uri get download => Uri.parse(
-    '${HideckApi.server}/api/app-releases/android/download/$code-$digest',
+  Uri get download => resolveAndroidUpdateURL(
+    Uri.parse(
+      '${HideckApi.server}/api/app-releases/android/download/$code-$digest',
+    ),
+    advertisedDownload,
   );
 }
 
@@ -55,6 +60,7 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
     '${HideckApi.server}/api/app-releases/android/latest',
   );
   bool _busy = false;
+  final _downloadPercent = ValueNotifier(0);
   _AndroidRelease? _awaitingPermission;
 
   @override
@@ -70,6 +76,7 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
   @override
   void dispose() {
     if (Platform.isAndroid) WidgetsBinding.instance.removeObserver(this);
+    _downloadPercent.dispose();
     super.dispose();
   }
 
@@ -165,9 +172,6 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
   }) async {
     if (_busy) return;
     _busy = true;
-    final client = http.Client();
-    File? package;
-    var installerOpened = false;
     try {
       if (await _channel.invokeMethod<bool>('canInstall') != true) {
         if (askPermission) {
@@ -180,71 +184,53 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
         return;
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: Duration(minutes: 15),
-          content: Row(
-            children: [
-              SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
+      _downloadPercent.value = 0;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(minutes: 15),
+            content: ValueListenableBuilder<int>(
+              valueListenable: _downloadPercent,
+              builder: (context, percent, child) => Row(
+                children: [
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(percent < 100 ? '正在下载更新 · $percent%' : '正在校验安装包…'),
+                ],
               ),
-              SizedBox(width: 12),
-              Text('正在下载并校验更新…'),
-            ],
+            ),
           ),
-        ),
-      );
+        );
 
       final temp = await getTemporaryDirectory();
       final directory = await Directory(
         '${temp.path}/app-updates',
       ).create(recursive: true);
-      package = File('${directory.path}/update.apk');
-      final request = http.Request('GET', release.download)
-        ..followRedirects = false;
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200 ||
-          (response.contentLength != null &&
-              response.contentLength != release.size)) {
-        throw const FormatException('安装包下载失败');
-      }
-      final output = await package.open(mode: FileMode.write);
-      var received = 0;
-      Digest actual;
-      try {
-        final chunks = response.stream
-            .timeout(const Duration(seconds: 30))
-            .asyncMap((chunk) async {
-              received += chunk.length;
-              if (received > release.size) {
-                throw const FormatException('安装包大小不符');
-              }
-              await output.writeFrom(chunk);
-              return chunk;
-            });
-        actual = await sha256
-            .bind(chunks)
-            .first
-            .timeout(const Duration(minutes: 12));
-      } finally {
-        client.close();
-        await output.close();
-      }
-      if (received != release.size || actual.toString() != release.digest) {
-        throw const FormatException('安装包校验失败，请重试');
-      }
+      await downloadAndroidUpdate(
+        url: release.download,
+        directory: directory,
+        size: release.size,
+        digest: release.digest,
+        onProgress: (bytes) {
+          if (mounted) _downloadPercent.value = bytes * 100 ~/ release.size;
+        },
+      );
       if (!mounted) return;
       if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         _message('请回到 sky-card 后重新检查更新');
         return;
       }
       await _channel.invokeMethod<void>('install', release.code);
-      installerOpened = true;
       if (mounted) ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    } on UpdateDownloadInterrupted catch (error) {
+      _message(
+        error.savedBytes > 0 ? '下载中断，进度已保存。再次点击「立即更新」可继续下载' : '无法连接更新服务，请稍后再试',
+      );
     } on PlatformException catch (error) {
       _awaitingPermission = null;
       _message(error.message ?? '无法打开安装程序');
@@ -253,14 +239,6 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
     } catch (_) {
       _message('更新失败，请检查网络与存储空间后重试');
     } finally {
-      client.close();
-      if (package != null && !installerOpened) {
-        try {
-          await package.delete();
-        } on FileSystemException {
-          // An interrupted download may not have created a file.
-        }
-      }
       _busy = false;
     }
   }

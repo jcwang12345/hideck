@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,6 +163,26 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 			t.Fatalf("dial using %q: %d %s", trial.numberID, response.Code, response.Body.String())
 		}
 	}
+	routing := "/api/billing/users/" + test.member.ID + "/routing"
+	if response := resourceRequest(router, "member", http.MethodPatch, routing, `{"country_routing":true}`); response.Code != http.StatusForbidden {
+		t.Fatalf("member routing update: %d", response.Code)
+	}
+	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"country_routing":true}`); response.Code != http.StatusOK {
+		t.Fatalf("enable country routing: %d %s", response.Code, response.Body.String())
+	}
+	status := resourceRequest(router, "member", http.MethodGet, "/api/phone/dispatch-status", "")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"country_routing":true`) || !strings.Contains(status.Body.String(), `"region":"US"`) {
+		t.Fatalf("country routing status: %d %s", status.Code, status.Body.String())
+	}
+	if response := dial(""); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "destination_country_unavailable") {
+		t.Fatalf("offline US pool: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", `{"callee":"+60123456789","media_id":"test-media"}`); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "destination_country_unbound") {
+		t.Fatalf("MY destination without a bound line: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"country_routing":false}`); response.Code != http.StatusOK {
+		t.Fatalf("disable country routing: %d %s", response.Code, response.Body.String())
+	}
 	var created struct{ Subscription billing.Subscription }
 	if err := json.Unmarshal(assign.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
@@ -177,6 +198,20 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 	}
 	if response := resourceRequest(router, "member", http.MethodGet, "/api/billing/subscriptions", ""); response.Code != http.StatusForbidden {
 		t.Fatalf("member subscription list HTTP %d", response.Code)
+	}
+	const cardReport = "/api/billing/card-invoices?month=2026-11"
+	response := resourceRequest(router, "admin", http.MethodGet, cardReport, "")
+	var cardInvoices struct{ Invoices []billing.CardInvoice }
+	if err := json.Unmarshal(response.Body.Bytes(), &cardInvoices); response.Code != http.StatusOK || err != nil ||
+		len(cardInvoices.Invoices) != 1 || cardInvoices.Invoices[0].Key != "user-fee" || cardInvoices.Invoices[0].MonthlyCents != 3000 {
+		t.Fatalf("card invoices HTTP %d: %s (%v)", response.Code, response.Body.String(), err)
+	}
+	if csv := resourceRequest(router, "admin", http.MethodGet, cardReport+"&format=csv", ""); csv.Code != http.StatusOK ||
+		!strings.Contains(csv.Body.String(), "账号月费") {
+		t.Fatalf("card invoice CSV HTTP %d: %s", csv.Code, csv.Body.String())
+	}
+	if response := resourceRequest(router, "member", http.MethodGet, cardReport, ""); response.Code != http.StatusForbidden {
+		t.Fatalf("member card invoices HTTP %d", response.Code)
 	}
 	path := "/api/billing/users/" + test.member.ID + "/subscriptions/" + created.Subscription.ID
 	updatedPricing := created.Subscription.Pricing
@@ -208,6 +243,34 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 		!statements.Subscriptions[0].HasUsage || statements.Subscriptions[0].PlanName != "修正套餐" ||
 		statements.Subscriptions[0].MonthlyCents != 2667 || statements.Subscriptions[0].Pricing.MinuteCents != 0 {
 		t.Fatalf("used subscription list HTTP %d: %s", used.Code, used.Body.String())
+	}
+	started := time.Date(2026, time.November, 27, 16, 7, 8, 0, time.UTC)
+	answered := started.Add(19 * time.Second)
+	ended := answered.Add(31 * time.Second)
+	if err := s.billing.Finalize(ctx, phone.CallRecord{
+		CallID: "duration-check", RequestID: "subscription-in-use", UserID: test.member.ID,
+		Direction: "outbound", Status: phone.StatusCompleted, StartedAt: started, AnsweredAt: &answered, EndedAt: &ended,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const userReport = "/api/billing/invoices?month=2026-11"
+	userResponse := resourceRequest(router, "admin", http.MethodGet, userReport, "")
+	var userInvoices struct{ Invoices []billing.Invoice }
+	if err := json.Unmarshal(userResponse.Body.Bytes(), &userInvoices); userResponse.Code != http.StatusOK ||
+		err != nil || len(userInvoices.Invoices) != 1 || userInvoices.Invoices[0].ConnectedSeconds != 31 ||
+		len(userInvoices.Invoices[0].Calls) != 1 || userInvoices.Invoices[0].Calls[0].StartedAt == nil ||
+		!userInvoices.Invoices[0].Calls[0].StartedAt.Equal(started) {
+		t.Fatalf("user duration HTTP %d: %s (%v)", userResponse.Code, userResponse.Body.String(), err)
+	}
+	if csv := resourceRequest(router, "admin", http.MethodGet, userReport+"&format=csv", ""); csv.Code != http.StatusOK ||
+		!strings.Contains(csv.Body.String(), "应收金额（元）,接通秒数,开始时间（北京时间）") ||
+		!strings.Contains(csv.Body.String(), ",0.00,31,2026-11-28 00:07:08") {
+		t.Fatalf("user duration CSV HTTP %d: %s", csv.Code, csv.Body.String())
+	}
+	if csv := resourceRequest(router, "admin", http.MethodGet, cardReport+"&format=csv", ""); csv.Code != http.StatusOK ||
+		!strings.Contains(csv.Body.String(), "应收金额（元）,开始时间（北京时间）") ||
+		!strings.Contains(csv.Body.String(), ",31,31,0.00,2026-11-28 00:07:08") {
+		t.Fatalf("card start time CSV HTTP %d: %s", csv.Code, csv.Body.String())
 	}
 	end := resourceRequest(router, "admin", http.MethodPost, "/api/billing/users/"+test.member.ID+"/subscriptions/"+created.Subscription.ID+"/end", `{}`)
 	if end.Code != http.StatusNoContent {

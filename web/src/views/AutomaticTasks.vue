@@ -190,6 +190,7 @@ function taskToInput(task: AutomaticTask, overrides: Partial<AutomaticTaskInput>
         <p>定时执行短信、通话与公网 IP 任务</p>
       </div>
       <div class="heading-actions">
+        <el-button @click="$router.push('/automatic-tasks/ai-voice')">AI 语音外呼</el-button>
         <el-button :loading="loading" :disabled="loading" @click="loadTasks()">
           <el-icon v-if="!loading"><ArrowClockwise24Regular /></el-icon>刷新
         </el-button>

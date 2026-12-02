@@ -20,7 +20,7 @@ export function estimatePeriodFee(pricing: Pricing, lineCount: number, firstDay:
   const starts = parseDay(firstDay)
   const ends = parseDay(shiftBillingDay(lastDay, 1))
   if (!starts || !ends || starts >= ends || lineCount < 1) return null
-  const monthly = pricing.monthly_cents * (pricing.monthly_basis === 'number' ? lineCount : 1)
+  const monthly = pricing.monthly_cents
   const firstMonth = new Date(starts)
   firstMonth.setUTCDate(1)
   let total = 0

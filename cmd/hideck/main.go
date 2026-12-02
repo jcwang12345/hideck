@@ -19,6 +19,7 @@ import (
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 	"github.com/yibaiba/hideck/internal/api"
 	"github.com/yibaiba/hideck/internal/audiotranscode"
+	"github.com/yibaiba/hideck/internal/callquality"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
@@ -252,7 +253,14 @@ func main() {
 		Modem:      pool.ModemVoiceController(),
 		IsModem:    pool.IsModemVoice,
 	}
+	qualityWhisper := callquality.LocalWhisper()
 	phoneService, err := phone.NewService(phone.ServiceOptions{
+		QualityScope: func(ctx context.Context, userID string) (string, bool) {
+			if !qualityWhisper.Available() {
+				return "", false
+			}
+			return callquality.AuthorizedCapture(db.DB, ctx, userID)
+		},
 		Gateway: phoneGateway, Store: db.NewVoiceCallStore(db.DB), Transcoder: audioTranscoder,
 		PromptDecoder: audioTranscoder,
 		Notifier:      callResultNotifier, RecordingDir: voiceRecordingDirectory,
@@ -287,7 +295,9 @@ func main() {
 		notifyMgr.StartCommandReceivers()
 	}
 	apiServer.SetVoiceRecordingDirectory(voiceRecordingDirectory)
+	api.StartLocalCallQuality(apiServer, voiceRecordingDirectory, qualityWhisper)
 	apiServer.SetPhoneService(phoneService)
+	api.StartAIVoice(apiServer, voiceRecordingDirectory)
 	apiServer.SetRealtimeTraffic(realtimeTraffic)
 
 	syncProxyConfigs := func(reason, deviceID string) {

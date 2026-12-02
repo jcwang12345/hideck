@@ -50,6 +50,32 @@ func TestSMSQuietHoursUsesNewYorkWallClock(t *testing.T) {
 	}
 }
 
+func TestCallNumberDailyLimitUpdateKeepsUsage(t *testing.T) {
+	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)
+	limiter, _ := newTestLimiter(t, Config{
+		CallNumberDaily: &CallNumberDaily{PerDay: 30, Zone: "Asia/Shanghai"},
+		SMSQuietHours:   &SMSQuietHours{Zone: "UTC", StartHour: 1, EndHour: 4},
+	}, &now)
+	request := Request{ICCID: "8901", SourceNumber: "+12025550123", Kind: Call, Units: 30}
+	if err := limiter.Consume(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	request.Units = 1
+	requireLimited(t, limiter.Consume(t.Context(), request), 13*time.Hour)
+
+	updated, err := limiter.WithCallNumberDailyLimit(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Units = 70
+	if err := updated.Consume(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	request.Units = 1
+	requireLimited(t, updated.Consume(t.Context(), request), 13*time.Hour)
+	requireLimited(t, updated.CheckSMSWindow(), time.Hour)
+}
+
 func newTestLimiter(t *testing.T, cfg Config, now *time.Time) (*Limiter, *memoryStore) {
 	t.Helper()
 	store := &memoryStore{rows: make(map[Key][]Event)}

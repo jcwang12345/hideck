@@ -7,7 +7,7 @@ import {
   savePhoneControl,
   type SavedPhoneControl
 } from '../services/phone-session'
-import { normalizeCallOwnership, phoneErrorMessage, shouldRefreshCallMedia } from '../utils/phone'
+import { hasBusyCallResult, normalizeCallOwnership, phoneErrorMessage, shouldRefreshCallMedia } from '../utils/phone'
 
 const ACTIVE_STATUSES = new Set(['calling', 'ringing', 'waiting', 'connected'])
 export type PhoneMediaMode = 'none' | 'listen-only' | 'two-way'
@@ -208,19 +208,20 @@ export const usePhoneStore = defineStore('phone', {
       return this.startCallWithMode(deviceId, callee, 'listen-only')
     },
 
-    async startPoolCall(poolId: string, callee: string, numberId = '') {
-      return this.startPoolCallWithMode(poolId, callee, 'two-way', numberId)
+    async startPoolCall(poolId: string, callee: string, numberId = '', destinationRegion = '') {
+      return this.startPoolCallWithMode(poolId, callee, 'two-way', numberId, destinationRegion)
     },
 
-    async startPoolListenOnlyCall(poolId: string, callee: string, numberId = '') {
-      return this.startPoolCallWithMode(poolId, callee, 'listen-only', numberId)
+    async startPoolListenOnlyCall(poolId: string, callee: string, numberId = '', destinationRegion = '') {
+      return this.startPoolCallWithMode(poolId, callee, 'listen-only', numberId, destinationRegion)
     },
 
     async startPoolCallWithMode(
       poolId: string,
       callee: string,
       mode: Exclude<PhoneMediaMode, 'none'>,
-      numberId = ''
+      numberId = '',
+      destinationRegion = ''
     ) {
       this.error = ''
       if (this.calls.some((call) => ACTIVE_STATUSES.has(call.status) && !call.read_only)) {
@@ -230,8 +231,10 @@ export const usePhoneStore = defineStore('phone', {
         ? await this.prepareMedia()
         : await this.prepareReceiveOnlyMedia()
       try {
-        const result = await phoneService.requestCall(poolId, callee, media.mediaId, media.lease, numberId)
-        this.upsertCall(result.call)
+        const result = destinationRegion
+          ? await phoneService.requestCall(poolId, callee, media.mediaId, media.lease, numberId, destinationRegion)
+          : await phoneService.requestCall(poolId, callee, media.mediaId, media.lease, numberId)
+        this.applyOutboundDialResponse(result.call, media.mediaId)
         return result.call
       } catch (error) {
         this.releaseMedia()
@@ -253,12 +256,24 @@ export const usePhoneStore = defineStore('phone', {
         : await this.prepareReceiveOnlyMedia()
       try {
         const call = await phoneService.startCall(deviceId, callee, media.mediaId, media.lease)
-        this.upsertCall(call)
+        this.applyOutboundDialResponse(call, media.mediaId)
         return call
       } catch (error) {
         this.releaseMedia()
         throw error
       }
+    },
+
+    applyOutboundDialResponse(call: PhoneCall, mediaId: string) {
+      if (this.mediaId !== mediaId) return
+      if (ACTIVE_STATUSES.has(call.status)) {
+        this.upsertCall(call)
+        return
+      }
+      this.removeCall(call.call_id)
+      this.releaseMedia()
+      if (hasBusyCallResult(call)) this.error = '对方忙线'
+      void this.reloadHistory()
     },
 
     async answer(call: PhoneCall) {
@@ -412,7 +427,10 @@ export const usePhoneStore = defineStore('phone', {
       else this.upsertCall(event.call)
       if (event.type === 'call_ended') {
         this.clearEndingCall(event.call.call_id)
-        if (event.call.media_id === this.mediaId) this.releaseMedia()
+        if (this.mediaId && event.call.media_id === this.mediaId) {
+          this.releaseMedia()
+          if (event.call.direction === 'outbound' && hasBusyCallResult(event.call)) this.error = '对方忙线'
+        }
         void this.reloadHistory()
       } else if (event.type === 'recording_ready' || event.type === 'recording_failed') {
         void this.reloadHistory()

@@ -33,9 +33,17 @@ export function phoneCallStatusLabel(call: Readonly<PhoneCall>, ending = false) 
   return phoneStatusLabel(call.status)
 }
 
+export function hasBusyCallResult(call: Readonly<PhoneCall | PhoneRecord>) {
+  if (call.answered_at || call.end_reason === 'local_hangup' || call.outcome_kind === 'local_canceled') return false
+  return call.status === 'busy' ||
+    (call.status === 'failed' && (call.outcome_kind === 'busy' || call.sip_code === 486 || call.sip_code === 600))
+}
+
 export function phoneRecordStatusLabel(record: Readonly<PhoneRecord>) {
   if (record.end_reason === 'local_hangup') return '已挂断'
   if (record.end_reason === 'remote_bye') return '对方已挂断'
+  if (hasBusyCallResult(record)) return record.direction === 'inbound' ? '未接（忙线）' : '对方忙线'
+  if (record.status === 'failed' && record.answered_at) return '通话中断'
   return phoneStatusLabel(record.status)
 }
 
@@ -83,7 +91,7 @@ function localizeHoldError(message: string) {
   return message
 }
 
-function formatDuration(seconds: number) {
+export function formatDuration(seconds: number) {
   const whole = Math.max(0, Math.floor(seconds))
   const hours = Math.floor(whole / 3600)
   const minutes = Math.floor((whole % 3600) / 60)

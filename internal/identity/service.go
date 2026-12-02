@@ -80,7 +80,23 @@ func Migrate(database *gorm.DB) error {
 	if database == nil {
 		return errors.New("identity: database is nil")
 	}
-	return database.AutoMigrate(&User{}, &WebSession{})
+	if err := database.AutoMigrate(&User{}, &WebSession{}, &Enterprise{}); err != nil {
+		return err
+	}
+	return database.Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		if err := tx.Exec("DROP INDEX IF EXISTS idx_web_sessions_single_active").Error; err != nil {
+			return err
+		}
+		// Existing sessions default to web. Keep the latest session per client.
+		if err := tx.Exec(`UPDATE web_sessions SET revoked_at = ?, updated_at = ? WHERE id IN (
+			SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY user_id, client_type ORDER BY created_at DESC, rowid DESC) AS position
+			FROM web_sessions WHERE revoked_at IS NULL) WHERE position > 1
+		)`, now, now).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_web_sessions_active_client ON web_sessions(user_id, client_type) WHERE revoked_at IS NULL`).Error
+	})
 }
 
 func NormalizeUsername(username string) string {
@@ -240,11 +256,18 @@ type LoginResult struct {
 }
 
 func (s *Service) Login(ctx context.Context, username, password string) (LoginResult, error) {
+	return s.LoginForClient(ctx, username, password, SessionWeb)
+}
+
+func (s *Service) LoginForClient(ctx context.Context, username, password string, client SessionClient) (LoginResult, error) {
+	if client != SessionWeb && client != SessionApp {
+		return LoginResult{}, ErrInvalidCredentials
+	}
 	user, err := s.verifyCredentials(ctx, username, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	return s.issueSession(ctx, user)
+	return s.issueSession(ctx, user, client)
 }
 
 func (s *Service) VerifyCredentials(ctx context.Context, username, password string) (User, error) {
@@ -269,23 +292,38 @@ func (s *Service) verifyCredentials(ctx context.Context, username, password stri
 	return user, nil
 }
 
-func (s *Service) issueSession(ctx context.Context, user User) (LoginResult, error) {
+func (s *Service) issueSession(ctx context.Context, user User, client SessionClient) (LoginResult, error) {
 	token, digest, err := s.newToken()
 	if err != nil {
 		return LoginResult{}, err
 	}
-	now := s.now().UTC()
 	session := WebSession{
 		ID:             uuid.NewString(),
 		UserID:         user.ID,
+		Client:         client,
 		TokenDigest:    digest,
 		SessionVersion: user.SessionVersion,
-		ExpiresAt:      now.Add(s.sessionTTL),
-		LastSeenAt:     now,
-		CreatedAt:      now,
-		UpdatedAt:      now,
 	}
-	if err := s.db.WithContext(ctx).Create(&session).Error; err != nil {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize session replacement and reject credentials checked before
+		// a concurrent password change, account revocation, or role change.
+		lock := tx.Exec("UPDATE users SET updated_at = updated_at WHERE id = ? AND session_version = ? AND disabled_at IS NULL",
+			user.ID, user.SessionVersion)
+		if lock.Error != nil {
+			return lock.Error
+		}
+		if lock.RowsAffected != 1 {
+			return ErrInvalidCredentials
+		}
+		now := s.now().UTC()
+		session.ExpiresAt, session.CreatedAt, session.UpdatedAt, session.LastSeenAt = now.Add(s.sessionTTL), now, now, now
+		if err := tx.Model(&WebSession{}).Where("user_id = ? AND client_type = ? AND revoked_at IS NULL", user.ID, client).
+			Updates(map[string]any{"revoked_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&session).Error
+	})
+	if err != nil {
 		return LoginResult{}, err
 	}
 	return LoginResult{Token: token, User: user, Session: session}, nil
@@ -334,6 +372,9 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Principal, We
 		Role:           session.User.Role,
 		SessionID:      session.ID,
 		SessionVersion: session.User.SessionVersion,
+		Client:         session.Client,
+		EnterpriseID:   session.User.EnterpriseID,
+		EnterpriseRole: session.User.EnterpriseRole,
 	}, session, nil
 }
 
@@ -389,6 +430,10 @@ func (s *Service) GetUser(ctx context.Context, id string) (User, error) {
 }
 
 func (s *Service) CreateUser(ctx context.Context, username, password string, role Role) (User, error) {
+	return s.CreateUserInEnterprise(ctx, username, password, role, "", "")
+}
+
+func (s *Service) CreateUserInEnterprise(ctx context.Context, username, password string, role Role, enterpriseID string, enterpriseRole EnterpriseRole) (User, error) {
 	if err := ValidateUsername(username); err != nil {
 		return User{}, err
 	}
@@ -406,20 +451,29 @@ func (s *Service) CreateUser(ctx context.Context, username, password string, rol
 		UsernameNormalized: NormalizeUsername(username),
 		PasswordHash:       hash,
 		Role:               role,
+		EnterpriseID:       strings.TrimSpace(enterpriseID),
+		EnterpriseRole:     enterpriseRole,
 		SessionVersion:     1,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
-	if err := s.db.WithContext(ctx).Create(&user).Error; err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := validateEnterpriseMembership(tx, user.Role, user.EnterpriseID, user.EnterpriseRole); err != nil {
+			return err
+		}
+		return tx.Create(&user).Error
+	}); err != nil {
 		return User{}, translateUsernameError(err)
 	}
 	return user, nil
 }
 
 type UserPatch struct {
-	Username *string
-	Role     *Role
-	Disabled *bool
+	Username       *string
+	Role           *Role
+	Disabled       *bool
+	EnterpriseID   *string
+	EnterpriseRole *EnterpriseRole
 }
 
 func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (User, error) {
@@ -468,12 +522,24 @@ func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (U
 			}
 		}
 
-		invalidateSessions := willBeRole != user.Role || willBeDisabled != (user.DisabledAt != nil)
+		enterpriseID, enterpriseRole := user.EnterpriseID, user.EnterpriseRole
+		if patch.EnterpriseID != nil {
+			enterpriseID = strings.TrimSpace(*patch.EnterpriseID)
+		}
+		if patch.EnterpriseRole != nil {
+			enterpriseRole = *patch.EnterpriseRole
+		}
+		if err := validateEnterpriseMembership(tx, willBeRole, enterpriseID, enterpriseRole); err != nil {
+			return err
+		}
+		invalidateSessions := willBeRole != user.Role || willBeDisabled != (user.DisabledAt != nil) ||
+			enterpriseID != user.EnterpriseID || enterpriseRole != user.EnterpriseRole
 		if patch.Username != nil {
 			user.Username = strings.TrimSpace(*patch.Username)
 			user.UsernameNormalized = NormalizeUsername(*patch.Username)
 		}
 		user.Role = willBeRole
+		user.EnterpriseID, user.EnterpriseRole = enterpriseID, enterpriseRole
 		if willBeDisabled && user.DisabledAt == nil {
 			now := s.now().UTC()
 			user.DisabledAt = &now
@@ -546,6 +612,13 @@ func (s *Service) DeleteUser(ctx context.Context, actorID, id string) error {
 		}
 		if err := tx.Where("user_id = ?", id).Delete(&WebSession{}).Error; err != nil {
 			return err
+		}
+		for _, table := range []string{"call_task_import_keys", "call_task_items"} {
+			if tx.Migrator().HasTable(table) {
+				if err := tx.Exec("DELETE FROM "+table+" WHERE user_id = ?", id).Error; err != nil {
+					return err
+				}
+			}
 		}
 		if tx.Migrator().HasTable("billing_subscriptions") {
 			nextDay := s.now().UTC().Add(8*time.Hour).AddDate(0, 0, 1).Format("2006-01-02")
@@ -624,7 +697,11 @@ func (s *Service) ChangePassword(ctx context.Context, principal Principal, oldPa
 	if err != nil {
 		return LoginResult{}, err
 	}
-	return s.issueSession(ctx, user)
+	client := principal.Client
+	if client == "" {
+		client = SessionWeb
+	}
+	return s.issueSession(ctx, user, client)
 }
 
 func (s *Service) RevokeUserSessions(ctx context.Context, id string) error {

@@ -19,6 +19,10 @@ var errActiveCallNotFound = errors.New("phone: active call not found")
 var ErrHoldUnavailable = errors.New("保持未对齐，暂不可用")
 
 func (s *Service) StartCall(request StartCallRequest) (CallView, error) {
+	return s.startCall(s.ctx, request, nil)
+}
+
+func (s *Service) startCall(ctx context.Context, request StartCallRequest, prompt *outboundPrompt) (CallView, error) {
 	request.DeviceID, request.Callee = strings.TrimSpace(request.DeviceID), strings.TrimSpace(request.Callee)
 	destination := strings.TrimSpace(request.DialDestination)
 	if destination == "" {
@@ -27,7 +31,14 @@ func (s *Service) StartCall(request StartCallRequest) (CallView, error) {
 	if request.DeviceID == "" || !calleePattern.MatchString(request.Callee) || !calleePattern.MatchString(destination) {
 		return CallView{}, errors.New("phone: device and a valid callee are required")
 	}
-	media, reservation, err := s.reserveControlledMedia(request.Owner, request.MediaID, request.Lease)
+	var media *MediaSession
+	var reservation *mediaReservation
+	var err error
+	if prompt == nil {
+		media, reservation, err = s.reserveControlledMedia(request.Owner, request.MediaID, request.Lease)
+	} else {
+		media, reservation, err = s.reserveOwnedMedia(request.Owner, request.MediaID)
+	}
 	if err != nil {
 		return CallView{}, err
 	}
@@ -37,7 +48,7 @@ func (s *Service) StartCall(request StartCallRequest) (CallView, error) {
 		return CallView{}, err
 	}
 	startedAt := time.Now()
-	snapshot, err := s.gateway.BeginCall(s.ctx, voicehost.BeginCallRequest{
+	snapshot, err := s.gateway.BeginCall(ctx, voicehost.BeginCallRequest{
 		DeviceID: request.DeviceID, Callee: destination, SDP: media.initialOutboundSDP(),
 		CaptureBasePath: s.captureBase(request.DeviceID, startedAt),
 	})
@@ -48,6 +59,10 @@ func (s *Service) StartCall(request StartCallRequest) (CallView, error) {
 		return CallView{}, err
 	}
 	call := s.newOutboundCall(request, snapshot, startedAt)
+	call.prompt = prompt
+	if prompt != nil {
+		prompt.call = call
+	}
 	s.mu.Lock()
 	pendingMediaDrop, bindErr := s.bindMediaLocked(call.view.CallID, reservation)
 	if bindErr == nil {
@@ -95,7 +110,8 @@ func (s *Service) newOutboundCall(
 		UserID: request.Owner, PoolID: request.PoolID, CardID: request.CardID,
 		ProfileID: request.ProfileID, NumberID: request.NumberID, SourceNumber: request.SourceNumber,
 		RequestID: request.RequestID, ResourceLeaseID: request.ResourceLeaseID,
-		Direction: "outbound", Peer: request.Callee, Status: StatusCalling, StartedAt: startedAt,
+		CallTaskItemID: request.CallTaskItemID,
+		Direction:      "outbound", Peer: request.Callee, Status: StatusCalling, StartedAt: startedAt,
 	}
 	if endpoint, err := parseRTPEndpoint(snapshot.ClientSDP); err == nil && endpoint.Codec != "" {
 		view.Codec, record.Codec = endpoint.Codec, endpoint.Codec

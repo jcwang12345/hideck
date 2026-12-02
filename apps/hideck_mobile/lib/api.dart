@@ -68,6 +68,7 @@ class PhoneCall {
       status = textOf(data, 'status'),
       endReason = textOf(data, 'end_reason'),
       outcomeKind = textOf(data, 'outcome_kind'),
+      sipCode = (data['sip_code'] as num?)?.toInt(),
       recordingName = textOf(data, 'recording_name').trim(),
       recordingError = textOf(data, 'recording_error').trim(),
       startedAt = DateTime.tryParse(textOf(data, 'started_at')),
@@ -87,6 +88,7 @@ class PhoneCall {
   final String status;
   final String endReason;
   final String outcomeKind;
+  final int? sipCode;
   final String recordingName;
   final String recordingError;
   final DateTime? startedAt;
@@ -139,6 +141,10 @@ class DispatchAccess {
   DispatchAccess.fromJson(JsonObject data)
     : authorized = data['authorized'] == true,
       managed = data['managed'] == true,
+      countryRouting = data['country_routing'] == true,
+      dialCountries = objects(
+        data['dial_countries'],
+      ).map(DialCountry.fromJson).toList(growable: false),
       nextNumberID = data['next_number_id'] as String?,
       lines = objects(data['lines'])
           .map(BoundDialLine.fromJson)
@@ -147,8 +153,21 @@ class DispatchAccess {
 
   final bool authorized;
   final bool managed;
+  final bool countryRouting;
+  final List<DialCountry> dialCountries;
   final String? nextNumberID;
   final List<BoundDialLine> lines;
+}
+
+class DialCountry {
+  DialCountry.fromJson(JsonObject data)
+    : region = textOf(data, 'region'),
+      name = textOf(data, 'name'),
+      callingCode = (data['calling_code'] as num?)?.toInt() ?? 0;
+
+  final String region;
+  final String name;
+  final int callingCode;
 }
 
 class PhoneContact {
@@ -258,7 +277,7 @@ class HideckApi {
     await _request(
       'POST',
       '/auth/login',
-      body: {'username': user, 'password': password},
+      body: {'username': user, 'password': password, 'client_type': 'app'},
     ),
   );
 
@@ -300,6 +319,8 @@ class HideckApi {
     String callee,
     MediaTicket media, {
     String numberId = '',
+    String destinationRegion = '',
+    String taskItemID = '',
   }) async {
     final data = object(
       await _request(
@@ -309,6 +330,9 @@ class HideckApi {
           'callee': callee,
           'media_id': media.id,
           if (numberId.isNotEmpty) 'number_id': numberId,
+          if (destinationRegion.isNotEmpty)
+            'destination_region': destinationRegion,
+          if (taskItemID.isNotEmpty) 'call_task_item_id': taskItemID,
         },
         lease: media.lease,
         timeout: const Duration(seconds: 50),
@@ -346,6 +370,50 @@ class HideckApi {
       await _request('GET', '/phone/history', query: {'limit': '50'}),
     )['records'],
   ).map(PhoneCall.fromJson).toList(growable: false);
+
+  Future<({List<PhoneCall> records, bool hasMore})> historyPage(
+    Map<String, String> filters, {
+    required int offset,
+  }) async {
+    final data = object(
+      await _request(
+        'GET',
+        '/phone/history',
+        query: {...filters, 'limit': '50', 'offset': '$offset'},
+      ),
+    );
+    return (
+      records: objects(
+        data['records'],
+      ).map(PhoneCall.fromJson).toList(growable: false),
+      hasMore: data['has_more'] == true,
+    );
+  }
+
+  Future<JsonObject> historyFilterOptions() async =>
+      object(await _request('GET', '/call-records/filters'));
+
+  Future<({List<JsonObject> items, bool more})> callTasks(
+    String date,
+    String status,
+    int offset,
+  ) async {
+    final response = object(
+      await _request(
+        'GET',
+        '/call-tasks',
+        query: {
+          'date': date,
+          'offset': '$offset',
+          if (status.isNotEmpty) 'status': status,
+        },
+      ),
+    );
+    return (
+      items: objects(response['items']),
+      more: response['has_more'] == true,
+    );
+  }
 
   Future<List<PhoneContact>> phoneContacts() async => objects(
     object(await _request('GET', '/phone/contacts'))['contacts'],

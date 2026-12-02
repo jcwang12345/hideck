@@ -8,6 +8,7 @@ import (
 
 	"github.com/yibaiba/hideck/internal/automation"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrResourceInUse = errors.New("resource catalog item is in use")
@@ -62,6 +63,12 @@ func (s *Service) DeletePhoneNumber(ctx context.Context, actorID, id string) err
 		}
 		if err := blockActiveLease(tx, "number_id", number.ID); err != nil {
 			return err
+		}
+		if number.SubscriptionProfileID != nil {
+			exclusion := PhoneNumberExclusion{ProfileID: *number.SubscriptionProfileID, E164: number.E164}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&exclusion).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Delete(&number).Error; err != nil {
 			return err

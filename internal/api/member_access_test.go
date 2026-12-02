@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -115,6 +116,14 @@ func TestFullRouterMemberBoundary(t *testing.T) {
 	if login.Code != http.StatusOK {
 		t.Fatalf("public login was placed behind member guard: status=%d body=%s", login.Code, login.Body.String())
 	}
+	var session struct{ Token string }
+	if err := json.Unmarshal(login.Body.Bytes(), &session); err != nil || session.Token == "" {
+		t.Fatalf("public login returned no token: %v", err)
+	}
+	if response := performMemberAccessRequest(router, http.MethodGet, "/api/auth/me", memberToken, ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("the previous member session survived login: %d", response.Code)
+	}
+	memberToken = session.Token
 
 	tests := []struct {
 		name, method, path, body string
@@ -138,6 +147,9 @@ func TestFullRouterMemberBoundary(t *testing.T) {
 		{name: "proxy data denied", method: http.MethodGet, path: "/api/upstream-proxies", forbidden: true},
 		{name: "logs denied", method: http.MethodGet, path: "/api/logs/history", forbidden: true},
 		{name: "MCP token management denied", method: http.MethodGet, path: "/api/mcp/tokens", forbidden: true},
+		{name: "enterprise AI import rejects web sessions", method: http.MethodPost, path: "/api/integrations/ai-voice/batches", body: `{}`, want: http.StatusUnauthorized},
+		{name: "enterprise AI batch status rejects web sessions", method: http.MethodGet, path: "/api/integrations/ai-voice/batches/test", want: http.StatusUnauthorized},
+		{name: "enterprise AI stop-calling rejects web sessions", method: http.MethodPost, path: "/api/integrations/ai-voice/stop-calling", body: `{}`, want: http.StatusUnauthorized},
 		{name: "automatic tasks denied", method: http.MethodGet, path: "/api/automatic-tasks", forbidden: true},
 		{name: "command center denied", method: http.MethodGet, path: "/api/command-center/commands", forbidden: true},
 		{name: "legacy rotate endpoint is administrator only", method: http.MethodPost, path: "/api/rotateip", body: `{}`, forbidden: true},
@@ -192,6 +204,11 @@ func routeRegisteredBeforeMemberGuard(method, routePath string) bool {
 		memberRouteKey{http.MethodGet, "/api/docs/assets/*filepath"},
 		memberRouteKey{http.MethodPost, "/api/auth/login"},
 		memberRouteKey{http.MethodPost, "/api/login"},
+		memberRouteKey{http.MethodPost, "/api/integrations/call-tasks/import"},
+		// These three routes require an enterprise AI integration key.
+		memberRouteKey{http.MethodPost, "/api/integrations/ai-voice/batches"},
+		memberRouteKey{http.MethodGet, "/api/integrations/ai-voice/batches/:external"},
+		memberRouteKey{http.MethodPost, "/api/integrations/ai-voice/stop-calling"},
 		memberRouteKey{http.MethodGet, "/api/app-releases/android/latest"},
 		memberRouteKey{http.MethodGet, "/api/app-releases/android/download/:id"},
 		memberRouteKey{http.MethodHead, "/api/app-releases/android/download/:id"},

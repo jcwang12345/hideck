@@ -33,6 +33,7 @@ const expiryError = ref('')
 const custom = ref(false)
 const customName = ref('')
 const customPricing = ref(newPricing())
+const countryRouting = ref(false)
 let generation = 0
 const { deletingID, confirmDeletion } = useResourceDeletion()
 
@@ -99,20 +100,39 @@ async function load(userID: string, version: number) {
   customName.value = ''
   customPricing.value = newPricing()
   try {
-    const [loadedPlans, loadedPools, items] = await Promise.all([
-      billingService.plans(), adminResourcesService.numberPools(), billingService.subscriptions(userID)
+    const [loadedPlans, loadedPools, settings] = await Promise.all([
+      billingService.plans(), adminResourcesService.numberPools(), billingService.userSettings(userID)
     ])
     if (generation !== version) return
     plans.value = loadedPlans
     pools.value = loadedPools
-    subscriptions.value = items
+    subscriptions.value = settings.subscriptions
+    countryRouting.value = settings.country_routing === true
     resetForm()
-    const target = items.find(item => item.id === props.initialSubscriptionId)
+    const target = settings.subscriptions.find(item => item.id === props.initialSubscriptionId)
     if (target) beginEdit(target)
   } catch (err) {
     if (generation === version) error.value = toAppError(err).message
   } finally {
     if (generation === version) loading.value = false
+  }
+}
+
+async function updateCountryRouting(enabled: boolean) {
+  const userID = props.user?.id
+  if (!userID || busy.value || deletingID.value) return
+  const version = generation
+  busy.value = true
+  error.value = ''
+  try {
+    await billingService.setCountryRouting(userID, enabled)
+    if (generation !== version) return
+    countryRouting.value = enabled
+    ElMessage.success('外呼选线规则已保存')
+  } catch (err) {
+    if (generation === version) error.value = toAppError(err).message
+  } finally {
+    busy.value = false
   }
 }
 
@@ -263,11 +283,19 @@ async function end(item: Subscription) {
 <template>
   <ResourceEditorDrawer
     v-model="open" :busy="busy" :title="`套餐设置 · ${user?.username || ''}`"
-    subtitle="从号码池手动勾选要授权给该用户的主叫号码。"
+    subtitle="从号码池勾选要授权的主叫号码。同一号码可绑定给多位用户。"
   >
     <p v-if="error" class="resource-form-error" role="alert">{{ error }}</p>
     <p v-if="loading" role="status">正在读取套餐和号码池…</p>
     <template v-else>
+      <section class="resource-editor-section">
+        <el-switch :model-value="countryRouting" :disabled="busy || !!deletingID" @update:model-value="value => updateCountryRouting(value === true)">
+          <template #active-action><span aria-hidden="true">开</span></template>
+          <template #inactive-action><span aria-hidden="true">关</span></template>
+        </el-switch>
+        <span> 按被叫国家自动选线</span>
+        <p class="resource-form-hint">开启后，仅使用本账号套餐中已绑定的同国家或地区号码。此设置即时生效。</p>
+      </section>
       <section v-if="subscriptions.length" class="resource-editor-section">
         <strong>套餐记录</strong>
         <div v-for="item in subscriptions" :key="item.id" class="binding-history">
@@ -323,7 +351,7 @@ async function end(item: Subscription) {
         </div>
         <p class="resource-form-hint period-hint">按北京时间计算，结束日期当天有效，次日 00:00 到期。</p>
         <div v-if="terms" class="billing-preview" aria-live="polite">
-          <template v-if="estimatedFee !== null">所选期间预计月费 {{ cny(estimatedFee) }}</template>
+          <template v-if="estimatedFee !== null">所选期间预计账号月费 {{ cny(estimatedFee) }}</template>
           <template v-else>{{ editing && !editing.ends_on && !lastDay ? '当前未设置到期日' : '选择日期和号码后显示期间费用' }}</template>
           <small>通话费 {{ cny(terms.minute_cents) }}/分钟{{ terms.prorate ? ' · 月费按有效天数折算' : ' · 按覆盖的账期计收月费' }}</small>
           <small v-if="replacement">原套餐会在新套餐生效时结束。</small>

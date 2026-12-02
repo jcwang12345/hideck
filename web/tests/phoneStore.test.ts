@@ -404,6 +404,37 @@ test('labels pending and ended calls from their real lifecycle data', () => {
   assert.equal(phoneRecordStatusLabel(record('local_hangup')), '已挂断')
   assert.equal(phoneRecordStatusLabel(record('remote_bye')), '对方已挂断')
   assert.equal(phoneRecordStatusLabel(record()), '已结束')
+  const timedOut = { ...record('IMS 504 Server Time-out'), status: 'failed' }
+  assert.equal(phoneRecordStatusLabel(timedOut), '失败')
+  assert.equal(phoneRecordStatusLabel({ ...timedOut, answered_at: active.started_at }), '通话中断')
+  assert.equal(phoneRecordStatusLabel({ ...record('device_busy'), direction: 'inbound', status: 'busy' }), '未接（忙线）')
+  assert.equal(phoneRecordStatusLabel({ ...record(), status: 'failed', sip_code: 486 }), '对方忙线')
+  assert.equal(phoneRecordStatusLabel({ ...record(), status: 'failed', sip_code: 600, answered_at: active.started_at }), '通话中断')
+})
+
+test('reports busy from the dial response or the owned call end without reviving the call', async () => {
+  await withRefreshServices(async () => [], async () => {
+    setActivePinia(createPinia())
+    const store = usePhoneStore()
+    const busy = call('ours', { status: 'failed', sip_code: 486 })
+    store.mediaId = 'ours'
+    store.applyOutboundDialResponse(busy, 'ours')
+    assert.equal(store.error, '对方忙线')
+    assert.equal(store.calls.length, 0)
+
+    store.error = ''
+    store.mediaId = 'ours'
+    store.handleEvent({ ...event(1, call('other', { status: 'busy' })), type: 'call_ended' })
+    assert.equal(store.mediaId, 'ours')
+    assert.equal(store.error, '')
+
+    store.handleEvent(event(2, call('ours', { status: 'ringing' })))
+    store.handleEvent({ ...event(3, busy), type: 'call_ended' })
+    store.applyOutboundDialResponse(call('ours', { status: 'calling' }), 'ours')
+    assert.equal(store.error, '对方忙线')
+    assert.equal(store.calls.length, 0)
+    assert.equal(store.mediaId, '')
+  })
 })
 
 test('history deletion mutates local state only after the server succeeds', async () => {

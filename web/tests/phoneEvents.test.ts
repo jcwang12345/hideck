@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parsePhoneEventBlock, readPhoneEvents } from '../src/services/phone-events'
 import { phoneService, type PhoneCall, type PhoneEvent } from '../src/services/phone'
+import { api } from '../src/stores/auth'
 
 function phoneCall(callId: string): PhoneCall {
   return {
@@ -47,17 +48,15 @@ test('reads fragmented CRLF SSE blocks and flushes the final event', async () =>
 test('reconnect request carries the last applied event ID and authentication', async (context) => {
   let request: { url: string; init?: RequestInit } | null = null
   const originalFetch = globalThis.fetch
-  Object.defineProperty(globalThis, 'localStorage', {
-    value: { getItem: () => 'session-token' },
-    configurable: true
-  })
+  const previousAuthorization = api.defaults.headers.common.Authorization
+  api.defaults.headers.common.Authorization = 'Bearer session-token'
   globalThis.fetch = async (url, init) => {
     request = { url: String(url), init }
     return new Response(new ReadableStream({ start: (controller) => controller.close() }), { status: 200 })
   }
   context.after(() => {
     globalThis.fetch = originalFetch
-    delete (globalThis as { localStorage?: unknown }).localStorage
+    api.defaults.headers.common.Authorization = previousAuthorization
   })
 
   await phoneService.events(37, new AbortController().signal, () => {})

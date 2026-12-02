@@ -64,7 +64,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, userID, id string, inp
 			return err
 		}
 		if err := tx.Model(&current).Select("plan_id", "plan_version", "plan_name",
-			"monthly_basis", "monthly_cents", "minute_cents", "rounding", "exclusive", "prorate",
+			"monthly_basis", "monthly_cents", "minute_cents", "rounding", "prorate",
 			"starts_on", "ends_on", "planned_ends_on").Updates(result).Error; err != nil {
 			return err
 		}

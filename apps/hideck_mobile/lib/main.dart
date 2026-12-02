@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api.dart';
 import 'app_updates.dart';
+import 'call_history_filters.dart';
+import 'call_tasks.dart';
 import 'call_media.dart';
 import 'call_presentation.dart';
 import 'call_screen.dart';
@@ -343,7 +345,7 @@ class MemberHome extends StatefulWidget {
   State<MemberHome> createState() => _MemberHomeState();
 }
 
-const _tabTitles = ['通话记录', '拨号', '电话本', '短信', '我的'];
+const _tabTitles = ['通话记录', '拨号', '电话本', '短信', '呼叫任务', '我的'];
 
 class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
   late final DialController _dial;
@@ -455,6 +457,43 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
     setState(() => _tab = 1);
   }
 
+  Future<void> _dialTask(String id, String number) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (!_dial.canDial) {
+      messenger.showSnackBar(const SnackBar(content: Text('当前暂无可用呼叫线路')));
+      return;
+    }
+    var region = '';
+    if (_dial.countryRouting && !number.startsWith('+')) {
+      final selected = await showDialog<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('选择被叫号码地区'),
+          children: [
+            for (final country in _dial.dialCountries)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, country.region),
+                child: Text('${country.name} +${country.callingCode}'),
+              ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      );
+      if (selected == null || !mounted) return;
+      region = selected;
+    }
+    await _dial.dial(number, taskItemID: id, taskRegion: region);
+    if (mounted &&
+        messenger.mounted &&
+        !_dial.busy &&
+        _dial.message.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(content: Text(_dial.message)));
+    }
+  }
+
   Future<void> _signOut() async {
     if (_leaving || _dial.busy) return;
     setState(() => _leaving = true);
@@ -479,12 +518,21 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
       1 => DialTab(controller: _dial, number: _number),
       2 => PhoneContactsTab(api: widget.api, onNumber: _backToDial),
       3 => SmsTab(api: widget.api),
+      4 => CallTasksTab(
+        key: PageStorageKey('call-tasks-${textOf(widget.user, 'id')}'),
+        api: widget.api,
+        onDial: _dialTask,
+      ),
       _ => ListView(
         children: [
           ListTile(
             leading: const Icon(Icons.person_outline),
             title: Text(textOf(widget.user, 'username')),
-            subtitle: const Text('普通用户'),
+            subtitle: Text(switch (textOf(widget.user, 'enterprise_role')) {
+              'admin' => '企业管理员',
+              'employee' => '企业员工',
+              _ => '普通用户',
+            }),
           ),
           const ListTile(
             leading: Icon(Icons.dns_outlined),
@@ -536,6 +584,10 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
             label: '电话本',
           ),
           NavigationDestination(icon: Icon(Icons.sms_outlined), label: '短信'),
+          NavigationDestination(
+            icon: Icon(Icons.assignment_outlined),
+            label: '任务',
+          ),
           NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
         ],
       ),
@@ -572,6 +624,8 @@ class DialTab extends StatelessWidget {
         lines.isNotEmpty) {
       final selected = controller.displayedNumber;
       final multiple = lines.length > 1;
+      final countryAutomatic =
+          controller.countryRouting && controller.automaticSelection;
       final label = Padding(
         padding: EdgeInsets.symmetric(
           horizontal: multiple ? 12 : 0,
@@ -586,14 +640,19 @@ class DialTab extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    multiple && controller.automaticSelection ? '自动主叫' : '主叫号码',
+                    countryAutomatic ||
+                            (multiple && controller.automaticSelection)
+                        ? '自动主叫'
+                        : '主叫号码',
                     style: theme.textTheme.bodySmall,
                   ),
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      selected?.number ?? '暂无可用号码',
+                      countryAutomatic
+                          ? '按被叫国家选线'
+                          : selected?.number ?? '暂无可用号码',
                       maxLines: 1,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w600,
@@ -627,7 +686,7 @@ class DialTab extends StatelessWidget {
             CheckedPopupMenuItem(
               value: '',
               checked: controller.selectedNumberID.isEmpty,
-              child: const Text('自动轮询'),
+              child: Text(controller.countryRouting ? '按国家自动选择' : '自动轮询'),
             ),
             for (final line in lines)
               CheckedPopupMenuItem(
@@ -685,14 +744,56 @@ class DialTab extends StatelessWidget {
                               child: _callerSelector(context),
                             ),
                           ),
-                          TextButton(
-                            onPressed: () {
-                              if (!number.text.startsWith('+')) {
-                                number.text = '+${number.text}';
-                              }
-                            },
-                            child: const Text('+ 国际号码'),
-                          ),
+                          if (controller.countryRouting &&
+                              controller.dialCountries.isNotEmpty)
+                            PopupMenuButton<String>(
+                              tooltip: '选择被叫国家或地区',
+                              enabled: !controller.busy,
+                              initialValue: controller.destinationRegion,
+                              onSelected: (region) {
+                                if (region.isEmpty &&
+                                    !number.text.startsWith('+')) {
+                                  number.text = '+${number.text}';
+                                }
+                                controller.selectDestinationRegion(region);
+                              },
+                              itemBuilder: (context) => [
+                                const PopupMenuItem(
+                                  value: '',
+                                  child: Text('+ 自动识别国际号码'),
+                                ),
+                                for (final country in controller.dialCountries)
+                                  PopupMenuItem(
+                                    value: country.region,
+                                    child: Text(
+                                      '${country.name} +${country.callingCode}',
+                                    ),
+                                  ),
+                              ],
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Text(
+                                  controller.dialCountries
+                                          .where(
+                                            (country) =>
+                                                country.region ==
+                                                controller.destinationRegion,
+                                          )
+                                          .firstOrNull
+                                          ?.name ??
+                                      '被叫国家',
+                                ),
+                              ),
+                            )
+                          else
+                            TextButton(
+                              onPressed: () {
+                                if (!number.text.startsWith('+')) {
+                                  number.text = '+${number.text}';
+                                }
+                              },
+                              child: const Text('+ 国际号码'),
+                            ),
                         ],
                       ),
                       SizedBox(height: compact ? 3 : 5),
@@ -872,7 +973,13 @@ class CallHistoryTab extends StatefulWidget {
 }
 
 class _CallHistoryTabState extends State<CallHistoryTab> {
+  static const _pageSize = 50;
   String? _recording;
+  HistoryFilters _filters = emptyHistoryFilters;
+  int _page = 0;
+  int _revision = 0;
+  int _request = 0;
+  bool _hasMore = false;
 
   @override
   void didUpdateWidget(CallHistoryTab oldWidget) {
@@ -881,12 +988,19 @@ class _CallHistoryTabState extends State<CallHistoryTab> {
   }
 
   Future<List<_HistoryEntry>> _load() async {
-    final records = await widget.api.history();
+    final request = ++_request;
+    final result = await widget.api.historyPage(
+      _filters.query,
+      offset: _page * _pageSize,
+    );
+    if (mounted && request == _request) {
+      setState(() => _hasMore = result.hasMore);
+    }
     final today = DateUtils.dateOnly(DateTime.now());
     final yesterday = DateUtils.addDaysToDate(today, -1);
     final entries = <_HistoryEntry>[];
     DateTime? previousDay;
-    for (final record in records) {
+    for (final record in result.records) {
       final started = record.startedAt?.toLocal();
       final day = started == null ? null : DateUtils.dateOnly(started);
       final needsHeading = entries.isEmpty || day != previousDay;
@@ -908,6 +1022,27 @@ class _CallHistoryTabState extends State<CallHistoryTab> {
       previousDay = day;
     }
     return entries;
+  }
+
+  void _changePage(int page) {
+    _page = page;
+    _recording = null;
+    _hasMore = false;
+    _revision++;
+    _request++;
+  }
+
+  Future<void> _showFilters() async {
+    final filters = await showDialog<HistoryFilters>(
+      context: context,
+      builder: (_) =>
+          CallHistoryFiltersDialog(api: widget.api, initial: _filters),
+    );
+    if (!mounted || filters == null) return;
+    setState(() {
+      _filters = filters;
+      _changePage(0);
+    });
   }
 
   Future<void> _addContact(PhoneCall record) async {
@@ -958,115 +1093,158 @@ class _CallHistoryTabState extends State<CallHistoryTab> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 17),
-    child: AsyncList<_HistoryEntry>(
-      load: _load,
-      empty: '暂无通话记录',
-      onRefresh: () => setState(() => _recording = null),
-      item: (context, entry) {
-        final record = entry.record;
-        final heading = entry.heading;
-        final theme = Theme.of(context);
-        final colors = theme.colorScheme;
-        final active = _recording == record.recordingName;
-        return Column(
-          key: ValueKey(record.id),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (heading != null) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(2, 15, 0, 11),
-                child: Text(
-                  heading,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              Divider(height: 1, color: colors.outlineVariant),
-            ],
-            _HistoryRow(
-              record: record,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (record.recordingName.isNotEmpty && !active)
-                    IconButton(
-                      tooltip: '播放录音',
-                      onPressed: widget.playbackAllowed
-                          ? () => setState(
-                              () => _recording = record.recordingName,
-                            )
-                          : null,
-                      icon: const Icon(Icons.play_circle_outline),
-                      color: colors.primary,
-                    ),
-                  PopupMenuButton<_HistoryAction>(
-                    tooltip: '通话操作',
-                    onSelected: (action) {
-                      switch (action) {
-                        case _HistoryAction.details:
-                          _showDetails(record);
-                        case _HistoryAction.dial:
-                          widget.onNumber(record.peer);
-                        case _HistoryAction.contact:
-                          unawaited(_addContact(record));
-                        case _HistoryAction.closeRecording:
-                          setState(() => _recording = null);
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                        value: _HistoryAction.details,
-                        child: Text('通话详情'),
-                      ),
-                      if (record.peer.trim().isNotEmpty) ...[
-                        const PopupMenuItem(
-                          value: _HistoryAction.contact,
-                          child: Text('添加到电话本'),
-                        ),
-                        const PopupMenuItem(
-                          value: _HistoryAction.dial,
-                          child: Text('填入拨号盘'),
-                        ),
-                      ],
-                      if (active)
-                        const PopupMenuItem(
-                          value: _HistoryAction.closeRecording,
-                          child: Text('关闭录音播放器'),
-                        ),
-                    ],
-                  ),
-                ],
+  Widget _historyItem(BuildContext context, _HistoryEntry entry) {
+    final record = entry.record;
+    final heading = entry.heading;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final active = _recording == record.recordingName;
+    final peer = record.peer.trim();
+    return Column(
+      key: ValueKey(record.id),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (heading != null) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 15, 0, 11),
+            child: Text(
+              heading,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: colors.onSurfaceVariant,
               ),
             ),
-            if (active)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(
-                  start: 46,
-                  bottom: 12,
+          ),
+          Divider(height: 1, color: colors.outlineVariant),
+        ],
+        _HistoryRow(
+          record: record,
+          onNumberTap: peer.isEmpty ? null : () => widget.onNumber(peer),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (record.recordingName.isNotEmpty && !active)
+                IconButton(
+                  tooltip: '播放录音',
+                  onPressed: widget.playbackAllowed
+                      ? () => setState(() => _recording = record.recordingName)
+                      : null,
+                  icon: const Icon(Icons.play_circle_outline),
+                  color: colors.primary,
                 ),
-                child: RecordingPlayer(
-                  key: ValueKey(record.recordingName),
-                  api: widget.api,
-                  record: record,
-                ),
+              PopupMenuButton<_HistoryAction>(
+                tooltip: '通话操作',
+                onSelected: (action) {
+                  switch (action) {
+                    case _HistoryAction.details:
+                      _showDetails(record);
+                    case _HistoryAction.dial:
+                      widget.onNumber(peer);
+                    case _HistoryAction.contact:
+                      unawaited(_addContact(record));
+                    case _HistoryAction.closeRecording:
+                      setState(() => _recording = null);
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: _HistoryAction.details,
+                    child: Text('通话详情'),
+                  ),
+                  if (peer.isNotEmpty) ...[
+                    const PopupMenuItem(
+                      value: _HistoryAction.contact,
+                      child: Text('添加到电话本'),
+                    ),
+                    const PopupMenuItem(
+                      value: _HistoryAction.dial,
+                      child: Text('填入拨号盘'),
+                    ),
+                  ],
+                  if (active)
+                    const PopupMenuItem(
+                      value: _HistoryAction.closeRecording,
+                      child: Text('关闭录音播放器'),
+                    ),
+                ],
               ),
-            Divider(height: 1, color: colors.outlineVariant),
-          ],
-        );
-      },
-    ),
-  );
+            ],
+          ),
+        ),
+        if (active)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 46, bottom: 12),
+            child: RecordingPlayer(
+              key: ValueKey(record.recordingName),
+              api: widget.api,
+              record: record,
+            ),
+          ),
+        Divider(height: 1, color: colors.outlineVariant),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _filters.query.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 17),
+      child: Column(
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              onPressed: _showFilters,
+              icon: const Icon(Icons.filter_list),
+              label: Text(filtered ? '筛选（已应用）' : '筛选'),
+            ),
+          ),
+          Expanded(
+            child: AsyncList<_HistoryEntry>(
+              key: ValueKey(_revision),
+              load: _load,
+              empty: filtered ? '没有符合条件的通话' : '暂无通话记录',
+              onRefresh: () => setState(() => _recording = null),
+              item: _historyItem,
+            ),
+          ),
+          if (_page > 0 || _hasMore)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: '上一页',
+                  icon: const Icon(Icons.chevron_left),
+                  onPressed: _page == 0
+                      ? null
+                      : () => setState(() => _changePage(_page - 1)),
+                ),
+                Text('第 ${_page + 1} 页'),
+                IconButton(
+                  tooltip: '下一页',
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: _hasMore
+                      ? () => setState(() => _changePage(_page + 1))
+                      : null,
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _HistoryRow extends StatelessWidget {
-  const _HistoryRow({required this.record, required this.trailing});
+  const _HistoryRow({
+    required this.record,
+    required this.onNumberTap,
+    required this.trailing,
+  });
 
   final PhoneCall record;
+  final VoidCallback? onNumberTap;
   final Widget trailing;
 
   @override
@@ -1075,8 +1253,9 @@ class _HistoryRow extends StatelessWidget {
     final colors = theme.colorScheme;
     final inbound = record.direction == 'inbound';
     final status = callResultLabel(record);
-    final missed = inbound && status == '未接听';
-    final failed = missed || status == '呼叫失败' || status == '通话中断';
+    final busy = hasBusyCallResult(record);
+    final missed = inbound && (record.status == 'missed' || busy);
+    final failed = missed || busy || status == '呼叫失败' || status == '通话中断';
     final duration = record.durationSeconds;
     final started = record.startedAt?.toLocal();
     final dateTime = started == null
@@ -1116,51 +1295,65 @@ class _HistoryRow extends StatelessWidget {
               ),
               const SizedBox(width: 11),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      record.peer.isEmpty ? '未知号码' : record.peer,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text.rich(
-                      TextSpan(
-                        style: secondary,
+                child: Semantics(
+                  button: onNumberTap != null,
+                  hint: onNumberTap == null ? null : '填入拨号盘',
+                  child: InkWell(
+                    onTap: onNumberTap,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (direction.isNotEmpty && !missed)
-                            TextSpan(text: '$direction · '),
-                          TextSpan(
-                            text: missed
-                                ? '未接来电'
-                                : inbound &&
-                                      status == '已结束' &&
-                                      record.answeredAt != null
-                                ? '已接听'
-                                : status,
-                            style: failed
-                                ? TextStyle(color: colors.error)
-                                : null,
-                          ),
-                          if (record.answeredAt != null &&
-                              duration != null &&
-                              duration >= 0)
-                            TextSpan(
-                              text:
-                                  ' · ${_twoDigits(duration ~/ 60)}:${_twoDigits(duration % 60)}',
+                          Text(
+                            record.peer.trim().isEmpty ? '未知号码' : record.peer,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: onNumberTap == null
+                                  ? null
+                                  : colors.primary,
+                              fontWeight: FontWeight.w600,
                             ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text.rich(
+                            TextSpan(
+                              style: secondary,
+                              children: [
+                                if (direction.isNotEmpty && !missed)
+                                  TextSpan(text: '$direction · '),
+                                TextSpan(
+                                  text: missed && !busy
+                                      ? '未接来电'
+                                      : inbound &&
+                                            status == '已结束' &&
+                                            record.answeredAt != null
+                                      ? '已接听'
+                                      : status,
+                                  style: failed
+                                      ? TextStyle(color: colors.error)
+                                      : null,
+                                ),
+                                if (record.answeredAt != null &&
+                                    duration != null &&
+                                    duration >= 0)
+                                  TextSpan(
+                                    text:
+                                        ' · ${_twoDigits(duration ~/ 60)}:${_twoDigits(duration % 60)}',
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (record.recordingName.isEmpty &&
+                              record.recordingError.isNotEmpty)
+                            Text('录音不可用', style: secondary),
+                          if (compact && time != null) time,
                         ],
                       ),
                     ),
-                    if (record.recordingName.isEmpty &&
-                        record.recordingError.isNotEmpty)
-                      Text('录音不可用', style: secondary),
-                    if (compact && time != null) time,
-                  ],
+                  ),
                 ),
               ),
               if (!compact && time != null)

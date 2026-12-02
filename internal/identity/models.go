@@ -15,6 +15,20 @@ func (r Role) Valid() bool {
 
 type Permission string
 
+type SessionClient string
+
+const (
+	SessionWeb SessionClient = "web"
+	SessionApp SessionClient = "app"
+)
+
+type EnterpriseRole string
+
+const (
+	EnterpriseAdmin    EnterpriseRole = "admin"
+	EnterpriseEmployee EnterpriseRole = "employee"
+)
+
 const (
 	PermissionUsersRead  Permission = "users:read"
 	PermissionUsersWrite Permission = "users:write"
@@ -24,11 +38,14 @@ const (
 // contexts. Authorization is derived from the current database user on every
 // request; callers cannot supply any of these fields.
 type Principal struct {
-	UserID         string `json:"user_id"`
-	Username       string `json:"username"`
-	Role           Role   `json:"role"`
-	SessionID      string `json:"session_id"`
-	SessionVersion uint64 `json:"session_version"`
+	UserID         string         `json:"user_id"`
+	Username       string         `json:"username"`
+	Role           Role           `json:"role"`
+	SessionID      string         `json:"session_id"`
+	SessionVersion uint64         `json:"session_version"`
+	Client         SessionClient  `json:"client_type"`
+	EnterpriseID   string         `json:"enterprise_id,omitempty"`
+	EnterpriseRole EnterpriseRole `json:"enterprise_role,omitempty"`
 }
 
 func (p Principal) HasRole(roles ...Role) bool {
@@ -50,42 +67,48 @@ func (p Principal) HasPermission(permission Permission) bool {
 // User is an application account. UsernameNormalized is the unique login key;
 // Username remains the user-facing spelling.
 type User struct {
-	ID                 string     `gorm:"type:text;primaryKey" json:"id"`
-	Username           string     `gorm:"type:text;not null" json:"username"`
-	UsernameNormalized string     `gorm:"type:text;not null;uniqueIndex:idx_users_username_normalized" json:"-"`
-	PasswordHash       string     `gorm:"type:text;not null" json:"-"`
-	Role               Role       `gorm:"type:text;not null;index" json:"role"`
-	DisabledAt         *time.Time `gorm:"index" json:"-"`
-	SessionVersion     uint64     `gorm:"not null;default:1" json:"session_version"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ID                 string         `gorm:"type:text;primaryKey" json:"id"`
+	Username           string         `gorm:"type:text;not null" json:"username"`
+	UsernameNormalized string         `gorm:"type:text;not null;uniqueIndex:idx_users_username_normalized" json:"-"`
+	PasswordHash       string         `gorm:"type:text;not null" json:"-"`
+	Role               Role           `gorm:"type:text;not null;index" json:"role"`
+	EnterpriseID       string         `gorm:"not null;default:'';index" json:"enterprise_id"`
+	EnterpriseRole     EnterpriseRole `gorm:"not null;default:''" json:"enterprise_role"`
+	CountryRouting     bool           `gorm:"not null;default:false" json:"-"`
+	DisabledAt         *time.Time     `gorm:"index" json:"-"`
+	SessionVersion     uint64         `gorm:"not null;default:1" json:"session_version"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
 func (User) TableName() string { return "users" }
 
 type WebSession struct {
-	ID             string     `gorm:"type:text;primaryKey" json:"id"`
-	UserID         string     `gorm:"type:text;not null;index" json:"user_id"`
-	TokenDigest    string     `gorm:"type:text;not null;uniqueIndex:idx_web_sessions_token_digest" json:"-"`
-	SessionVersion uint64     `gorm:"not null" json:"session_version"`
-	ExpiresAt      time.Time  `gorm:"not null;index" json:"expires_at"`
-	RevokedAt      *time.Time `gorm:"index" json:"revoked_at,omitempty"`
-	LastSeenAt     time.Time  `gorm:"not null" json:"last_seen_at"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	User           User       `gorm:"foreignKey:UserID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
+	ID             string        `gorm:"type:text;primaryKey" json:"id"`
+	UserID         string        `gorm:"type:text;not null;index" json:"user_id"`
+	Client         SessionClient `gorm:"column:client_type;not null;default:web" json:"client_type"`
+	TokenDigest    string        `gorm:"type:text;not null;uniqueIndex:idx_web_sessions_token_digest" json:"-"`
+	SessionVersion uint64        `gorm:"not null" json:"session_version"`
+	ExpiresAt      time.Time     `gorm:"not null;index" json:"expires_at"`
+	RevokedAt      *time.Time    `gorm:"index" json:"revoked_at,omitempty"`
+	LastSeenAt     time.Time     `gorm:"not null" json:"last_seen_at"`
+	CreatedAt      time.Time     `json:"created_at"`
+	UpdatedAt      time.Time     `json:"updated_at"`
+	User           User          `gorm:"foreignKey:UserID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
 }
 
 func (WebSession) TableName() string { return "web_sessions" }
 
 type UserView struct {
-	ID             string    `json:"id"`
-	Username       string    `json:"username"`
-	Role           Role      `json:"role"`
-	Disabled       bool      `json:"disabled"`
-	SessionVersion uint64    `json:"session_version"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string         `json:"id"`
+	Username       string         `json:"username"`
+	Role           Role           `json:"role"`
+	EnterpriseID   string         `json:"enterprise_id,omitempty"`
+	EnterpriseRole EnterpriseRole `json:"enterprise_role,omitempty"`
+	Disabled       bool           `json:"disabled"`
+	SessionVersion uint64         `json:"session_version"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 func ViewUser(user User) UserView {
@@ -93,6 +116,8 @@ func ViewUser(user User) UserView {
 		ID:             user.ID,
 		Username:       user.Username,
 		Role:           user.Role,
+		EnterpriseID:   user.EnterpriseID,
+		EnterpriseRole: user.EnterpriseRole,
 		Disabled:       user.DisabledAt != nil,
 		SessionVersion: user.SessionVersion,
 		CreatedAt:      user.CreatedAt,
@@ -101,11 +126,12 @@ func ViewUser(user User) UserView {
 }
 
 type SessionView struct {
-	ID        string    `json:"id"`
-	ExpiresAt time.Time `json:"expires_at"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string        `json:"id"`
+	Client    SessionClient `json:"client_type"`
+	ExpiresAt time.Time     `json:"expires_at"`
+	CreatedAt time.Time     `json:"created_at"`
 }
 
 func ViewSession(session WebSession) SessionView {
-	return SessionView{ID: session.ID, ExpiresAt: session.ExpiresAt, CreatedAt: session.CreatedAt}
+	return SessionView{ID: session.ID, Client: session.Client, ExpiresAt: session.ExpiresAt, CreatedAt: session.CreatedAt}
 }

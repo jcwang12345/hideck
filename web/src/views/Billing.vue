@@ -4,16 +4,22 @@ import { ElMessage } from 'element-plus'
 import ResourceEditorDrawer from '../components/resources/ResourceEditorDrawer.vue'
 import PricingFields from '../components/billing/PricingFields.vue'
 import UserPlanDrawer from '../components/billing/UserPlanDrawer.vue'
-import { billingService, billingToday, cny, newPricing, type BillingInvoice, type BillingPlan, type SubscriptionStatement } from '../services/billing'
+import { billingService, billingDateTime, billingToday, cny, newPricing, type BillingInvoice, type BillingPlan, type CardBillingInvoice, type SubscriptionStatement } from '../services/billing'
 import { adminResourcesService } from '../services/admin-resources'
 import { toAppError } from '../services/http'
 import { shiftBillingDay } from '../utils/billingPeriod'
+import { maskIdentifier } from '../utils/resourcePresentation'
+import { formatDuration } from '../utils/phone'
 import { useResourceDeletion } from '../composables/useResourceDeletion'
 import type { ManagedUserResource } from '../types/admin-resources'
 
 const tab = ref('plans')
 const plans = ref<BillingPlan[]>([])
 const invoices = ref<BillingInvoice[]>([])
+const cardInvoices = ref<CardBillingInvoice[]>([])
+const invoiceGroup = ref<'user' | 'card'>('user')
+const displayedInvoices = computed(() => invoiceGroup.value === 'card' ? cardInvoices.value : invoices.value)
+const connectedTotal = computed(() => displayedInvoices.value.reduce((sum, invoice) => sum + invoice.connected_seconds, 0))
 const subscriptionRows = ref<SubscriptionStatement[]>([])
 const users = ref<ManagedUserResource[]>([])
 const month = ref(billingToday().slice(0, 7))
@@ -47,7 +53,7 @@ const subscriptionStatus = {
 let revision = 0
 
 onMounted(() => void refresh())
-watch([tab, month, filterUser], () => void refresh())
+watch([tab, month, filterUser, invoiceGroup], () => void refresh())
 
 async function refresh() {
   const current = ++revision
@@ -65,8 +71,13 @@ async function refresh() {
         subscriptionRows.value = records
       }
     } else if (month.value) {
-      const result = await billingService.invoices(month.value, filterUser.value)
-      if (revision === current) invoices.value = result
+      if (invoiceGroup.value === 'card') {
+        const result = await billingService.cardInvoices(month.value, filterUser.value)
+        if (revision === current) cardInvoices.value = result
+      } else {
+        const result = await billingService.invoices(month.value, filterUser.value)
+        if (revision === current) invoices.value = result
+      }
     }
   } catch (err) {
     if (revision === current) error.value = toAppError(err).message
@@ -117,11 +128,12 @@ function deleteSubscription(row: SubscriptionStatement) {
 
 async function exportInvoices() {
   try {
-    const file = await billingService.exportInvoices(month.value, filterUser.value)
+    const group = invoiceGroup.value
+    const file = await billingService.exportInvoices(month.value, filterUser.value, group)
     const url = URL.createObjectURL(file)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `sky-card-账单-${month.value}.csv`
+    anchor.download = `sky-card-${group === 'card' ? '按卡账单' : '用户账单'}-${month.value}.csv`
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 0)
   } catch (err) {
@@ -147,7 +159,7 @@ async function exportInvoices() {
             <template #default="{ row }">{{ row.terms.name }} · v{{ row.version }}</template>
           </el-table-column>
           <el-table-column label="月费" min-width="135">
-            <template #default="{ row }">{{ cny(row.terms.pricing.monthly_cents) }}/{{ row.terms.pricing.monthly_basis === 'number' ? '号' : '用户' }}</template>
+            <template #default="{ row }">{{ cny(row.terms.pricing.monthly_cents) }}/账号</template>
           </el-table-column>
           <el-table-column label="通话费" min-width="118">
             <template #default="{ row }">{{ cny(row.terms.pricing.minute_cents) }}/分钟</template>
@@ -204,7 +216,7 @@ async function exportInvoices() {
                     <small v-if="row.ends_on && row.status !== 'cancelled'">{{ shiftBillingDay(row.ends_on, -1) }} 最后有效</small>
                   </td>
                   <td data-label="套餐资费" role="cell">
-                    <span>{{ cny(row.pricing.monthly_cents) }}/{{ row.pricing.monthly_basis === 'number' ? '号' : '用户' }}/月</span>
+                    <span>{{ cny(row.pricing.monthly_cents) }}/账号/月</span>
                     <small>{{ cny(row.pricing.minute_cents) }}/分钟</small>
                   </td>
                   <td data-label="账期费用" role="cell"><span>月费 {{ cny(row.monthly_cents) }}</span><small>通话 {{ cny(row.usage_cents) }}</small></td>
@@ -225,6 +237,10 @@ async function exportInvoices() {
       </el-tab-pane>
       <el-tab-pane name="invoices" label="月度账单">
         <div class="page-actions">
+          <el-radio-group v-model="invoiceGroup" aria-label="账单统计方式">
+            <el-radio-button value="user">按用户</el-radio-button>
+            <el-radio-button value="card">按卡</el-radio-button>
+          </el-radio-group>
           <el-date-picker v-model="month" type="month" value-format="YYYY-MM" :clearable="false" />
           <el-select v-model="filterUser" clearable filterable placeholder="全部用户" class="user-picker" @visible-change="(open: boolean) => {
             if (open && !users.length) void adminResourcesService.users().then(value => { users = value }).catch(err => { error = toAppError(err).message })
@@ -232,30 +248,64 @@ async function exportInvoices() {
             <el-option v-for="user in users" :key="user.id" :value="user.id" :label="user.username" />
           </el-select>
           <el-button :loading="loading" @click="refresh">刷新</el-button>
-          <el-button :disabled="!month || !invoices.length" @click="exportInvoices">导出账单</el-button>
+          <el-button :disabled="loading || !month || !displayedInvoices.length" @click="exportInvoices">导出账单</el-button>
+          <p v-if="!loading && !error && displayedInvoices.length" class="invoice-duration">
+            接通时长合计 <strong>{{ formatDuration(connectedTotal) }}</strong>
+          </p>
         </div>
-        <el-table :data="invoices" v-loading="loading" row-key="user_id">
+        <el-table :key="invoiceGroup" :data="displayedInvoices" v-loading="loading" :row-key="invoiceGroup === 'card' ? 'key' : 'user_id'">
           <el-table-column type="expand">
             <template #default="{ row }">
               <section class="invoice-detail">
-                <strong>月费明细</strong>
-                <p v-for="fee in row.fees" :key="fee.starts_on">
-                  {{ fee.plan_name }} · {{ fee.starts_on }} 至 {{ fee.ends_on }}（结束日不计） · {{ fee.quantity }} 份 · {{ cny(fee.fee_cents) }}
-                </p>
+                <template v-if="row.fees.length">
+                  <strong>账号月费明细</strong>
+                  <p v-for="(fee, index) in row.fees" :key="index">
+                    <template v-if="invoiceGroup === 'card'">{{ fee.username }} · </template>
+                    {{ fee.plan_name }} · {{ fee.starts_on }} 至 {{ fee.ends_on }}（结束日不计） · {{ cny(fee.fee_cents) }}
+                  </p>
+                </template>
                 <strong>通话明细</strong>
                 <el-table :data="row.calls" size="small" row-key="call_id" empty-text="暂无计费通话">
+                  <el-table-column label="开始时间（北京时间）" min-width="169">
+                    <template #default="{ row: call }">{{ billingDateTime(call.started_at) }}</template>
+                  </el-table-column>
+                  <el-table-column v-if="invoiceGroup === 'card'" prop="username" label="用户" min-width="100" />
                   <el-table-column prop="plan_name" label="套餐" min-width="120" />
                   <el-table-column prop="source_number" label="主叫" min-width="130" />
                   <el-table-column prop="peer" label="被叫" min-width="130" />
                   <el-table-column prop="call_id" label="通话标识" min-width="160" show-overflow-tooltip />
+                  <el-table-column label="接通时长" min-width="96">
+                    <template #default="{ row: call }">{{ formatDuration(call.connected_seconds) }}</template>
+                  </el-table-column>
                   <el-table-column prop="billed_seconds" label="计费秒数" width="92" />
                   <el-table-column label="费用" width="100"><template #default="{ row: call }">{{ cny(call.charge_cents) }}</template></el-table-column>
                 </el-table>
               </section>
             </template>
           </el-table-column>
-          <el-table-column prop="username" label="用户" min-width="120" />
-          <el-table-column label="月费" min-width="110"><template #default="{ row }">{{ cny(row.monthly_cents) }}</template></el-table-column>
+          <el-table-column v-if="invoiceGroup === 'card'" label="卡 / 设备" min-width="170">
+            <template #default="{ row }">
+              <div v-if="row.card_id">
+                <strong>{{ row.device_id || '卡 ' + maskIdentifier(row.card_id) }}</strong>
+                <div v-if="row.device_id">卡 {{ maskIdentifier(row.card_id) }}</div>
+              </div>
+              <span v-else>{{ row.key === 'user-fee' ? '账号月费' : '卡归属待确认' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column v-else prop="username" label="用户" min-width="120" />
+          <template v-if="invoiceGroup === 'card'">
+            <el-table-column label="主叫号码" min-width="160">
+              <template #default="{ row }">{{ row.numbers.join('、') || '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="call_count" label="外呼记录" min-width="90" />
+          </template>
+          <el-table-column label="接通时长" min-width="96">
+            <template #default="{ row }">{{ formatDuration(row.connected_seconds) }}</template>
+          </el-table-column>
+          <el-table-column v-if="invoiceGroup === 'card'" prop="billed_seconds" label="计费秒数" min-width="90" />
+          <el-table-column label="账号月费" min-width="110">
+            <template #default="{ row }">{{ invoiceGroup === 'card' && row.key !== 'user-fee' ? '—' : cny(row.monthly_cents) }}</template>
+          </el-table-column>
           <el-table-column label="通话费" min-width="110"><template #default="{ row }">{{ cny(row.usage_cents) }}</template></el-table-column>
           <el-table-column label="合计" min-width="110"><template #default="{ row }">{{ cny(row.total_cents) }}</template></el-table-column>
         </el-table>
@@ -302,6 +352,8 @@ async function exportInvoices() {
 .subscription-empty { margin: 0; padding: 24px; color: var(--ui-text-muted); text-align: center; }
 .invoice-detail { padding: 12px; }
 .invoice-detail p { margin: 6px 0 12px; }
+.invoice-duration { display: flex; align-items: center; gap: 6px; margin: 0; padding: 0 4px; color: var(--ui-text-muted); font-size: var(--ui-font-body-sm); }
+.invoice-duration strong { color: var(--ui-text); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 680px) {
   .subscription-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -42,6 +42,12 @@ type CallNumberDaily struct {
 	Zone   string `mapstructure:"timezone"`
 }
 
+const (
+	DefaultCallNumberDailyLimit = 100
+	MaxCallNumberDailyLimit     = 100000
+	defaultCallNumberDailyZone  = "Asia/Shanghai"
+)
+
 type SMSQuietHours struct {
 	Zone      string `mapstructure:"timezone"`
 	StartHour int    `mapstructure:"start_hour"`

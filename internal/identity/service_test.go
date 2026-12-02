@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +177,138 @@ func TestSessionVersionRevokesExistingSessions(t *testing.T) {
 	if _, err := service.Login(ctx, "member", "ReplacementPassword9!"); err != nil {
 		t.Fatalf("replacement password login: %v", err)
 	}
+}
+
+func TestConcurrentLoginsLeaveOnlyOneValidSession(t *testing.T) {
+	service, database, _ := newTestService(t)
+	sqlDB, err := database.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	ctx := t.Context()
+	const password = "MemberPassword9!"
+	user, err := service.CreateUser(ctx, "one-session", password, RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := service.CreateUser(ctx, "independent", password, RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := service.Login(ctx, other.Username, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const attempts = 6
+	var group sync.WaitGroup
+	var logins [attempts]LoginResult
+	var loginErrors [attempts]error
+	start := make(chan struct{})
+	for i := range attempts {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			logins[i], loginErrors[i] = service.Login(ctx, user.Username, password)
+		}()
+	}
+	close(start)
+	group.Wait()
+	valid := 0
+	for i, result := range logins {
+		if loginErrors[i] != nil {
+			t.Fatalf("login %d: %v", i, loginErrors[i])
+		}
+		if _, _, err := service.Authenticate(ctx, result.Token); err == nil {
+			valid++
+		} else if !errors.Is(err, ErrUnauthorized) {
+			t.Fatal(err)
+		}
+	}
+	if valid != 1 {
+		t.Fatalf("valid sessions = %d, want 1", valid)
+	}
+	if _, _, err := service.Authenticate(ctx, admin.Token); err != nil {
+		t.Fatalf("login for a different account revoked the admin session: %v", err)
+	}
+}
+
+func TestMigrationKeepsLatestExistingSession(t *testing.T) {
+	service, database, now := newTestService(t)
+	ctx := t.Context()
+	user, err := service.CreateUser(ctx, "migrated", "MemberPassword9!", RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Exec("DROP INDEX idx_web_sessions_active_client").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"old", "new"} {
+		if err := database.Create(&WebSession{ID: id, UserID: user.ID, TokenDigest: tokenDigest(id),
+			SessionVersion: user.SessionVersion, CreatedAt: *now, ExpiresAt: now.Add(time.Hour)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(database); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(database); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.Authenticate(ctx, "old"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("older session authentication = %v", err)
+	}
+	if _, _, err := service.Authenticate(ctx, "new"); err != nil {
+		t.Fatalf("newest session authentication = %v", err)
+	}
+}
+
+func TestWebAndAppSessionsReplaceOnlyTheSameClient(t *testing.T) {
+	service, database, _ := newTestService(t)
+	const password = "MemberPassword9!"
+	ctx := t.Context()
+	user, err := service.CreateUser(ctx, "two-clients", password, RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func(client SessionClient) string {
+		t.Helper()
+		result, err := service.LoginForClient(ctx, user.Username, password, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Token
+	}
+	check := func(token string, client SessionClient, valid bool) {
+		t.Helper()
+		principal, session, err := service.Authenticate(ctx, token)
+		if valid && (err != nil || principal.Client != client || session.Client != client) {
+			t.Fatalf("%s session: %v", client, err)
+		}
+		if !valid && !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("revoked %s session: %v", client, err)
+		}
+	}
+	web1, app1 := login(SessionWeb), login(SessionApp)
+	check(web1, SessionWeb, true)
+	check(app1, SessionApp, true)
+	web2 := login(SessionWeb)
+	check(web1, SessionWeb, false)
+	check(app1, SessionApp, true)
+	app2 := login(SessionApp)
+	check(app1, SessionApp, false)
+	check(web2, SessionWeb, true)
+	if err := Migrate(database); err != nil {
+		t.Fatal(err)
+	}
+	check(app2, SessionApp, true)
+	check(web2, SessionWeb, true)
+	if err := service.RevokeUserSessions(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(app2, SessionApp, false)
+	check(web2, SessionWeb, false)
 }
 
 func TestLastEnabledAdminCannotBeDisabledDemotedOrDeleted(t *testing.T) {

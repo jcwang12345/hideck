@@ -75,6 +75,13 @@ func DeleteArchivedRecordsTx(tx *gorm.DB, request ArchiveDeleteRequest) error {
 		}
 	}
 	if len(request.CallIDs) > 0 {
+		var callIDs []string
+		if err := tx.Model(&VoiceCallRecord{}).Where("id IN ?", request.CallIDs).Pluck("call_id", &callIDs).Error; err != nil {
+			return err
+		}
+		if err := deleteCallQuality(tx, callIDs); err != nil {
+			return err
+		}
 		if err := tx.Where("id IN ?", request.CallIDs).Delete(&VoiceCallRecord{}).Error; err != nil {
 			return err
 		}

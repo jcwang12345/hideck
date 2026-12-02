@@ -28,6 +28,11 @@ export type SystemSettings = {
 	openwrt_dynamic_interfaces: boolean
 }
 
+export type OutboundCallLimitSettings = {
+  per_day: number
+  timezone: string
+}
+
 export type ArchiveStatus = {
   running: boolean
   last_started_at?: string
@@ -352,6 +357,18 @@ export const systemService = {
     return callService(async () => {
       await api.put('/settings/system', payload)
       return true
+    })
+  },
+  getOutboundCallLimit() {
+    return callService(async () => {
+      const res = await api.get<OutboundCallLimitSettings>('/settings/system/outbound-call-limit')
+      return res.data
+    })
+  },
+  saveOutboundCallLimit(perDay: number) {
+    return callService(async () => {
+      const res = await api.put<OutboundCallLimitSettings>('/settings/system/outbound-call-limit', { per_day: perDay })
+      return res.data
     })
   },
   getArchiveSettings() {

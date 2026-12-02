@@ -33,13 +33,18 @@ func GetPhoneNumberForSMSIdentity(identity SMSIdentity) (string, error) {
 	if phone, err := getCardPolicyPhoneOverride(iccid); err != nil || phone != "" {
 		return phone, err
 	}
-	if phone, err := getSIMSubscriptionPhoneNumberByICCID(iccid); err != nil || phone != "" {
-		return phone, err
-	}
-	if phone, err := getPendingPhoneNumberByICCID(iccid); err != nil || phone != "" {
+	if phone, err := GetLearnedPhoneNumberByICCID(iccid); err != nil || phone != "" {
 		return phone, err
 	}
 	return getMatchingIMSIPhoneNumber(strings.TrimSpace(identity.IMSI), iccid)
+}
+
+func GetLearnedPhoneNumberByICCID(iccid string) (string, error) {
+	iccid = CanonicalICCID(iccid)
+	if phone, err := getSIMSubscriptionPhoneNumberByICCID(iccid); err != nil || phone != "" {
+		return phone, err
+	}
+	return getPendingPhoneNumberByICCID(iccid)
 }
 
 func getMatchingIMSIPhoneNumber(imsi, capturedICCID string) (string, error) {

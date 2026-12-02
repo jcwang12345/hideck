@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ResourceCollectionView, { type ResourceColumn, type ResourceRow } from '../components/resources/ResourceCollectionView.vue'
 import ResourceEditorDrawer from '../components/resources/ResourceEditorDrawer.vue'
@@ -40,6 +40,16 @@ const busy = ref(false)
 const formError = ref('')
 const selectedPoolID = ref('')
 const selectedNumberID = ref('')
+let inventoryTimer: ReturnType<typeof window.setInterval>
+
+onMounted(() => {
+  inventoryTimer = window.setInterval(() => {
+    if (!document.hidden && !busy.value && !poolDrawerOpen.value && !numberDrawerOpen.value && !numbersState.loading.value) {
+      void numbersState.load()
+    }
+  }, 30_000)
+})
+onUnmounted(() => window.clearInterval(inventoryTimer))
 
 const poolDraft = reactive({
   name: '',
@@ -109,6 +119,7 @@ const deviceNumberLabels = {
   switching: '档案切换中',
   offline: '设备离线',
   unknown: '状态待确认',
+  number_changed: '号码已更换',
   unverified: '号码未核验'
 } as const
 
@@ -135,7 +146,9 @@ const poolChoices = computed<PoolChoice[]>(() => {
     .filter(number => number.device_verified || previouslySelected.has(number.id))
     .map(number => ({
       id: number.id,
-      label: deviceNumberOptions.value.find(option => option.profileID === number.subscription_profile_id)?.label || numberLabel(number),
+      label: deviceNumberOptions.value.find(option =>
+        option.profileID === number.subscription_profile_id && option.e164 === number.e164
+      )?.label || numberLabel(number),
       deviceHint: number.device_status === 'current' ? undefined : numberStatus(number).label
     }))
   for (const option of importableDeviceNumbers.value) {

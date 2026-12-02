@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { api } from '../stores/auth'
+import { api, sessionAuthorization } from '../stores/auth'
 
 export type EventStreamOptions<T> = {
   path: string
@@ -44,7 +44,7 @@ export function useEventStream<T>(options: EventStreamOptions<T>) {
     disconnect()
     if (paused.value) return
 
-    const token = localStorage.getItem('token') || ''
+    const authorization = sessionAuthorization()
     const controller = new AbortController()
     abortCtrl.value = controller
 
@@ -52,7 +52,7 @@ export function useEventStream<T>(options: EventStreamOptions<T>) {
       const res = await fetch(buildUrl(), {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...(authorization ? { Authorization: authorization } : {}),
           Accept: 'text/event-stream',
           ...(lastEventId.value ? { 'Last-Event-ID': lastEventId.value } : {})
         },

@@ -27,19 +27,12 @@ func (s *Service) Capture(ctx context.Context, userID, poolID, numberID, request
 		if !manual {
 			return ErrForbidden
 		}
-		owners := make(map[string]string)
-		if err := readExclusiveOwners(tx, []string{numberID}, day, owners); err != nil {
-			return err
-		}
-		if owner := owners[numberID]; owner != "" && owner != userID {
-			return ErrForbidden
-		}
 		sub := access.Subscription
 		for _, line := range sub.Lines {
 			if line.NumberID == numberID && line.PoolID == poolID {
 				return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&CallCharge{
 					RequestID: requestID, UserID: userID, Username: sub.Username, SubscriptionID: sub.ID,
-					PlanName: sub.PlanName, NumberID: numberID, SourceNumber: line.Number,
+					PlanName: sub.PlanName, NumberID: numberID, SourceNumber: line.Number, CardID: line.CardID,
 					MinuteCents: sub.Pricing.MinuteCents, Rounding: sub.Pricing.Rounding, Month: day[:7],
 				}).Error
 			}
@@ -69,9 +62,17 @@ func (s *Service) Finalize(ctx context.Context, record phone.CallRecord) error {
 	if record.AnsweredAt != nil {
 		month = record.AnsweredAt.In(s.zone).Format("2006-01")
 	}
+	cardID := record.CardID
+	if cardID == "" {
+		cardID = charge.CardID
+	}
+	var startedAt *time.Time
+	if !record.StartedAt.IsZero() {
+		startedAt = &record.StartedAt
+	}
 	return s.db.WithContext(ctx).Model(&charge).Where("ended_at IS NULL").Updates(map[string]any{
-		"call_id": record.CallID, "peer": record.Peer, "answered_at": record.AnsweredAt, "ended_at": record.EndedAt,
-		"month": month, "connected_seconds": seconds, "billed_seconds": billed, "charge_cents": price,
+		"call_id": record.CallID, "peer": record.Peer, "started_at": startedAt, "answered_at": record.AnsweredAt, "ended_at": record.EndedAt,
+		"month": month, "connected_seconds": seconds, "billed_seconds": billed, "charge_cents": price, "card_id": cardID,
 	}).Error
 }
 
@@ -126,60 +127,92 @@ func (s *Service) Charges(ctx context.Context, ids []string) (map[string]CallCha
 	return charges, nil
 }
 
-func (s *Service) Invoices(ctx context.Context, month, userID string) ([]Invoice, error) {
+type monthlyLedger struct {
+	month     string
+	contracts []Subscription
+	fees      map[string]Fee
+	usage     []CallCharge
+}
+
+func (s *Service) loadMonthlyLedger(ctx context.Context, month, userID string) (monthlyLedger, error) {
+	return s.scopedMonthlyLedger(ctx, month, userID, "", "")
+}
+
+func (s *Service) scopedMonthlyLedger(ctx context.Context, month, userID, enterpriseID, managerID string) (monthlyLedger, error) {
 	start, err := s.billingMonth(month)
 	if err != nil {
-		return nil, err
+		return monthlyLedger{}, err
 	}
-	month = start.Format("2006-01")
+	ledger := monthlyLedger{month: start.Format("2006-01")}
 	if err := s.Reconcile(ctx); err != nil {
-		return nil, err
+		return monthlyLedger{}, err
 	}
 	end := start.AddDate(0, 1, 0)
 	first, next := start.Format(dayLayout), end.Format(dayLayout)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		subs := tx.Preload("Lines").Where("starts_on < ? AND (ends_on = '' OR (ends_on > ? AND ends_on > starts_on))", next, first)
+		calls := tx.Where("month = ? AND ended_at IS NOT NULL", ledger.month)
+		if userID != "" {
+			subs = subs.Where("user_id = ?", userID)
+			calls = calls.Where("user_id = ?", userID)
+		}
+		if enterpriseID != "" {
+			members := tx.Table("users").Select("id").Where("enterprise_id = ? AND role = 'member'", enterpriseID).
+				Where("EXISTS (SELECT 1 FROM users AS manager WHERE manager.id = ? AND manager.enterprise_id = ? AND manager.enterprise_role = 'admin' AND manager.disabled_at IS NULL)", managerID, enterpriseID)
+			subs = subs.Where("user_id IN (?)", members)
+			calls = calls.Where("user_id IN (?)", members)
+		}
+		if err := subs.Order("starts_on ASC, id ASC").Find(&ledger.contracts).Error; err != nil {
+			return err
+		}
+		return calls.Order("ended_at, request_id").Find(&ledger.usage).Error
+	})
+	if err != nil {
+		return monthlyLedger{}, err
+	}
+	ledger.fees = monthlySubscriptionFees(ledger.contracts, start, end)
+	return ledger, nil
+}
+
+func (s *Service) Invoices(ctx context.Context, month, userID string) ([]Invoice, error) {
+	return s.scopedInvoices(ctx, month, userID, "", "")
+}
+
+func (s *Service) EnterpriseInvoices(ctx context.Context, month, userID, enterpriseID, managerID string) ([]Invoice, error) {
+	if enterpriseID == "" || managerID == "" {
+		return nil, ErrForbidden
+	}
+	return s.scopedInvoices(ctx, month, userID, enterpriseID, managerID)
+}
+
+func (s *Service) scopedInvoices(ctx context.Context, month, userID, enterpriseID, managerID string) ([]Invoice, error) {
+	ledger, err := s.scopedMonthlyLedger(ctx, month, userID, enterpriseID, managerID)
+	if err != nil {
+		return nil, err
+	}
 	byUser := make(map[string]*Invoice)
 	invoice := func(id, username string) *Invoice {
 		if row := byUser[id]; row != nil {
 			return row
 		}
-		row := &Invoice{Month: month, UserID: id, Username: username, Fees: []Fee{}, Calls: []CallCharge{}}
+		row := &Invoice{Month: ledger.month, UserID: id, Username: username, Fees: []Fee{}, Calls: []CallCharge{}}
 		byUser[id] = row
 		return row
 	}
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		subs := tx.Preload("Lines").Where("starts_on < ? AND (ends_on = '' OR (ends_on > ? AND ends_on > starts_on))", next, first)
-		calls := tx.Where("month = ? AND ended_at IS NOT NULL", month)
-		if userID != "" {
-			subs = subs.Where("user_id = ?", userID)
-			calls = calls.Where("user_id = ?", userID)
+	for _, contract := range ledger.contracts {
+		fee, billed := ledger.fees[contract.ID]
+		if !billed {
+			continue
 		}
-		var contracts []Subscription
-		if err := subs.Order("starts_on ASC, id ASC").Find(&contracts).Error; err != nil {
-			return err
-		}
-		fees := monthlySubscriptionFees(contracts, start, end)
-		for _, contract := range contracts {
-			fee, billed := fees[contract.ID]
-			if !billed {
-				continue
-			}
-			row := invoice(contract.UserID, contract.Username)
-			row.Fees = append(row.Fees, fee)
-			row.MonthlyCents += fee.FeeCents
-		}
-		var usage []CallCharge
-		if err := calls.Order("ended_at, request_id").Find(&usage).Error; err != nil {
-			return err
-		}
-		for _, call := range usage {
-			row := invoice(call.UserID, call.Username)
-			row.Calls = append(row.Calls, call)
-			row.UsageCents += call.ChargeCents
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		row := invoice(contract.UserID, contract.Username)
+		row.Fees = append(row.Fees, fee)
+		row.MonthlyCents += fee.FeeCents
+	}
+	for _, call := range ledger.usage {
+		row := invoice(call.UserID, call.Username)
+		row.Calls = append(row.Calls, call)
+		row.UsageCents += call.ChargeCents
+		row.ConnectedSeconds += call.ConnectedSeconds
 	}
 	items := make([]Invoice, 0, len(byUser))
 	for _, row := range byUser {
@@ -234,11 +267,7 @@ func monthlyFee(contract Subscription, start, end time.Time) Fee {
 	if contract.EndsOn != "" {
 		to = min(to, contract.EndsOn)
 	}
-	quantity := int64(1)
-	if contract.Pricing.MonthlyBasis == PerNumber {
-		quantity = int64(len(contract.Lines))
-	}
-	amount := quantity * contract.Pricing.MonthlyCents
+	amount := contract.Pricing.MonthlyCents
 	if contract.Pricing.Prorate {
 		begin, _ := time.Parse(dayLayout, from)
 		finish, _ := time.Parse(dayLayout, to)
@@ -246,6 +275,6 @@ func monthlyFee(contract Subscription, start, end time.Time) Fee {
 		monthDays := int64(end.Sub(start) / (24 * time.Hour))
 		amount = (amount*days + monthDays/2) / monthDays
 	}
-	return Fee{PlanName: contract.PlanName, StartsOn: from, EndsOn: to, Quantity: quantity,
+	return Fee{PlanName: contract.PlanName, StartsOn: from, EndsOn: to, Quantity: 1,
 		UnitCents: contract.Pricing.MonthlyCents, FeeCents: amount}
 }

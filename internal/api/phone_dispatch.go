@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yibaiba/hideck/internal/billing"
+	"github.com/yibaiba/hideck/internal/calltasks"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/identity"
@@ -23,10 +25,12 @@ import (
 const dispatchPreparationTimeout = 2 * time.Minute
 
 type dispatchCallRequest struct {
-	PoolID   string `json:"pool_id"`
-	NumberID string `json:"number_id"`
-	Callee   string `json:"callee"`
-	MediaID  string `json:"media_id"`
+	PoolID            string `json:"pool_id"`
+	NumberID          string `json:"number_id"`
+	Callee            string `json:"callee"`
+	MediaID           string `json:"media_id"`
+	DestinationRegion string `json:"destination_region"`
+	CallTaskItemID    string `json:"call_task_item_id"`
 }
 
 type dispatchAttemptError struct {
@@ -82,7 +86,17 @@ func (s *Server) handlePhoneDispatchStatus(c *gin.Context) {
 		}
 	}
 	var nextNumberID string
+	var byCountry bool
+	var dialCountries []dialCountryOption
 	if authorized && !admin {
+		byCountry, err = s.billing.CountryRouting(c.Request.Context(), principal.UserID)
+		if err != nil {
+			respondBillingError(c, err)
+			return
+		}
+		if byCountry {
+			dialCountries = dialCountryOptions(access.Subscription.Lines)
+		}
 		candidates, err := s.buildDispatchCandidates(c.Request.Context(), false, pools...)
 		if err == nil {
 			nextNumberID, err = s.dispatcher.NextRoundRobinNumber(c.Request.Context(), principal.UserID, candidates)
@@ -92,7 +106,8 @@ func (s *Server) handlePhoneDispatchStatus(c *gin.Context) {
 			return
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"authorized": authorized, "managed": access.Managed, "lines": lines, "next_number_id": nextNumberID})
+	c.JSON(http.StatusOK, gin.H{"authorized": authorized, "managed": access.Managed, "lines": lines, "next_number_id": nextNumberID,
+		"country_routing": byCountry, "dial_countries": dialCountries})
 }
 
 func (s *Server) handleDispatchCallRequest(c *gin.Context) {
@@ -124,8 +139,19 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	if request.CallTaskItemID != "" {
+		if db.DB == nil {
+			respondCallTaskError(c, gorm.ErrInvalidDB)
+			return
+		}
+		if err := calltasks.CheckDial(ctx, db.DB, principal.UserID, request.CallTaskItemID, request.Callee); err != nil {
+			respondCallTaskError(c, err)
+			return
+		}
+	}
 	automatic := !admin && request.NumberID == ""
 	var poolViews []resourcecatalog.NumberPoolView
+	var countryNumbers []string
 	if admin {
 		pool, err := s.resourceCatalog.GetNumberPool(ctx, request.PoolID, principal.UserID, true)
 		if err != nil {
@@ -163,6 +189,22 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 				return
 			}
 		}
+		byCountry, err := s.billing.CountryRouting(ctx, principal.UserID)
+		if err != nil {
+			respondBillingError(c, err)
+			return
+		}
+		if byCountry {
+			destination, region, err := resolveDialCountry(request.Callee, request.DestinationRegion)
+			if err == nil {
+				countryNumbers, err = authorizedCountryNumbers(access.Subscription.Lines, region, request.NumberID)
+			}
+			if err != nil {
+				respondManagedOutboundError(c, err)
+				return
+			}
+			request.Callee = destination
+		}
 		poolViews = pools
 	}
 
@@ -170,6 +212,13 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 	if err != nil {
 		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
 		return
+	}
+	noResourceCode, noResource := "no_resource", "当前没有可分配的外呼线路"
+	if len(countryNumbers) > 0 {
+		noResourceCode, noResource = "destination_country_unavailable", "该国家或地区暂无可用线路"
+		candidates = slices.DeleteFunc(candidates, func(candidate dispatch.Candidate) bool {
+			return !slices.Contains(countryNumbers, candidate.NumberID)
+		})
 	}
 	if !admin && !automatic {
 		selected := candidates[:0]
@@ -195,7 +244,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 		}
 	}
 	if len(candidates) == 0 {
-		writeDispatchError(c, http.StatusConflict, "no_resource", "当前没有可分配的外呼线路")
+		writeDispatchError(c, http.StatusConflict, noResourceCode, noResource)
 		return
 	}
 
@@ -218,13 +267,17 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 				UserID: principal.UserID, PoolID: request.PoolID, Callee: request.Callee,
 			}, candidates)
 		} else if automatic {
-			reservation, reserveErr = s.dispatcher.ReserveRoundRobin(ctx, principal.UserID, request.Callee, candidates)
+			reservation, reserveErr = s.dispatcher.ReserveRoundRobin(ctx, principal.UserID, request.Callee, candidates, countryNumbers...)
 		} else {
 			reservation, reserveErr = s.dispatcher.ReserveAutomatic(ctx, principal.UserID, request.Callee, candidates)
 		}
 		if reserveErr != nil {
 			if errors.Is(reserveErr, dispatch.ErrNoResource) && numberLimit != nil {
 				respondOutboundLimit(c, numberLimit)
+				return
+			}
+			if errors.Is(reserveErr, dispatch.ErrNoResource) && len(countryNumbers) > 0 {
+				writeDispatchError(c, http.StatusConflict, noResourceCode, noResource)
 				return
 			}
 			writeDispatchReserveError(c, reserveErr)
@@ -276,6 +329,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			MediaID: request.MediaID, Lease: phoneLease(c), PoolID: lease.PoolID,
 			CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
 			SourceNumber: member.Number.E164, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
+			CallTaskItemID: request.CallTaskItemID,
 		})
 		if dialErr != nil && strings.TrimSpace(call.CallID) == "" {
 			if !admin {
@@ -324,7 +378,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 		respondOutboundLimit(c, numberLimit)
 		return
 	}
-	writeDispatchError(c, http.StatusConflict, "no_resource", "当前没有可分配的外呼线路")
+	writeDispatchError(c, http.StatusConflict, noResourceCode, noResource)
 }
 
 func (s *Server) dispatchCandidates(ctx context.Context, pools ...resourcecatalog.NumberPoolView) ([]dispatch.Candidate, error) {

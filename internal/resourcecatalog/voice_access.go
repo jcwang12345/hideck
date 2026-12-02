@@ -25,7 +25,7 @@ type CurrentVoiceResource struct {
 // is authoritative; otherwise the most recently observed active/present
 // profile for the device is selected. numberID can further constrain the
 // number used for a diagnostic call.
-func (s *Service) ResolveCurrentVoiceResource(ctx context.Context, deviceID, iccid, numberID string) (CurrentVoiceResource, error) {
+func (s *Service) ResolveCurrentVoiceResource(ctx context.Context, deviceID, iccid, numberID, detectedNumber string) (CurrentVoiceResource, error) {
 	if s == nil || s.database == nil {
 		return CurrentVoiceResource{}, errors.New("resource catalog database is nil")
 	}
@@ -77,6 +77,9 @@ func (s *Service) ResolveCurrentVoiceResource(ctx context.Context, deviceID, icc
 		Order("updated_at DESC, id ASC")
 	if numberID != "" {
 		numberQuery = numberQuery.Where("id = ?", numberID)
+	}
+	if detectedNumber != "" {
+		numberQuery = numberQuery.Where("e164 = ?", detectedNumber)
 	}
 	if err := numberQuery.First(&number).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

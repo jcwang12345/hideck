@@ -23,6 +23,7 @@ import (
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 	"github.com/yibaiba/hideck/internal/balance"
 	"github.com/yibaiba/hideck/internal/billing"
+	"github.com/yibaiba/hideck/internal/callquality"
 	"github.com/yibaiba/hideck/internal/commandcenter"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/data/repo"
@@ -130,6 +131,10 @@ type Server struct {
 	voiceGW                 *voicehost.Gateway
 	voiceRecordingDirectory string
 	phone                   *phone.Service
+	callQuality             *callquality.Worker
+	callQualityCancel       context.CancelFunc
+	aiVoice                 *aiVoiceWorker
+	callQualityDone         chan struct{}
 	callRegistrationReady   func(context.Context, string) error
 	dispatchProfileSwitch   func(context.Context, string, string, string) error
 	dispatchProfileRestore  func(string, string) error
@@ -470,6 +475,8 @@ func (s *Server) newRouter() *gin.Engine {
 	api.GET("/app-releases/android/latest", s.handleLatestAndroidRelease)
 	api.GET("/app-releases/android/download/:id", s.handleDownloadAndroidAPK)
 	api.HEAD("/app-releases/android/download/:id", s.handleDownloadAndroidAPK)
+	api.POST("/integrations/call-tasks/import", s.importIntegrationCallTasks)
+	s.registerAIVoiceIntegrations(api)
 	s.registerWebsheetRoutes(api)
 
 	// 以下接口需要鉴权
@@ -479,6 +486,10 @@ func (s *Server) newRouter() *gin.Engine {
 	s.registerIdentityAdminRoutes(api.Group("/admin", RequireRole(identity.RoleAdmin)))
 	s.registerResourceRoutes(api)
 	s.registerBillingRoutes(api)
+	s.registerEnterpriseRoutes(api)
+	s.registerCallTaskRoutes(api)
+	s.registerCallQualityRoutes(api)
+	s.registerAIVoiceRoutes(api)
 	api.PUT("/admin/app-releases/android", RequireRole(identity.RoleAdmin), s.handlePublishAndroidRelease)
 	s.registerDispatchRoutes(api)
 	api.Use(s.mbnMutationMiddleware())
@@ -514,6 +525,8 @@ func (s *Server) newRouter() *gin.Engine {
 		api.PUT("/settings/notifications", s.handleUpdateNotificationSettings) // 更新通知设置
 		api.GET("/settings/system", s.handleGetSystemSettings)
 		api.PUT("/settings/system", s.handleUpdateSystemSettings)
+		api.GET("/settings/system/outbound-call-limit", RequireRole(identity.RoleAdmin), s.handleGetOutboundCallLimit)
+		api.PUT("/settings/system/outbound-call-limit", RequireRole(identity.RoleAdmin), s.handleUpdateOutboundCallLimit)
 		api.GET("/settings/archive", s.handleGetArchiveSettings)
 		api.PUT("/settings/archive", s.handleUpdateArchiveSettings)
 		api.POST("/settings/archive/test", s.handleTestArchiveSettings)
@@ -665,6 +678,17 @@ func isCommandEventStreamPath(path string) bool {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.aiVoice != nil {
+		s.aiVoice.cancel()
+		select {
+		case <-s.aiVoice.done:
+		case <-ctx.Done():
+		}
+	}
+	if s.callQualityCancel != nil {
+		s.callQualityCancel()
+	}
+
 	if s.mcpConnections != nil {
 		s.mcpConnections.Clear()
 	}
@@ -682,6 +706,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	var phoneErr error
 	if s.phone != nil {
 		phoneErr = s.phone.Close(ctx)
+	}
+	if s.callQualityDone != nil {
+		select {
+		case <-s.callQualityDone:
+		case <-ctx.Done():
+		}
 	}
 	// 广播关闭信号给所有内部持有的长连接（如 SSE），让它们主动退出
 	select {
@@ -1164,11 +1194,19 @@ func (s *Server) handleDeleteSMSThread(c *gin.Context) {
 
 func (s *Server) handleLogin(c *gin.Context) {
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username string                 `json:"username"`
+		Password string                 `json:"password"`
+		Client   identity.SessionClient `json:"client_type"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "参数错误"})
+		return
+	}
+	if req.Client == "" {
+		req.Client = identity.SessionWeb
+	}
+	if req.Client != identity.SessionWeb && req.Client != identity.SessionApp {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "登录端类型无效"})
 		return
 	}
 
@@ -1185,7 +1223,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 		return
 	}
 
-	session, authenticated, err := s.createLoginSession(c.Request.Context(), req.Username, req.Password)
+	session, authenticated, err := s.createLoginSession(c.Request.Context(), req.Username, req.Password, req.Client)
 	if authenticated {
 		release()
 		if err != nil {
@@ -1514,6 +1552,14 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 		principal, session, err := s.authenticateSession(c.Request.Context(), token, time.Now())
 		if err == nil {
 			installPrincipal(c, principal, session)
+			path := c.Request.URL.Path
+			if c.Request.Method == http.MethodGet && (strings.Contains(c.GetHeader("Accept"), "text/event-stream") ||
+				strings.HasSuffix(path, "/events") || strings.HasSuffix(path, "/stream")) {
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				defer cancel()
+				c.Request = c.Request.WithContext(ctx)
+				go s.watchStreamSession(ctx, cancel, token)
+			}
 			c.Next()
 			return
 		}
@@ -1535,6 +1581,22 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 			"request_id": requestID(c),
 		})
 		c.Abort()
+	}
+}
+
+func (s *Server) watchStreamSession(ctx context.Context, cancel context.CancelFunc, token string) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if _, _, err := s.authenticateSession(ctx, token, now); errors.Is(err, identity.ErrUnauthorized) {
+				cancel()
+				return
+			}
+		}
 	}
 }
 

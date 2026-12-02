@@ -12,6 +12,7 @@ import UserPlanDrawer from '../components/billing/UserPlanDrawer.vue'
 import { useResourceCollection } from '../composables/useResourceCollection'
 import { useResourceDeletion } from '../composables/useResourceDeletion'
 import { adminResourcesService } from '../services/admin-resources'
+import { enterpriseService } from '../services/enterprises'
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
 import type { ManagedUserResource } from '../types/admin-resources'
@@ -27,7 +28,9 @@ const selectedUserID = ref('')
 const busy = ref(false)
 const pendingUserID = ref('')
 const formError = ref('')
-const draft = reactive({ username: '', password: '', role: 'member' as 'admin' | 'member', disabled: false })
+const enterprises = useResourceCollection(enterpriseService.list)
+const enterpriseNames = computed(() => new Map(enterprises.items.value.map(row => [row.id, row.name])))
+const draft = reactive({ username: '', password: '', role: 'member' as 'admin' | 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' as 'employee' | 'admin' })
 const planUser = ref<ManagedUserResource | null>(null)
 const planOpen = ref(false)
 
@@ -57,6 +60,8 @@ function resetFilters() {
 }
 
 function roleLabel(user: ManagedUserResource) {
+  if (user.enterprise_role === 'admin') return '企业管理员'
+  if (user.enterprise_role === 'employee') return '企业员工'
   return t(user.role === 'admin' ? 'resources.common.administrator' : 'resources.common.member')
 }
 
@@ -88,7 +93,7 @@ function displayName(user: ManagedUserResource | undefined) {
 
 function openCreate() {
   selectedUserID.value = ''
-  Object.assign(draft, { username: '', password: '', role: 'member', disabled: false })
+  Object.assign(draft, { username: '', password: '', role: 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' })
   formError.value = ''
   drawerOpen.value = true
 }
@@ -100,6 +105,8 @@ function openEdit(user: ManagedUserResource | undefined) {
     username: user.username,
     password: '',
     role: user.role === 'admin' ? 'admin' : 'member',
+    enterpriseID: user.enterprise_id || '',
+    enterpriseRole: user.enterprise_role || 'employee',
     disabled: user.disabled === true
   })
   formError.value = ''
@@ -142,13 +149,15 @@ async function saveUser() {
   busy.value = true
   formError.value = ''
   try {
+    const enterprise = draft.role === 'member' ? draft.enterpriseID : ''
+    const membership = { enterprise_id: enterprise, enterprise_role: enterprise ? draft.enterpriseRole : '' }
     if (existing) {
       await adminResourcesService.updateUser(existing.id, {
-        username: draft.username.trim(), role: draft.role, disabled: draft.disabled
+        username: draft.username.trim(), role: draft.role, disabled: draft.disabled, ...membership
       })
     } else {
       await adminResourcesService.createUser({
-        username: draft.username.trim(), password: draft.password, role: draft.role
+        username: draft.username.trim(), password: draft.password, role: draft.role, ...membership
       })
     }
     await state.load()
@@ -288,7 +297,10 @@ function deleteUser(user: ManagedUserResource | undefined) {
               <small v-if="user.display_name && user.display_name !== user.username">@{{ user.username }}</small>
               <small v-if="auth.user?.id === user.id" class="current-account">当前账号</small>
             </td>
-            <td class="user-role" role="cell">{{ roleLabel(user) }}</td>
+            <td class="user-role" role="cell">
+              {{ roleLabel(user) }}
+              <small v-if="user.enterprise_id" class="enterprise-name">{{ enterpriseNames.get(user.enterprise_id) || user.enterprise_id }}</small>
+            </td>
             <td class="user-status" role="cell">
               <span class="account-status" :class="{ 'is-disabled': user.disabled }">{{ user.disabled ? '已停用' : '可登录' }}</span>
             </td>
@@ -354,6 +366,17 @@ function deleteUser(user: ManagedUserResource | undefined) {
           <el-radio-button value="admin">管理员</el-radio-button>
         </el-radio-group>
       </el-form-item>
+      <el-form-item v-if="draft.role === 'member'" label="所属企业">
+        <el-select v-model="draft.enterpriseID" placeholder="不归属企业" clearable :loading="enterprises.loading.value">
+          <el-option v-for="enterprise in enterprises.items.value" :key="enterprise.id" :label="enterprise.name" :value="enterprise.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="draft.role === 'member' && draft.enterpriseID" label="企业角色">
+        <el-radio-group v-model="draft.enterpriseRole">
+          <el-radio-button value="employee">企业员工</el-radio-button>
+          <el-radio-button value="admin">企业管理员</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
       <el-form-item v-if="editingUser" label="账号状态">
         <el-radio-group v-model="draft.disabled">
           <el-radio-button :value="false">可登录</el-radio-button>
@@ -378,6 +401,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
 
 <style scoped>
 .user-management { width: 100%; max-width: 1500px; margin: 0 auto; }
+.enterprise-name { display: block; color: var(--ui-text-muted); overflow-wrap: anywhere; }
 .users-error { margin-bottom: 14px; }
 .users-panel { overflow: hidden; background: var(--ui-surface); }
 .users-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 18px; border-bottom: 1px solid var(--ui-border); }

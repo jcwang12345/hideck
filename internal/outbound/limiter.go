@@ -83,15 +83,15 @@ func New(store Store, config Config, now func() time.Time) (*Limiter, error) {
 	if quota := policy.CallNumberDaily; quota != nil {
 		zone := quota.Zone
 		if zone == "" {
-			zone = "Asia/Shanghai"
+			zone = defaultCallNumberDailyZone
 		}
 		limiter.callDay, err = time.LoadLocation(zone)
-		if err != nil || zone == "Local" || quota.PerDay < 0 || quota.PerDay > 100000 {
+		if err != nil || zone == "Local" || quota.PerDay < 0 || quota.PerDay > MaxCallNumberDailyLimit {
 			return nil, errors.New("outbound limits: invalid call_number_daily timezone or per_day")
 		}
 		limiter.callCap = quota.PerDay
 		if limiter.callCap == 0 {
-			limiter.callCap = 100
+			limiter.callCap = DefaultCallNumberDailyLimit
 		}
 	}
 	if hours := policy.SMSQuietHours; hours != nil {
@@ -105,6 +105,21 @@ func New(store Store, config Config, now func() time.Time) (*Limiter, error) {
 }
 
 func (l *Limiter) RequiresSourceNumber() bool { return l.callDay != nil }
+
+func (l *Limiter) CallNumberDailyLimit() CallNumberDaily {
+	if l.callDay == nil {
+		return CallNumberDaily{Zone: defaultCallNumberDailyZone}
+	}
+	return CallNumberDaily{PerDay: l.callCap, Zone: l.callDay.String()}
+}
+
+func (l *Limiter) WithCallNumberDailyLimit(perDay int) (*Limiter, error) {
+	cfg := l.config
+	quota := l.CallNumberDailyLimit()
+	quota.PerDay = perDay
+	cfg.CallNumberDaily = &quota
+	return New(l.store, cfg, l.now)
+}
 
 var sourceE164 = regexp.MustCompile(`^\+[1-9][0-9]{5,14}$`)
 

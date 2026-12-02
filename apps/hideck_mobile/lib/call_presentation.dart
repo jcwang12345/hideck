@@ -14,6 +14,19 @@ String callStatus(String status) => switch (status) {
   _ => '通话状态未知',
 };
 
+bool hasBusyCallResult(PhoneCall call) {
+  if (call.answeredAt != null ||
+      call.endReason.trim().toLowerCase() == 'local_hangup' ||
+      call.outcomeKind == 'local_canceled') {
+    return false;
+  }
+  return call.status == 'busy' ||
+      (call.status == 'failed' &&
+          (call.outcomeKind == 'busy' ||
+              call.sipCode == 486 ||
+              call.sipCode == 600));
+}
+
 String callResultLabel(PhoneCall call) {
   if (call.isActive) return callStatus(call.status);
 
@@ -22,6 +35,9 @@ String callResultLabel(PhoneCall call) {
   if (call.answeredAt != null && call.status == 'failed') return '通话中断';
   if (call.status == 'missed') return '未接听';
   if (reason == 'remote_bye') return '对方已挂断';
+  if (hasBusyCallResult(call)) {
+    return call.direction == 'inbound' ? '未接（忙线）' : '对方忙线';
+  }
   if (call.answeredAt == null &&
       (reason == 'local_cancel' ||
           reason == 'local_canceled' ||

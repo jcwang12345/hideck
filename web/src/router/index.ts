@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory, type RouteLocationNormalized } from
 import { useAuthStore } from '../stores/auth'
 import { debugCollector } from '../debug/collector'
 import { canAccess, homePathForUser } from '../utils/accessControl'
+import Login from '../views/Login.vue'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -17,7 +18,7 @@ const router = createRouter({
     {
       path: '/login',
       name: 'Login',
-      component: () => import('../views/Login.vue')
+      component: Login
     },
     {
       path: '/',
@@ -78,6 +79,12 @@ const router = createRouter({
       meta: { requiresAuth: true, roles: ['admin'] }
     },
     {
+      path: '/automatic-tasks/ai-voice',
+      name: 'AIVoiceOutreach',
+      component: () => import('../views/AIVoiceOutreach.vue'),
+      meta: { requiresAuth: true, roles: ['admin'] }
+    },
+    {
       path: '/cards',
       name: 'Cards',
       component: () => import('../views/Cards.vue'),
@@ -108,10 +115,28 @@ const router = createRouter({
       meta: { requiresAuth: true, roles: ['admin'] }
     },
     {
+      path: '/enterprises',
+      name: 'Enterprises',
+      component: () => import('../views/Enterprises.vue'),
+      meta: { requiresAuth: true, permissions: ['enterprise:manage'] }
+    },
+    {
+      path: '/call-tasks',
+      name: 'CallTasks',
+      component: () => import('../views/CallTasks.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
       path: '/app-releases',
       name: 'AppReleases',
       component: () => import('../views/AppReleases.vue'),
       meta: { requiresAuth: true, roles: ['admin'] }
+    },
+    {
+      path: '/call-quality',
+      name: 'CallQuality',
+      component: () => import('../views/CallQuality.vue'),
+      meta: { requiresAuth: true, permissions: ['call-quality:review'] }
     },
     {
       path: '/call-records',

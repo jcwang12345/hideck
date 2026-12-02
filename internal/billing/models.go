@@ -14,7 +14,6 @@ type Pricing struct {
 	MonthlyCents int64  `json:"monthly_cents"`
 	MinuteCents  int64  `json:"minute_cents"`
 	Rounding     string `json:"rounding"`
-	Exclusive    bool   `json:"exclusive"`
 	Prorate      bool   `json:"prorate"`
 }
 
@@ -69,6 +68,7 @@ type SubscriptionStatement struct {
 type Line struct {
 	SubscriptionID string `gorm:"primaryKey" json:"-"`
 	NumberID       string `gorm:"primaryKey;index" json:"number_id"`
+	CardID         string `json:"card_id,omitempty"`
 	PoolID         string `gorm:"index" json:"pool_id"`
 	Number         string `json:"number"`
 	Label          string `json:"label,omitempty"`
@@ -84,11 +84,13 @@ type CallCharge struct {
 	Username         string     `json:"username"`
 	PlanName         string     `json:"plan_name"`
 	NumberID         string     `json:"number_id"`
+	CardID           string     `json:"card_id,omitempty"`
 	SourceNumber     string     `json:"source_number"`
 	Peer             string     `json:"peer"`
 	MinuteCents      int64      `json:"minute_cents"`
 	Rounding         string     `json:"rounding"`
 	Month            string     `gorm:"index:idx_billing_usage,priority:1" json:"month"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
 	AnsweredAt       *time.Time `json:"answered_at,omitempty"`
 	EndedAt          *time.Time `json:"ended_at,omitempty"`
 	ConnectedSeconds int64      `json:"connected_seconds"`
@@ -123,12 +125,13 @@ type Fee struct {
 }
 
 type Invoice struct {
-	Month        string       `json:"month"`
-	UserID       string       `json:"user_id"`
-	Username     string       `json:"username"`
-	MonthlyCents int64        `json:"monthly_cents"`
-	UsageCents   int64        `json:"usage_cents"`
-	TotalCents   int64        `json:"total_cents"`
-	Fees         []Fee        `json:"fees"`
-	Calls        []CallCharge `json:"calls"`
+	Month            string       `json:"month"`
+	UserID           string       `json:"user_id"`
+	Username         string       `json:"username"`
+	MonthlyCents     int64        `json:"monthly_cents"`
+	UsageCents       int64        `json:"usage_cents"`
+	TotalCents       int64        `json:"total_cents"`
+	ConnectedSeconds int64        `json:"connected_seconds"`
+	Fees             []Fee        `json:"fees"`
+	Calls            []CallCharge `json:"calls"`
 }

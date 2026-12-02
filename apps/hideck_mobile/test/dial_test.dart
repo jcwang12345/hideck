@@ -56,6 +56,140 @@ class _FakeMedia implements CallMedia {
 }
 
 void main() {
+  test('按国家选线提交被叫地区和本地号码，由后端选择主叫', () async {
+    final api = HideckApi(
+      client: MockClient((request) async {
+        switch ((request.method, request.url.path)) {
+          case ('GET', '/api/phone/dispatch-status'):
+            return _json({
+              'authorized': true,
+              'managed': true,
+              'country_routing': true,
+              'dial_countries': [
+                {'region': 'MY', 'name': '马来西亚', 'calling_code': 60},
+              ],
+              'lines': [
+                {'id': 'malaysia-line', 'number': '+60123456789'},
+              ],
+            });
+          case ('POST', '/api/phone/call-requests'):
+            final body = jsonDecode(request.body) as Map;
+            expect(body['callee'], '0123456789');
+            expect(body['destination_region'], 'MY');
+            expect(body.containsKey('number_id'), isFalse);
+            return _json({
+              'code': 'destination_country_unavailable',
+              'message': '该国家或地区暂无可用线路',
+            }, 409);
+          default:
+            fail('Unexpected request ${request.method} ${request.url.path}');
+        }
+      }),
+    );
+    final controller = DialController(api, _FakeMedia());
+    addTearDown(api.dispose);
+    addTearDown(controller.dispose);
+    await controller.refreshAvailability();
+    expect(controller.countryRouting, isTrue);
+    expect(controller.automaticSelection, isTrue);
+    expect(controller.dialCountries.single.name, '马来西亚');
+    controller.selectDestinationRegion('MY');
+    await controller.dial('0123456789');
+    expect(controller.message, '该国家或地区暂无可用线路');
+  });
+
+  test('快速返回忙线的外呼结束媒体并提示对方忙线', () async {
+    final api = HideckApi(
+      client: MockClient((request) async {
+        switch ((request.method, request.url.path)) {
+          case ('GET', '/api/phone/dispatch-status'):
+            return _json({'authorized': true});
+          case ('POST', '/api/phone/call-requests'):
+            return _json({
+              'call': {..._bound, 'status': 'busy', 'sip_code': 600},
+            }, 202);
+          default:
+            fail('Unexpected request ${request.method} ${request.url.path}');
+        }
+      }),
+    );
+    final media = _FakeMedia();
+    final controller = DialController(api, media);
+    addTearDown(api.dispose);
+    addTearDown(controller.dispose);
+    await controller.refreshAvailability();
+    await controller.dial(_callee);
+    expect(controller.phase, DialPhase.idle);
+    expect(controller.message, '对方忙线');
+    expect(media.closeCount, 1);
+  });
+
+  testWidgets('直接点击通话记录号码会填入拨号盘', (tester) async {
+    const incoming = '+8615032658000';
+    const outgoing = '+12025550123';
+    final api = HideckApi(
+      client: MockClient((request) async {
+        switch ((request.method, request.url.path)) {
+          case ('GET', '/api/phone/dispatch-status'):
+            return _json({'authorized': true});
+          case ('GET', '/api/phone/calls/active'):
+            return _json({'calls': []});
+          case ('GET', '/api/phone/history'):
+            return _json({
+              'records': [
+                {
+                  'call_id': 'incoming',
+                  'direction': 'inbound',
+                  'peer': incoming,
+                },
+                {
+                  'call_id': 'outgoing',
+                  'direction': 'outbound',
+                  'peer': outgoing,
+                },
+                {'call_id': 'unknown', 'direction': 'inbound'},
+              ],
+            });
+          default:
+            fail('Unexpected request ${request.method} ${request.url.path}');
+        }
+      }),
+      eventClient: () =>
+          MockClient((_) async => http.Response(': ready\n\n', 200)),
+    )..token = 'test-session';
+    addTearDown(api.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MemberHome(
+          api: api,
+          user: const {'username': 'member'},
+          signOut: () async {},
+          callMedia: _FakeMedia(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final history = find.widgetWithText(NavigationDestination, '通话记录');
+    final dial = find.byKey(const Key('callee'));
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('未知号码'));
+    await tester.pumpAndSettle();
+    expect(dial, findsNothing);
+
+    await tester.tap(find.text(incoming));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(dial).controller!.text, incoming);
+
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(outgoing));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(dial).controller!.text, outgoing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('套餐主叫默认由后端轮询，手动指定只覆盖本次拨号', () async {
     final requests = <Object?>[];
     final api = HideckApi(

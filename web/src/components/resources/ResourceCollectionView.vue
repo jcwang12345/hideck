@@ -59,6 +59,8 @@ const emit = defineEmits<{ (event: 'refresh'): void }>()
       @retry="emit('refresh')"
     />
 
+    <slot name="filters" />
+
     <section class="resource-workspace ui-card ui-workspace-glow" :aria-label="title">
       <header class="resource-toolbar">
         <div>
@@ -106,6 +108,7 @@ const emit = defineEmits<{ (event: 'refresh'): void }>()
           </div>
         </article>
       </div>
+      <slot name="pagination" />
     </section>
   </div>
 </template>

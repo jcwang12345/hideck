@@ -30,6 +30,9 @@ class DialController extends ChangeNotifier {
   DialPhase phase = DialPhase.idle;
   bool? authorized;
   bool managed = false;
+  bool countryRouting = false;
+  List<DialCountry> dialCountries = const [];
+  String destinationRegion = '';
   List<BoundDialLine> boundLines = const [];
   String selectedNumberID = '';
   String? _nextNumberID;
@@ -71,7 +74,7 @@ class DialController extends ChangeNotifier {
   }
 
   bool get automaticSelection =>
-      _nextNumberID != null && selectedNumberID.isEmpty;
+      (countryRouting || _nextNumberID != null) && selectedNumberID.isEmpty;
   bool get answering => _answeringId != null;
   String get currentPeer =>
       call?.peer.isNotEmpty == true ? call!.peer : _attemptPeer ?? '';
@@ -151,6 +154,13 @@ class DialController extends ChangeNotifier {
       if (_disposed || revision != _availabilityRevision) return;
       authorized = access.authorized;
       managed = access.managed;
+      countryRouting = access.countryRouting;
+      dialCountries = access.dialCountries;
+      if (!dialCountries.any(
+        (country) => country.region == destinationRegion,
+      )) {
+        destinationRegion = '';
+      }
       boundLines = access.lines;
       _nextNumberID = access.nextNumberID;
       if (!boundLines.any((line) => line.id == selectedNumberID)) {
@@ -172,7 +182,17 @@ class DialController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> dial(String value) async {
+  void selectDestinationRegion(String region) {
+    if (busy) return;
+    destinationRegion = region;
+    _notify();
+  }
+
+  Future<void> dial(
+    String value, {
+    String taskItemID = '',
+    String? taskRegion,
+  }) async {
     if (!canDial) return;
     final number = validatedCallee(value);
     if (number == null) {
@@ -198,7 +218,13 @@ class DialController extends ChangeNotifier {
       _submissionAt = DateTime.now();
       phase = DialPhase.submitting;
       _notify();
-      final result = await api.dial(number, ticket, numberId: source);
+      final result = await api.dial(
+        number,
+        ticket,
+        numberId: source,
+        destinationRegion: taskRegion ?? destinationRegion,
+        taskItemID: taskItemID,
+      );
       if (_disposed || _ticket != ticket) return;
       if (phase == DialPhase.submitting || call == null) {
         await _applyCall(result);

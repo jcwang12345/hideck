@@ -1,4 +1,4 @@
-import { api } from '../stores/auth'
+import { api, sessionAuthorization } from '../stores/auth'
 import { readPhoneEvents } from './phone-events'
 
 export type PhoneDevice = {
@@ -78,6 +78,8 @@ export type PhoneCall = {
   answered_at?: string
   ended_at?: string
   end_reason?: string
+  outcome_kind?: string
+  sip_code?: number
   codec?: string
   recording_error?: string
   read_only: boolean
@@ -122,6 +124,8 @@ export type PhoneRecord = {
   ended_at?: string
   duration_seconds: number
   end_reason?: string
+  outcome_kind?: string
+  sip_code?: number
   codec?: string
   recording_name?: string
   recording_error?: string
@@ -129,7 +133,8 @@ export type PhoneRecord = {
 }
 
 export type BoundDialLine = { id: string; number: string; label?: string }
-export type PhoneDispatchStatus = { authorized: boolean; managed?: boolean; lines?: BoundDialLine[] }
+export type DialCountry = { region: string; name: string; calling_code: number }
+export type PhoneDispatchStatus = { authorized: boolean; managed?: boolean; lines?: BoundDialLine[]; country_routing?: boolean; dial_countries?: DialCountry[] }
 
 export type PhoneEvent = {
   id: number
@@ -190,10 +195,11 @@ export const phoneService = {
     }, { headers: leaseHeaders(lease) })).data
   },
 
-  async requestCall(poolId: string, callee: string, mediaId: string, lease: string, numberId = '') {
+  async requestCall(poolId: string, callee: string, mediaId: string, lease: string, numberId = '', destinationRegion = '') {
     return (await api.post<PhoneCallRequestResult>('/phone/call-requests', {
       pool_id: poolId || undefined,
       number_id: numberId || undefined,
+      destination_region: destinationRegion || undefined,
       callee,
       media_id: mediaId
     }, { headers: leaseHeaders(lease) })).data
@@ -243,10 +249,10 @@ export const phoneService = {
     onEvent: (event: PhoneEvent) => void,
     onOpen?: () => void | Promise<void>
   ) {
-    const token = localStorage.getItem('token') || ''
+    const authorization = sessionAuthorization()
     const response = await fetch(`/api/phone/events?after_id=${afterId}`, {
       headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(authorization ? { Authorization: authorization } : {}),
         'Last-Event-ID': String(afterId)
       },
       signal

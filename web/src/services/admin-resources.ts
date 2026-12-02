@@ -7,7 +7,9 @@ import type {
   ManagedUserResource,
   NumberPoolResource,
   NumberPoolMemberResource,
-  PhoneNumberResource
+  PhoneNumberResource,
+  CallRecordFilters,
+  CallRecordFilterOptions
 } from '../types/admin-resources'
 
 type UnknownRecord = Record<string, unknown>
@@ -43,7 +45,12 @@ export const adminResourcesService = {
   phoneNumbers: () => getCollection<PhoneNumberResource>('/phone-numbers', ['phone_numbers', 'numbers']),
   dispatchPolicies: () => getCollection<DispatchPolicyResource>('/dispatch-policies', ['dispatch_policies', 'policies']),
   users: () => getCollection<ManagedUserResource>('/admin/users', ['users']),
-  callRecords: () => getCollection<CallRecordResource>('/call-records', ['call_records', 'records']),
+  async callRecords(params: CallRecordFilters & { limit: number; offset: number }) {
+    return (await api.get<{ call_records: CallRecordResource[]; has_more: boolean }>('/call-records', { params })).data
+  },
+  async callRecordFilterOptions() {
+    return (await api.get<CallRecordFilterOptions>('/call-records/filters')).data
+  },
   auditEvents: () => getCollection<AuditEventResource>('/audit-events', ['audit_events', 'events']),
 
   async createNumberPool(input: { name: string; description: string; enabled: boolean }) {
@@ -94,10 +101,10 @@ export const adminResourcesService = {
   async activateCardProfile(cardId: string, profileId: string) {
     await api.post(`/cards/${encodeURIComponent(cardId)}/profiles/${encodeURIComponent(profileId)}/actions/activate`, {})
   },
-  async createUser(input: { username: string; password: string; role: 'admin' | 'member' }) {
+  async createUser(input: { username: string; password: string; role: 'admin' | 'member'; enterprise_id?: string; enterprise_role?: string }) {
     return (await api.post<{ user: ManagedUserResource }>('/admin/users', input)).data.user
   },
-  async updateUser(id: string, input: { username: string; role: 'admin' | 'member'; disabled: boolean }) {
+  async updateUser(id: string, input: { username: string; role: 'admin' | 'member'; disabled: boolean; enterprise_id?: string; enterprise_role?: string }) {
     return (await api.patch<{ user: ManagedUserResource }>(`/admin/users/${encodeURIComponent(id)}`, input)).data.user
   },
   async deleteUser(id: string) {

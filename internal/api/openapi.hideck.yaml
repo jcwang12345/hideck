@@ -43,6 +43,91 @@ tags:
   - name: resources
     description: 卡、Profile、号码池、调度策略、通话记录与审计
 paths:
+  /integrations/call-tasks/import:
+    post:
+      tags: [resources]
+      summary: 第三方批量导入指定账号的每日呼叫任务
+      description: |
+        在网页的「呼叫任务 → 第三方导入接口」生成专用密钥。密钥固定绑定一个账号。
+        日期默认为 Asia/Shanghai 当天。每批最多 1000 项。
+        同一账号同一天重复导入相同标识和手机号时跳过。相同标识对应不同号码时整批回滚。
+      security:
+        - CallTaskImportKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                date: { type: string, format: date }
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: [external_id, phone]
+                    properties:
+                      external_id: { type: string, maxLength: 128, example: task-001 }
+                      phone: { type: string, example: '+12025550123' }
+      responses:
+        '200':
+          description: 导入完成
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { type: string, format: date }
+                  created: { type: integer }
+                  existing: { type: integer }
+        '400': { description: 任务格式有误 }
+        '401': { description: 导入密钥不可用 }
+        '409': { description: 同一标识已绑定其他号码，整批未写入 }
+  /call-tasks:
+    get:
+      tags: [resources]
+      summary: 查看本人或本企业成员的每日呼叫任务
+      parameters:
+        - { in: query, name: date, schema: { type: string, format: date } }
+        - { in: query, name: user_id, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [pending, called] } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200': { description: 任务列表及 has_more }
+        '403': { description: 目标账号不在可管理范围 }
+  /call-tasks/import:
+    post:
+      tags: [resources]
+      summary: 从 Excel 导入每日呼叫任务
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: .xlsx 第一张表须有标识和手机号两列 }
+                date: { type: string, format: date }
+                user_id: { type: string, description: 企业管理员可填写企业成员 ID }
+      responses:
+        '200': { description: 导入完成 }
+        '400': { description: Excel 文件或字段格式有误 }
+        '403': { description: 目标账号不在可管理范围 }
+  /enterprise/billing:
+    get:
+      tags: [identity]
+      summary: 查看当前企业成员的月度账单汇总
+      parameters:
+        - { in: query, name: month, schema: { type: string, example: '2026-12' } }
+        - { in: query, name: user_id, schema: { type: string } }
+        - { in: query, name: include_call_times, schema: { type: string, enum: ['1'] }, description: 返回通话开始时间及接通秒数 }
+      responses:
+        '200': { description: 按成员汇总的月费、通话费、接通秒数、计费秒数及合计 }
+        '403': { description: 需要企业管理员权限 }
   /mcp/diagnostics:
     get:
       tags: [settings]
@@ -939,6 +1024,54 @@ paths:
         '422':
           $ref: '#/components/responses/ErrorMessage'
         '500':
+          $ref: '#/components/responses/ErrorMessage'
+
+  /settings/system/outbound-call-limit:
+    get:
+      tags: [settings]
+      summary: 获取每个主叫号码每日外呼上限
+      description: 仅管理员可调用。
+      responses:
+        '200':
+          description: 当前生效中的外呼上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutboundCallLimitSettings'
+        '403':
+          $ref: '#/components/responses/ErrorMessage'
+        '503':
+          $ref: '#/components/responses/ErrorMessage'
+    put:
+      tags: [settings]
+      summary: 更新每个主叫号码每日外呼上限
+      description: 仅管理员可调用。保存后立即生效，保留当天的使用量。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [per_day]
+              properties:
+                per_day:
+                  type: integer
+                  minimum: 1
+                  maximum: 100000
+      responses:
+        '200':
+          description: 上限已持久化并立即生效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutboundCallLimitSettings'
+        '400':
+          $ref: '#/components/responses/ErrorMessage'
+        '403':
+          $ref: '#/components/responses/ErrorMessage'
+        '500':
+          $ref: '#/components/responses/ErrorMessage'
+        '503':
           $ref: '#/components/responses/ErrorMessage'
 
   /settings/archive:
@@ -3725,7 +3858,7 @@ paths:
   /phone/history:
     get:
       tags: [phone]
-      summary: 获取最近电话记录
+      summary: 查询当前账号的电话记录
       parameters:
         - in: query
           name: limit
@@ -3734,6 +3867,13 @@ paths:
             minimum: 1
             maximum: 200
             default: 50
+        - $ref: '#/components/parameters/CallHistoryOffset'
+        - $ref: '#/components/parameters/CallHistoryResourceType'
+        - $ref: '#/components/parameters/CallHistoryResourceID'
+        - $ref: '#/components/parameters/CallHistoryPool'
+        - $ref: '#/components/parameters/CallHistoryCaller'
+        - $ref: '#/components/parameters/CallHistoryFrom'
+        - $ref: '#/components/parameters/CallHistoryTo'
       responses:
         '200':
           description: 最近电话记录
@@ -3747,6 +3887,10 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/PhoneCallRecord'
+                  has_more:
+                    type: boolean
+                    description: 分页查询是否还有后续记录
+        '400': { description: 筛选参数无效 }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -4128,9 +4272,27 @@ paths:
   /call-records:
     get:
       tags: [resources]
-      summary: 查询通话记录；成员只返回本人记录
+      summary: 查询当前账号的通话记录
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - $ref: '#/components/parameters/CallHistoryOffset'
+        - $ref: '#/components/parameters/CallHistoryResourceType'
+        - $ref: '#/components/parameters/CallHistoryResourceID'
+        - $ref: '#/components/parameters/CallHistoryPool'
+        - $ref: '#/components/parameters/CallHistoryCaller'
+        - $ref: '#/components/parameters/CallHistoryFrom'
+        - $ref: '#/components/parameters/CallHistoryTo'
       responses:
         '200': { description: 分页通话记录 }
+        '400': { description: 筛选参数无效 }
+  /call-records/filters:
+    get:
+      tags: [resources]
+      summary: 返回当前账号历史通话中的资源、号码池和主叫号码选项
+      responses:
+        '200': { description: 本人通话筛选选项 }
   /audit-events:
     get:
       tags: [resources]
@@ -4153,6 +4315,16 @@ paths:
                 properties:
                   authorized: { type: boolean }
                   managed: { type: boolean }
+                  country_routing: { type: boolean }
+                  dial_countries:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      properties:
+                        region: { type: string }
+                        name: { type: string }
+                        calling_code: { type: integer }
                   lines:
                     type: array
                     items:
@@ -4166,7 +4338,7 @@ paths:
     post:
       tags: [phone, resources]
       summary: 分配外呼线路并拨号
-      description: 普通用户必须有生效的套餐，并通过 number_id 使用套餐绑定的主叫号码。套餐仅有一个主叫号码时可省略 number_id。管理员通过 pool_id 指定号码池。
+      description: 普通用户必须有生效套餐。number_id 为空时由服务端选线。管理员通过 pool_id 指定号码池。开启按国家选线时，服务端按被叫号码所属国家或地区筛选已绑定主叫。
       requestBody:
         required: true
         content:
@@ -4177,6 +4349,8 @@ paths:
               properties:
                 pool_id: { type: string, format: uuid, description: 仅用于管理员选号 }
                 number_id: { type: string, format: uuid, description: 普通用户选中的套餐主叫号码 }
+                destination_region: { type: string, description: 按国家选线时可用的两位地区代码，用于解析本地或共享区号号码 }
+                call_task_item_id: { type: string, format: uuid, description: 所选本人呼叫任务的 ID，必须匹配被叫号码 }
                 callee: { type: string }
                 media_id: { type: string }
       responses:
@@ -4191,8 +4365,44 @@ components:
       type: http
       scheme: bearer
       bearerFormat: SessionToken
+    CallTaskImportKey:
+      type: http
+      scheme: bearer
+      bearerFormat: CallTaskImportKey
 
   parameters:
+    CallHistoryOffset:
+      in: query
+      name: offset
+      schema: { type: integer, minimum: 0, default: 0 }
+    CallHistoryResourceType:
+      in: query
+      name: resource_type
+      schema: { type: string, enum: [device, card, profile, number] }
+    CallHistoryResourceID:
+      in: query
+      name: resource_id
+      description: 和 resource_type 一起使用
+      schema: { type: string }
+    CallHistoryPool:
+      in: query
+      name: pool_id
+      schema: { type: string }
+    CallHistoryCaller:
+      in: query
+      name: caller
+      description: 主叫号码，外呼为本机号码，来电为对方号码
+      schema: { type: string }
+    CallHistoryFrom:
+      in: query
+      name: started_from
+      description: 包含下界，RFC 3339 带时区
+      schema: { type: string, format: date-time }
+    CallHistoryTo:
+      in: query
+      name: started_to
+      description: 排除上界，RFC 3339 带时区
+      schema: { type: string, format: date-time }
     DeviceIDPath:
       in: path
       name: device_id
@@ -4946,6 +5156,19 @@ components:
           type: boolean
           description: 是否将拨号后的实际 Linux 数据接口动态映射到 OpenWrt netifd
 
+    OutboundCallLimitSettings:
+      type: object
+      required: [per_day, timezone]
+      properties:
+        per_day:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          description: 每个主叫号码的每日外呼上限，0 表示尚未启用按主叫号码计次。
+        timezone:
+          type: string
+          description: 外呼额度的日历时区。
+
     AutoAnswerSettings:
       type: object
       required: [audio_ready, audio_name, devices]
@@ -5036,6 +5259,11 @@ components:
           type: string
         password:
           type: string
+        client_type:
+          type: string
+          enum: [web, app]
+          default: web
+          description: 同一账号每种客户端可保留一个有效会话
 
     LoginResponse:
       type: object

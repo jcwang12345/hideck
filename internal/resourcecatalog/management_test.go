@@ -5,6 +5,67 @@ import (
 	"testing"
 )
 
+func TestDetectedNumberInventoryFollowsActiveSIM(t *testing.T) {
+	service := newTestService(t)
+	ctx := t.Context()
+	card, err := service.SyncObservation(ctx, CardObservation{
+		StableContainerKey: "reader/slot", DeviceID: "reader-device", CardPresent: true, PhysicalUICCConfirmed: true,
+		ProfilesComplete: true, Profiles: []ProfileObservation{{ICCID: "8901001", Active: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileID := card.Profiles[0].ID
+	sync := func(e164 string) {
+		t.Helper()
+		if err := service.SyncDetectedPhoneNumbers(ctx, map[string]string{profileID: e164}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() []PhoneNumber {
+		t.Helper()
+		numbers, err := service.ListPhoneNumbers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return numbers
+	}
+
+	sync("+12025550101")
+	old := list()
+	if len(old) != 1 || old[0].SubscriptionProfileID == nil || *old[0].SubscriptionProfileID != profileID {
+		t.Fatalf("detected inventory = %+v", old)
+	}
+	sync("+12025550101")
+	if again := list(); len(again) != 1 || again[0].ID != old[0].ID {
+		t.Fatalf("reconcile replaced an existing number: %+v", again)
+	}
+	sync("+12025550102")
+	numbers := list()
+	if len(numbers) != 2 {
+		t.Fatalf("inventory after MSISDN change = %+v", numbers)
+	}
+	for _, number := range numbers {
+		if number.E164 == "+12025550102" {
+			dial, err := service.ResolveCurrentVoiceResource(ctx, "reader-device", "8901001", "", number.E164)
+			if err != nil || dial.Number.ID != number.ID {
+				t.Fatalf("direct dial did not choose the detected number: %+v (%v)", dial, err)
+			}
+			incoming, err := service.IncomingNumberID(ctx, "8901001", "", number.E164)
+			if err != nil || incoming != number.ID {
+				t.Fatalf("incoming number after change = %q (%v)", incoming, err)
+			}
+			if err := service.DeletePhoneNumber(ctx, "admin", number.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sync("+12025550102")
+	if after := list(); len(after) != 1 || after[0].ID != old[0].ID {
+		t.Fatalf("deleted number was restored automatically: %+v", after)
+	}
+}
+
 func TestNumberPoolManagementAndUserVisibility(t *testing.T) {
 	service := newTestService(t)
 	ctx := context.Background()
@@ -107,7 +168,7 @@ func TestIncomingNumberAccessRequiresMatchingLiveProfileAndGrant(t *testing.T) {
 	}
 	check := func(user, card, destination string, want bool) {
 		t.Helper()
-		got, err := service.CanReceiveIncoming(ctx, user, card, destination)
+		got, err := service.CanReceiveIncoming(ctx, user, card, destination, "")
 		if err != nil || got != want {
 			t.Fatalf("incoming access for %s/%s: allowed=%v err=%v want=%v", user, destination, got, err, want)
 		}

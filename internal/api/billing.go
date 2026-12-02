@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yibaiba/hideck/internal/billing"
@@ -26,11 +27,13 @@ func (s *Server) registerBillingRoutes(api *gin.RouterGroup) {
 	admin.PATCH("/plans/:id", s.saveBillingPlan)
 	admin.GET("/subscriptions", s.listBillingSubscriptions)
 	admin.GET("/users/:id", s.getUserBilling)
+	admin.PATCH("/users/:id/routing", s.updateUserBillingRouting)
 	admin.POST("/users/:id", s.assignUserBilling)
 	admin.PATCH("/users/:id/subscriptions/:subscription", s.updateUserBilling)
 	admin.DELETE("/users/:id/subscriptions/:subscription", s.deleteUserBilling)
 	admin.POST("/users/:id/subscriptions/:subscription/end", s.endUserBilling)
 	admin.GET("/invoices", s.listBillingInvoices)
+	admin.GET("/card-invoices", s.listBillingCardInvoices)
 }
 
 func (s *Server) requireBilling(c *gin.Context) bool {
@@ -48,8 +51,6 @@ func respondBillingError(c *gin.Context, err error) {
 		status, code, message = http.StatusBadRequest, "invalid_billing", err.Error()
 	case errors.Is(err, billing.ErrNotFound), errors.Is(err, identity.ErrUserNotFound):
 		status, code, message = http.StatusNotFound, "billing_not_found", "套餐或用户不存在"
-	case errors.Is(err, billing.ErrConflict):
-		status, code, message = http.StatusConflict, "number_reserved", err.Error()
 	case errors.Is(err, billing.ErrSubscriptionUsed):
 		status, code, message = http.StatusConflict, "subscription_used", err.Error()
 	case errors.Is(err, identity.ErrUserInCall):
@@ -119,7 +120,32 @@ func (s *Server) getUserBilling(c *gin.Context) {
 		respondBillingError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"subscriptions": items})
+	countryRouting, err := s.billing.CountryRouting(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		respondBillingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"subscriptions": items, "country_routing": countryRouting})
+}
+
+func (s *Server) updateUserBillingRouting(c *gin.Context) {
+	if !s.requireBilling(c) {
+		return
+	}
+	var input struct {
+		CountryRouting *bool `json:"country_routing" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		respondBillingError(c, billing.ErrInvalid)
+		return
+	}
+	userID := c.Param("id")
+	if err := s.billing.SetCountryRouting(c.Request.Context(), userID, *input.CountryRouting); err != nil {
+		respondBillingError(c, err)
+		return
+	}
+	s.auditBilling(c, "billing.country_routing_updated", "user", userID, input)
+	c.JSON(http.StatusOK, input)
 }
 
 func (s *Server) assignUserBilling(c *gin.Context) {
@@ -217,28 +243,80 @@ func (s *Server) listBillingInvoices(c *gin.Context) {
 	var content bytes.Buffer
 	content.WriteString("\uFEFF")
 	writer := csv.NewWriter(&content)
-	money := func(cents int64) string { return fmt.Sprintf("%d.%02d", cents/100, cents%100) }
-	// Spreadsheet programs may evaluate a leading equals sign, plus, minus or at sign.
-	safe := func(value string) string {
-		if normalized := strings.TrimSpace(value); normalized != "" && strings.ContainsRune("=+-@", rune(normalized[0])) {
-			return "'" + value
-		}
-		return value
-	}
-	_ = writer.Write([]string{"账期", "用户", "类型", "套餐", "主叫号码", "被叫号码", "期间或通话标识", "计费秒数", "应收金额（元）"})
+	_ = writer.Write([]string{"账期", "用户", "类型", "套餐", "主叫号码", "被叫号码", "期间或通话标识", "计费秒数", "应收金额（元）", "接通秒数", "开始时间（北京时间）"})
 	for _, item := range items {
 		for _, fee := range item.Fees {
-			_ = writer.Write([]string{item.Month, safe(item.Username), "月费", safe(fee.PlanName), "", "",
-				fee.StartsOn + " ～ " + fee.EndsOn + "（结束日不计）", "", money(fee.FeeCents)})
+			_ = writer.Write([]string{item.Month, safeBillingCSV(item.Username), "账号月费", safeBillingCSV(fee.PlanName), "", "",
+				fee.StartsOn + " ～ " + fee.EndsOn + "（结束日不计）", "", billingCSVMoney(fee.FeeCents), "", ""})
 		}
 		for _, call := range item.Calls {
-			_ = writer.Write([]string{item.Month, safe(item.Username), "通话费", safe(call.PlanName), safe(call.SourceNumber),
-				safe(call.Peer), safe(call.CallID), strconv.FormatInt(call.BilledSeconds, 10), money(call.ChargeCents)})
+			_ = writer.Write([]string{item.Month, safeBillingCSV(item.Username), "通话费", safeBillingCSV(call.PlanName), safeBillingCSV(call.SourceNumber),
+				safeBillingCSV(call.Peer), safeBillingCSV(call.CallID), strconv.FormatInt(call.BilledSeconds, 10), billingCSVMoney(call.ChargeCents),
+				strconv.FormatInt(call.ConnectedSeconds, 10), billingCSVCallStart(call.StartedAt, s.billing.Location())})
 		}
 	}
 	writer.Flush()
 	c.Header("Content-Disposition", `attachment; filename="sky-card-billing.csv"`)
 	c.Data(http.StatusOK, "text/csv; charset=utf-8", content.Bytes())
+}
+
+func (s *Server) listBillingCardInvoices(c *gin.Context) {
+	if !s.requireBilling(c) {
+		return
+	}
+	items, err := s.billing.CardInvoices(c.Request.Context(), c.Query("month"), c.Query("user_id"))
+	if err != nil {
+		respondBillingError(c, err)
+		return
+	}
+	if c.Query("format") != "csv" {
+		c.JSON(http.StatusOK, gin.H{"invoices": items})
+		return
+	}
+	var content bytes.Buffer
+	content.WriteString("\uFEFF")
+	writer := csv.NewWriter(&content)
+	_ = writer.Write([]string{"账期", "卡", "设备", "用户", "类型", "套餐", "主叫号码", "被叫号码", "期间或通话标识", "接通秒数", "计费秒数", "应收金额（元）", "开始时间（北京时间）"})
+	for _, item := range items {
+		card := item.CardID
+		switch item.Key {
+		case "user-fee":
+			card = "账号月费"
+		case "unknown-card":
+			card = "卡归属待确认"
+		}
+		for _, fee := range item.Fees {
+			_ = writer.Write([]string{item.Month, safeBillingCSV(card), safeBillingCSV(item.DeviceID), safeBillingCSV(fee.Username),
+				"账号月费", safeBillingCSV(fee.PlanName), safeBillingCSV(fee.Number), "",
+				fee.StartsOn + " ～ " + fee.EndsOn + "（结束日不计）", "", "", billingCSVMoney(fee.FeeCents), ""})
+		}
+		for _, call := range item.Calls {
+			_ = writer.Write([]string{item.Month, safeBillingCSV(card), safeBillingCSV(item.DeviceID), safeBillingCSV(call.Username),
+				"通话费", safeBillingCSV(call.PlanName), safeBillingCSV(call.SourceNumber), safeBillingCSV(call.Peer), safeBillingCSV(call.CallID),
+				strconv.FormatInt(call.ConnectedSeconds, 10), strconv.FormatInt(call.BilledSeconds, 10), billingCSVMoney(call.ChargeCents),
+				billingCSVCallStart(call.StartedAt, s.billing.Location())})
+		}
+	}
+	writer.Flush()
+	c.Header("Content-Disposition", `attachment; filename="sky-card-card-billing.csv"`)
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", content.Bytes())
+}
+
+func billingCSVMoney(cents int64) string { return fmt.Sprintf("%d.%02d", cents/100, cents%100) }
+
+func billingCSVCallStart(start *time.Time, zone *time.Location) string {
+	if start == nil || start.IsZero() {
+		return ""
+	}
+	return start.In(zone).Format(time.DateTime)
+}
+
+func safeBillingCSV(value string) string {
+	// Spreadsheet programs may evaluate a leading equals sign, plus, minus or at sign.
+	if normalized := strings.TrimSpace(value); normalized != "" && strings.ContainsRune("=+-@", rune(normalized[0])) {
+		return "'" + value
+	}
+	return value
 }
 
 func (s *Server) memberPoolViews(ctx context.Context, userID string) (billing.Access, []resourcecatalog.NumberPoolView, error) {
@@ -289,28 +367,6 @@ func (s *Server) memberPoolViews(ctx context.Context, userID string) (billing.Ac
 		if err != nil {
 			return access, nil, err
 		}
-	}
-	if s.billing == nil {
-		return access, pools, nil
-	}
-	ids := make([]string, 0)
-	for _, pool := range pools {
-		for _, member := range pool.Members {
-			ids = append(ids, member.Number.ID)
-		}
-	}
-	owners, err := s.billing.ExclusiveOwners(ctx, ids)
-	if err != nil {
-		return access, nil, err
-	}
-	for i := range pools {
-		members := pools[i].Members[:0]
-		for _, member := range pools[i].Members {
-			if owner := owners[member.Number.ID]; owner == "" || owner == userID {
-				members = append(members, member)
-			}
-		}
-		pools[i].Members = members
 	}
 	return access, pools, nil
 }

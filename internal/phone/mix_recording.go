@@ -26,6 +26,9 @@ const (
 
 type mixedRecorder struct {
 	path          string
+	qualityFile   *os.File
+	qualityBytes  uint32
+	qualityErr    error
 	file          *os.File
 	toIMS         chan []int16
 	fromIMS       chan []int16
@@ -55,7 +58,7 @@ func newIncomingRecorder(path string) (*mixedRecorder, error) {
 	return newDirectionalRecorder(path, false, true)
 }
 
-func newDirectionalRecorder(path string, recordToIMS, recordFromIMS bool) (*mixedRecorder, error) {
+func newDirectionalRecorder(path string, recordToIMS, recordFromIMS bool, captureQuality ...bool) (*mixedRecorder, error) {
 	if path == "" {
 		return nil, errors.New("phone: mixed recording path is empty")
 	}
@@ -73,6 +76,12 @@ func newDirectionalRecorder(path string, recordToIMS, recordFromIMS bool) (*mixe
 		path: path, file: file, toIMS: make(chan []int16, recordingFrameBuffer),
 		fromIMS: make(chan []int16, recordingFrameBuffer), done: make(chan struct{}),
 		recordToIMS: recordToIMS, recordFromIMS: recordFromIMS,
+	}
+	if len(captureQuality) > 0 && captureQuality[0] {
+		recorder.qualityFile, recorder.qualityErr = os.OpenFile(qualityWAVPath(path)+".part", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if recorder.qualityErr == nil {
+			_, recorder.qualityErr = recorder.qualityFile.Write(make([]byte, mixedWAVHeaderBytes))
+		}
 	}
 	recorder.wg.Add(1)
 	go recorder.run()
@@ -147,6 +156,19 @@ func (recorder *mixedRecorder) writeNextFrame(queues *mixedFrameQueues) {
 	}
 	queues.started = true
 	left, right := popMixedFrame(&queues.toIMS), popMixedFrame(&queues.fromIMS)
+	if recorder.qualityFile != nil && recorder.qualityErr == nil {
+		var stereo [browserSamplesPerFrame * 4]byte
+		for index := range browserSamplesPerFrame {
+			binary.LittleEndian.PutUint16(stereo[index*4:], uint16(pcmSample(left, index)))
+			binary.LittleEndian.PutUint16(stereo[index*4+2:], uint16(pcmSample(right, index)))
+		}
+		written, err := recorder.qualityFile.Write(stereo[:])
+		recorder.qualityBytes += uint32(written)
+		recorder.qualityErr = err
+		if written != len(stereo) {
+			recorder.qualityErr = errors.Join(err, io.ErrShortWrite)
+		}
+	}
 	pcm := mixPCMFrames(left, right)
 	data := make([]byte, len(pcm)*2)
 	for index, sample := range pcm {
@@ -179,6 +201,7 @@ func (recorder *mixedRecorder) finalize() {
 	if recorder.dataBytes == 0 {
 		recorder.addError(errors.New("phone: mixed recording contains no audio frames"))
 	}
+	recorder.finalizeQuality()
 	header := mixedWAVHeader(recorder.dataBytes)
 	if _, err := recorder.file.Seek(0, io.SeekStart); err != nil {
 		recorder.addError(fmt.Errorf("phone: seek mixed recording: %w", err))
@@ -228,7 +251,31 @@ func pcmSample(frame []int16, index int) int16 {
 	return frame[index]
 }
 
-func mixedWAVHeader(dataBytes uint32) []byte {
+func qualityWAVPath(path string) string {
+	return path[:len(path)-len(filepath.Ext(path))] + "_quality.wav"
+}
+
+func (recorder *mixedRecorder) finalizeQuality() {
+	if recorder.qualityFile == nil {
+		return
+	}
+	path := qualityWAVPath(recorder.path)
+	if recorder.qualityErr == nil && recorder.qualityBytes > 0 {
+		header := wavHeader(recorder.qualityBytes, 2)
+		_, recorder.qualityErr = recorder.qualityFile.WriteAt(header, 0)
+	}
+	recorder.qualityErr = errors.Join(recorder.qualityErr, recorder.qualityFile.Close())
+	if recorder.qualityErr == nil && recorder.resultErr == nil && recorder.qualityBytes > 0 {
+		recorder.qualityErr = os.Rename(path+".part", path)
+	}
+	if recorder.qualityErr != nil || recorder.resultErr != nil || recorder.qualityBytes == 0 {
+		_ = os.Remove(path + ".part")
+	}
+}
+
+func mixedWAVHeader(dataBytes uint32) []byte { return wavHeader(dataBytes, 1) }
+
+func wavHeader(dataBytes uint32, channels uint16) []byte {
 	header := make([]byte, mixedWAVHeaderBytes)
 	copy(header[0:4], "RIFF")
 	binary.LittleEndian.PutUint32(header[4:8], 36+dataBytes)
@@ -236,10 +283,10 @@ func mixedWAVHeader(dataBytes uint32) []byte {
 	copy(header[12:16], "fmt ")
 	binary.LittleEndian.PutUint32(header[16:20], 16)
 	binary.LittleEndian.PutUint16(header[20:22], 1)
-	binary.LittleEndian.PutUint16(header[22:24], 1)
+	binary.LittleEndian.PutUint16(header[22:24], channels)
 	binary.LittleEndian.PutUint32(header[24:28], mixedSampleRate)
-	binary.LittleEndian.PutUint32(header[28:32], mixedSampleRate*2)
-	binary.LittleEndian.PutUint16(header[32:34], 2)
+	binary.LittleEndian.PutUint32(header[28:32], mixedSampleRate*2*uint32(channels))
+	binary.LittleEndian.PutUint16(header[32:34], 2*channels)
 	binary.LittleEndian.PutUint16(header[34:36], 16)
 	copy(header[36:40], "data")
 	binary.LittleEndian.PutUint32(header[40:44], dataBytes)

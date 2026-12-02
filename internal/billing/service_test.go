@@ -15,17 +15,69 @@ import (
 
 type storedCall struct {
 	CallID     string
+	CardID     string
 	RequestID  string
 	UserID     string
 	Direction  string
 	Peer       string
 	Status     string
 	EndReason  string
+	StartedAt  time.Time
 	AnsweredAt *time.Time
 	EndedAt    *time.Time
 }
 
 func (storedCall) TableName() string { return "voice_call_records" }
+
+func TestBillingBackfillsActualStartFromMatchingCallRecord(t *testing.T) {
+	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "billing.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.AutoMigrate(&storedCall{}, &CallCharge{}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Date(2026, time.November, 27, 16, 7, 8, 0, time.UTC)
+	answered := started.Add(10 * time.Second)
+	ended := answered.Add(time.Minute)
+	charges := []CallCharge{
+		{UserID: "member", RequestID: "matched", CallID: "call-1", AnsweredAt: &answered, EndedAt: &ended},
+		{UserID: "other", RequestID: "foreign", CallID: "call-2", AnsweredAt: &answered, EndedAt: &ended},
+		{UserID: "member", RequestID: "deleted", CallID: "call-3", AnsweredAt: &answered, EndedAt: &ended},
+		{UserID: "member", RequestID: "saved", CallID: "call-4", StartedAt: &started, AnsweredAt: &answered, EndedAt: &ended},
+	}
+	if err := database.Create(&charges).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Create(&[]storedCall{
+		{UserID: "member", RequestID: "matched", CallID: "call-1", Direction: "outbound", StartedAt: started},
+		{UserID: "member", RequestID: "foreign", CallID: "call-2", Direction: "outbound", StartedAt: started},
+		{UserID: "member", RequestID: "saved", CallID: "call-4", Direction: "outbound", StartedAt: answered},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(database, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Where("call_id = ?", "call-1").Delete(&storedCall{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, err := service.Charges(t.Context(), []string{"matched", "foreign", "deleted", "saved"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"matched", "saved"} {
+		if actual := rows[key].StartedAt; actual == nil || !actual.Equal(started) {
+			t.Fatalf("expected saved original start for %s, got %v", key, actual)
+		}
+	}
+	for _, key := range []string{"foreign", "deleted"} {
+		if actual := rows[key].StartedAt; actual != nil {
+			t.Fatalf("unexpected start for %s: %v", key, actual)
+		}
+	}
+}
 
 func TestBillingAssignmentsAndUsage(t *testing.T) {
 	ctx := t.Context()
@@ -36,7 +88,7 @@ func TestBillingAssignmentsAndUsage(t *testing.T) {
 	if err := identity.Migrate(database); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.AutoMigrate(&resourcecatalog.SubscriptionProfile{}, &resourcecatalog.PhoneNumber{},
+	if err := database.AutoMigrate(&resourcecatalog.CardContainer{}, &resourcecatalog.SubscriptionProfile{}, &resourcecatalog.PhoneNumber{},
 		&resourcecatalog.NumberPool{}, &resourcecatalog.NumberPoolMember{}, &storedCall{}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,29 +133,46 @@ func TestBillingAssignmentsAndUsage(t *testing.T) {
 	assign := func(user, plan, number string) (Subscription, error) {
 		return service.Assign(ctx, user, Assignment{PlanID: plan, StartsOn: "2026-11-16", Lines: []Line{{PoolID: "pool", NumberID: number}}})
 	}
-	if _, err := assign("u1", "monthly-number", "n1"); err != nil {
+	if _, err := service.Assign(ctx, "u1", Assignment{PlanID: "monthly-number", StartsOn: "2026-11-16",
+		Lines: []Line{{PoolID: "pool", NumberID: "n1"}, {PoolID: "pool", NumberID: "n2"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assign("u2", "monthly-usage", "n1"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("exclusive line conflict = %v", err)
+	if err := database.Model(&Subscription{}).Where("user_id = ?", "u1").UpdateColumns(map[string]any{
+		"monthly_basis": PerNumber, "plan_name": "按号包月",
+	}).Error; err != nil {
+		t.Fatal(err)
 	}
-	initial, err := assign("u2", "monthly-usage", "n2")
+	if err := database.Model(&PlanVersion{}).Where("plan_id = ?", "monthly-number").UpdateColumns(map[string]any{
+		"monthly_basis": PerNumber, "name": "按号包月",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service, err = New(database, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Capture(ctx, "u2", "pool", "n1", "bad", true); !errors.Is(err, ErrForbidden) {
+	account, err := service.Access(ctx, "u1")
+	if err != nil || account.Subscription == nil || account.Subscription.Pricing.MonthlyBasis != PerUser ||
+		account.Subscription.Pricing.MonthlyCents != 60000 {
+		t.Fatalf("legacy account terms after migration: %+v, %v", account, err)
+	}
+	initial, err := assign("u2", "monthly-usage", "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Capture(ctx, "u2", "pool", "n2", "bad", true); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("using another subscriber's line = %v", err)
 	}
-	if err := service.Capture(ctx, "u2", "other-pool", "n2", "bad", true); !errors.Is(err, ErrForbidden) {
+	if err := service.Capture(ctx, "u2", "other-pool", "n1", "bad", true); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("using wrong pool = %v", err)
 	}
-	if err := service.Capture(ctx, "u2", "pool", "n2", "automatic", false); !errors.Is(err, ErrForbidden) {
+	if err := service.Capture(ctx, "u2", "pool", "n1", "automatic", false); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("managed user dialed through automatic mode: %v", err)
 	}
 	for _, item := range []struct{ user, id, request string }{
 		{"u1", "n1", "r1"},
-		{"u2", "n2", "r2"},
-		{"u2", "n2", "r3"},
+		{"u2", "n1", "r2"},
+		{"u2", "n1", "r3"},
 	} {
 		if err := service.Capture(ctx, item.user, "pool", item.id, item.request, true); err != nil {
 			t.Fatal(err)
@@ -120,7 +189,7 @@ func TestBillingAssignmentsAndUsage(t *testing.T) {
 		t.Fatalf("directory update modified existing snapshot: %+v, %v", current, err)
 	}
 	summaries, err := service.UserPlanSummaries(ctx)
-	if err != nil || summaries["u1"].Name != "按号包月" || summaries["u1"].NumberCount != 1 ||
+	if err != nil || summaries["u1"].Name != "按账号包月" || summaries["u1"].NumberCount != 2 ||
 		summaries["u2"].Name != "按用户计时" || summaries["u2"].Pending {
 		t.Fatalf("summary changed existing plan or binding: %+v, %v", summaries, err)
 	}
@@ -158,15 +227,44 @@ func TestBillingAssignmentsAndUsage(t *testing.T) {
 		byUser[row.UserID] = row
 	}
 	unlimited, usage := byUser["u1"], byUser["u2"]
-	if unlimited.TotalCents != 30000 || len(unlimited.Calls) != 1 || unlimited.Calls[0].ChargeCents != 0 {
+	if unlimited.TotalCents != 30000 || len(unlimited.Calls) != 1 || unlimited.Calls[0].ChargeCents != 0 ||
+		len(unlimited.Fees) != 1 || unlimited.Fees[0].Quantity != 1 || unlimited.ConnectedSeconds != 61 {
 		t.Fatalf("first month unlimited invoice: %+v", unlimited)
 	}
-	if usage.MonthlyCents != 15000 || usage.TotalCents != 15061 || len(usage.Calls) != 2 {
+	if usage.MonthlyCents != 15000 || usage.TotalCents != 15061 || len(usage.Calls) != 2 || usage.ConnectedSeconds != 61 {
 		t.Fatalf("first month usage invoice: %+v", usage)
 	}
 	charges, err := service.Charges(ctx, []string{"r2", "r3"})
 	if err != nil || charges["r2"].BilledSeconds != 61 || charges["r3"].ChargeCents != 0 || charges["r3"].EndedAt == nil {
 		t.Fatalf("persisted usage: %+v, %v", charges, err)
+	}
+	// An older finalized charge has no card snapshot. Its actual call takes
+	// precedence over the card currently attached to the shared number.
+	if err := database.Model(&CallCharge{}).Where("request_id = ?", "r2").Update("card_id", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Create(&storedCall{
+		CallID: "metered", RequestID: "r2", UserID: "u2", CardID: "other-card",
+		Direction: "outbound", Status: phone.StatusCompleted, AnsweredAt: &now, EndedAt: &ended,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cardInvoices, err := service.CardInvoices(ctx, "2026-11", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byCard := make(map[string]CardInvoice)
+	var cardTotal, connectedTotal int64
+	for _, row := range cardInvoices {
+		byCard[row.Key] = row
+		cardTotal += row.TotalCents
+		connectedTotal += row.ConnectedSeconds
+	}
+	if cardTotal != unlimited.TotalCents+usage.TotalCents || connectedTotal != unlimited.ConnectedSeconds+usage.ConnectedSeconds ||
+		byCard["card:card"].MonthlyCents != 0 || byCard["card:card"].CallCount != 2 ||
+		byCard["card:other-card"].UsageCents != 61 || byCard["card:other-card"].ConnectedSeconds != 61 ||
+		byCard["user-fee"].MonthlyCents != 45000 {
+		t.Fatalf("card invoices did not reconcile: %+v", cardInvoices)
 	}
 	nextMonth, err := service.Invoices(ctx, "2026-12", "u2")
 	if err != nil || len(nextMonth) != 1 || nextMonth[0].TotalCents != 30000 {
@@ -306,8 +404,8 @@ func TestBoundedSubscriptionsPreserveChosenDates(t *testing.T) {
 	if err := database.Model(&Line{}).Where("subscription_id = ?", wrong.ID).Count(&bindings).Error; err != nil || bindings != 0 {
 		t.Fatalf("deleted subscription retained %d bindings: %v", bindings, err)
 	}
-	if _, err := assign("u2", "2026-11-30", "2026-12-02"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("overlapping exclusive reservation: %v", err)
+	if _, err := assign("u2", "2026-11-30", "2026-12-02"); err != nil {
+		t.Fatalf("shared number with an overlapping subscription: %v", err)
 	}
 	if _, err := assign("u2", "2026-12-01", "2026-12-04"); err != nil {
 		t.Fatalf("reuse number after its selected end: %v", err)

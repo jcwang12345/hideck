@@ -95,7 +95,11 @@ test('pool calls prepare media and let the server choose the device', async () =
   try {
     setActivePinia(createPinia())
     const store = usePhoneStore()
-    store.prepareReceiveOnlyMedia = async () => ({ mediaId: 'listen-media', lease: 'browser-lease' })
+    store.prepareReceiveOnlyMedia = async () => {
+      store.mediaId = 'listen-media'
+      store.lease = 'browser-lease'
+      return { mediaId: store.mediaId, lease: store.lease }
+    }
     await store.startPoolListenOnlyCall('pool-us', '+14155550100')
     assert.deepEqual(received, [['pool-us', '+14155550100', 'listen-media', 'browser-lease']])
     assert.equal(store.calls[0]?.call_id, 'call-pool-1')
@@ -145,11 +149,12 @@ test('phone page uses the pool request contract and confines device dialing to a
   assert.match(viewSource, /if \(auth\.isAdmin\) numberPools\.value = await phoneService\.numberPools\(\)\s+else \{\s+const access = await phoneService\.dispatchStatus\(\)/)
   assert.match(viewSource, /memberManaged && boundDialLines\.length > 1/)
   assert.match(serviceSource, /number_id: numberId \|\| undefined/)
+  assert.match(serviceSource, /destination_region: destinationRegion \|\| undefined/)
   assert.match(viewSource, /v-else-if="auth\.isAdmin" class="device-selector is-diagnostic"/)
   assert.match(viewSource, /指定当前线路，仍受设备占用、卡停用和调度锁限制，仅用于管理员线路诊断/)
   assert.doesNotMatch(viewSource, /绕过号码池|绕过.*权限|绕过.*调度/)
   assert.match(viewSource, /@redial="redialRecord"/)
-  assert.match(viewSource, /runDispatchAction\('回拨', \(\) => phone\.startPoolCall\(dispatchPoolID\.value, peer, selectedNumberID\.value\)\)/)
+  assert.match(viewSource, /runDispatchAction\('回拨', \(\) => phone\.startPoolCall\(dispatchPoolID\.value, peer, selectedNumberID\.value, destinationRegion\.value\)\)/)
   assert.doesNotMatch(historySource, /phone\.startCall\(record\.device_id/)
   assert.match(historySource, /emit\('redial', record\)/)
 })

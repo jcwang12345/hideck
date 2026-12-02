@@ -187,7 +187,9 @@ onMounted(() => {
       @retry="fetchDevices"
     />
 
-    <section class="signal-workspace ui-card ui-workspace-glow" aria-label="信号工作台">
+    <ListSkeleton v-if="devicesLastOkAt === null && !devicesError" :rows="4" />
+
+    <section v-if="devicesLastOkAt !== null" class="signal-workspace ui-card ui-workspace-glow" aria-label="信号工作台">
       <div v-if="devices.length > 0" class="mobile-device-picker">
         <span>当前设备</span>
         <el-select v-model="selectedDeviceModel" aria-label="选择当前设备">

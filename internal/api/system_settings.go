@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/yibaiba/hideck/internal/config"
+	"github.com/yibaiba/hideck/internal/device"
+	"github.com/yibaiba/hideck/internal/outbound"
 	"github.com/yibaiba/hideck/pkg/logger"
 
 	"github.com/gin-gonic/gin"
@@ -73,4 +76,49 @@ func rollbackOpenWRTSetting(s *Server, enabled bool) error {
 		return errors.New("设备池未初始化")
 	}
 	return s.pool.ConfigureOpenWRTDynamicInterfaces(context.Background(), enabled)
+}
+
+type outboundCallLimitSettings struct {
+	PerDay   int    `json:"per_day"`
+	Timezone string `json:"timezone"`
+}
+
+func (s *Server) handleGetOutboundCallLimit(c *gin.Context) {
+	if s.pool == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "message": device.ErrOutboundLimiterUnavailable.Error()})
+		return
+	}
+	limit, err := s.pool.CallNumberDailyLimit()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, outboundCallLimitSettings{PerDay: limit.PerDay, Timezone: limit.Zone})
+}
+
+func (s *Server) handleUpdateOutboundCallLimit(c *gin.Context) {
+	var request struct {
+		PerDay int `json:"per_day"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil || request.PerDay < 1 || request.PerDay > outbound.MaxCallNumberDailyLimit {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": fmt.Sprintf("每日外呼上限必须是 1 至 %d 的整数", outbound.MaxCallNumberDailyLimit)})
+		return
+	}
+	if s.pool == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "message": device.ErrOutboundLimiterUnavailable.Error()})
+		return
+	}
+	limit, err := s.pool.SaveCallNumberDailyLimit(request.PerDay, func(limit outbound.CallNumberDaily) error {
+		return config.UpdateCallNumberDailyLimitInFile(s.configPath, limit)
+	})
+	if errors.Is(err, device.ErrOutboundLimiterUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "message": err.Error()})
+		return
+	}
+	if err != nil {
+		logger.Error("保存每号每日外呼上限失败", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "保存每日外呼上限失败，请检查服务端配置文件"})
+		return
+	}
+	c.JSON(http.StatusOK, outboundCallLimitSettings{PerDay: limit.PerDay, Timezone: limit.Zone})
 }

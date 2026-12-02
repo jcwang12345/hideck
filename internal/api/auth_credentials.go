@@ -135,12 +135,12 @@ func (s *Server) authSnapshot() config.WebConfig {
 	return s.auth
 }
 
-func (s *Server) createLoginSession(ctx context.Context, username string, password string) (authenticatedSession, bool, error) {
+func (s *Server) createLoginSession(ctx context.Context, username string, password string, client identity.SessionClient) (authenticatedSession, bool, error) {
 	if s.identityInitErr != nil {
 		return authenticatedSession{}, true, s.identityInitErr
 	}
 	if s.identityService != nil {
-		result, err := s.identityService.Login(ctx, username, password)
+		result, err := s.identityService.LoginForClient(ctx, username, password, client)
 		if errors.Is(err, identity.ErrInvalidCredentials) {
 			return authenticatedSession{}, false, nil
 		}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
+	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/dispatch"
 	"github.com/yibaiba/hideck/internal/notify"
 	"github.com/yibaiba/hideck/internal/phone"
@@ -52,7 +53,16 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 	if actorID == "" || deviceID == "" || callee == "" {
 		return nil, dispatchAttemptError{code: "invalid_request", err: errors.New("用户、设备和目标号码不能为空")}
 	}
-	resource, err := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, iccid, numberID)
+	worker := s.pool.GetWorker(deviceID)
+	if worker == nil {
+		return nil, dispatchAttemptError{code: "no_resource", err: errors.New("线路设备已离线")}
+	}
+	index, err := db.GetLearnedSIMPhoneNumberIndex()
+	if err != nil {
+		return nil, dispatchAttemptError{code: "dispatch_unavailable", err: err}
+	}
+	detected := learnedProfileNumber(index, iccid, worker.GetCachedIMSI())
+	resource, err := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, iccid, numberID, detected)
 	if err != nil {
 		if errors.Is(err, resourcecatalog.ErrNotFound) {
 			return nil, dispatchAttemptError{code: "resource_unmapped", err: errors.New("当前设备、SIM Profile 与主叫号码尚未完整映射到资源目录")}
@@ -61,10 +71,6 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 	}
 	if _, err := checkOutboundDestination(resource.Number, callee, resource.Profile.IMSI); err != nil {
 		return nil, err
-	}
-	worker := s.pool.GetWorker(deviceID)
-	if worker == nil {
-		return nil, dispatchAttemptError{code: "no_resource", err: errors.New("线路设备已离线")}
 	}
 	active, err := s.dispatcher.ActiveLeases(ctx)
 	if err != nil {
@@ -277,9 +283,9 @@ func respondManagedOutboundError(c businessContext, err error) {
 	code := dispatchErrorCode(err)
 	status := http.StatusInternalServerError
 	switch code {
-	case "invalid_request", "invalid_destination":
+	case "invalid_request", "invalid_destination", "destination_region_required", "caller_country_mismatch":
 		status = http.StatusBadRequest
-	case "destination_not_allowed":
+	case "destination_not_allowed", "destination_country_unbound":
 		status = http.StatusForbidden
 	case "resource_unmapped", "no_resource":
 		status = http.StatusConflict
