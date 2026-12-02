@@ -9,6 +9,7 @@ import { t } from '../i18n'
 
 const props = defineProps<{
   device: DeviceOverviewItem
+  networkTerminal?: boolean
   rotating: boolean
   rebooting: boolean
   reconnecting: boolean
@@ -51,7 +52,7 @@ const identityItems = computed(() => [
       <div class="min-w-0">
         <span class="device-workspace-kicker">DEVICE WORKSPACE</span>
         <div class="device-workspace-title-row">
-          <h1 class="device-workspace-title">{{ device.name || device.id }}</h1>
+          <h1 class="device-workspace-title">{{ device.name || device.local_device_id || device.id }}</h1>
           <span class="device-workspace-status">
             <StatusLight :tone="status.tone" size="sm" :animated="status.animated" />
             {{ lifecycleStatusLabel(device.lifecycle_phase) || status.label }}
@@ -80,7 +81,7 @@ const identityItems = computed(() => [
     </div>
 
     <div class="device-workspace-actions" aria-label="当前设备操作">
-      <el-button @click="emit('openSms')" class="ui-glass-border !border-0">
+      <el-button v-if="!networkTerminal" @click="emit('openSms')" class="ui-glass-border !border-0">
         <el-icon><Mail24Regular /></el-icon>
         {{ t('devices.sms') }}
       </el-button>
@@ -88,7 +89,7 @@ const identityItems = computed(() => [
         <el-icon><ArrowSync24Regular /></el-icon>
         {{ t('devices.reconnectVowifi') }}
       </el-button>
-      <el-button v-else :loading="rotating" :disabled="!device.network_connected" @click="emit('rotateIp')" class="ui-glass-border !border-0">
+      <el-button v-else-if="!networkTerminal" :loading="rotating" :disabled="!device.network_connected" @click="emit('rotateIp')" class="ui-glass-border !border-0">
         <el-icon><ArrowSync24Regular /></el-icon>
         {{ t('devices.rotateIp') }}
       </el-button>

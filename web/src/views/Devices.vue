@@ -34,7 +34,7 @@ import { t, useLocale } from '../i18n'
 
 useLocale()
 import { toAppError } from '../services/http'
-import { devicesService } from '../services/devices'
+import { devicesService, type NetworkTerminal } from '../services/devices'
 import { cardsService } from '../services/cards'
 import { createEmptyTrafficAnalysis, trafficService, type TrafficRange } from '../services/traffic'
 import {
@@ -47,7 +47,7 @@ import {
 const router = useRouter()
 const route = useRoute()
 const devicesStore = useDevicesStore()
-const { list: storeList, discovered: storeDiscovered, pcscDiscoveryError, deviceLimit } = storeToRefs(devicesStore)
+const { deviceLimit } = storeToRefs(devicesStore)
 
 let listAbort: AbortController | null = null
 let detailAbort: AbortController | null = null
@@ -57,6 +57,38 @@ const detailPollFailCount = ref(0)
 const listPollFailCount = ref(0)
 const detailPollWarned = ref(false)
 const listPollWarned = ref(false)
+
+const networkTerminals = ref<NetworkTerminal[]>([])
+const selectedTerminal = ref('')
+const addTerminal = ref('')
+const addTerminalName = computed(() => networkTerminals.value.find((terminal) => terminal.id === addTerminal.value)?.name)
+let addDiscoveryVersion = 0
+const selectedTerminalOnline = computed(() => !selectedTerminal.value ||
+  networkTerminals.value.some((terminal) => terminal.id === selectedTerminal.value && terminal.online))
+
+async function refreshNetworkTerminals() {
+  const result = await devicesService.listTerminals()
+  if (result.ok) networkTerminals.value = result.data
+}
+
+async function changeTerminal(terminalID: string) {
+  if (terminalID === selectedTerminal.value) return
+  listAbort?.abort()
+  detailAbort?.abort()
+  selectedTerminal.value = terminalID
+  selectedId.value = ''
+  devices.value = []
+  deviceLimit.value = 0
+  clearSelectedDetail()
+  editConfig.value = null
+  activeTab.value = 'overview'
+  hasAutoSelected.value = false
+  if (selectedTerminalOnline.value) await fetchAll()
+  else {
+    loadError.value = null
+    loading.value = false
+  }
+}
 
 const loading = ref(true)
 const activeTab = ref('overview')
@@ -152,7 +184,7 @@ const filteredDevices = computed<DeviceMgmtListItem[]>(() => {
 
   if (q) {
     list = list.filter(d => {
-      const hay = `${d?.id || ''} ${d?.name || ''} ${d?.modem?.iccid || ''} ${d?.modem?.imei || ''} ${d?.interface || ''}`.toLowerCase()
+      const hay = `${d?.local_device_id || d.id || ''} ${d?.name || ''} ${d?.modem?.iccid || ''} ${d?.modem?.imei || ''} ${d?.interface || ''}`.toLowerCase()
       return hay.includes(q)
     })
   }
@@ -185,6 +217,10 @@ const selectedListItem = computed<DeviceMgmtListItem | null>(() => {
 const selectedDevice = computed<DeviceOverviewItem | null>(() => {
   return selectedDetail.value
 })
+const selectedOverview = computed(() => {
+  const detail = selectedDevice.value
+  return detail && selectedTerminal.value ? { ...detail, e911_setup_available: false } : detail
+})
 const selectedE911Copy = computed(() => e911AddressPresentation(selectedDevice.value?.e911_address_configured))
 
 const RADIO_LIVE_GRACE_MS = 3000
@@ -215,7 +251,7 @@ function firstQueryValue(value: unknown): string {
 
 function applyRouteSelection(): boolean {
   const tab = firstQueryValue(route.query.tab).trim()
-  if (deviceTabs.has(tab)) {
+  if (deviceTabs.has(tab) && !(selectedTerminal.value && tab === 'card')) {
     activeTab.value = tab
   }
 
@@ -508,6 +544,7 @@ function resetDeviceTrafficAnalysis() {
 }
 
 async function fetchDeviceTrafficAnalysis(id = selectedDetail.value?.id || selectedId.value) {
+  if (selectedTerminal.value) return
   const detail = selectedDetail.value
   const deviceID = String(id || '').trim()
   if (!deviceID) {
@@ -669,7 +706,7 @@ watch(
 )
 
 async function fetchCardPolicy(iccid: string | undefined) {
-  const cardID = String(iccid || '').trim()
+  const cardID = selectedTerminal.value ? '' : String(iccid || '').trim()
   const requestToken = cardPolicyRequestScope.begin(cardID)
   cardPolicy.value = null
   cardPolicyError.value = null
@@ -715,13 +752,15 @@ watch(
 async function fetchAll() {
   loading.value = true
   loadError.value = null
+  listAbort?.abort()
+  const request = new AbortController()
+  listAbort = request
   try {
     const prevSelected = selectedId.value
-    if (listAbort) listAbort.abort()
-    listAbort = new AbortController()
-    const listResult = await devicesStore.fetchList(listAbort.signal)
+    const listResult = await devicesStore.fetchList(request.signal, selectedTerminal.value)
+    if (request.signal.aborted || request !== listAbort) return
     if (!listResult.ok) throw new Error(listResult.error.message)
-    devices.value = (storeList.value || []) as DeviceMgmtListItem[]
+    devices.value = listResult.data.devices as DeviceMgmtListItem[]
     loadLastOkAt.value = Date.now()
     applyRouteSelection()
 
@@ -738,13 +777,10 @@ async function fetchAll() {
     if (selectionChanged) {
       await fetchSelectedDetail(selectedId.value)
     }
-    if (selectionChanged || !editConfig.value) await syncEditConfigFromSelected()
+    if (request === listAbort && (selectionChanged || !editConfig.value)) await syncEditConfigFromSelected()
   } catch (e: unknown) {
     const err = toAppError(e)
-    if (err.code === 'ERR_CANCELED') {
-      loading.value = false
-      return
-    }
+    if (request !== listAbort || err.code === 'ERR_CANCELED') return
     loadError.value = {
       message: err.message || '加载设备信息失败',
       status: err.status,
@@ -752,7 +788,7 @@ async function fetchAll() {
       url: err.url
     }
   } finally {
-    loading.value = false
+    if (request === listAbort) loading.value = false
   }
 }
 
@@ -761,9 +797,11 @@ async function refreshListOnly() {
     const prevSelected = selectedId.value
     if (listAbort) listAbort.abort()
     listAbort = new AbortController()
-    const listResult = await devicesStore.fetchList(listAbort.signal)
+    const request = listAbort
+    const listResult = await devicesStore.fetchList(request.signal, selectedTerminal.value)
+    if (request.signal.aborted || request !== listAbort) return
     if (!listResult.ok) throw new Error(listResult.error.message)
-    devices.value = (storeList.value || []) as DeviceMgmtListItem[]
+    devices.value = listResult.data.devices as DeviceMgmtListItem[]
     // 自动刷新时如果当前选中的设备突然不在列表中，不要强行将其重置。
     // 这可以避免正在配置某设备时，因为网络或拔插一秒钟的掉线导致系统强制关闭当前配置并把页面顶上去拉回到第一项。
     if (!hasAutoSelected.value && !selectedId.value && devices.value.length) {
@@ -960,7 +998,7 @@ async function rebootModem() {
 async function rescanDevices() {
   rescanning.value = true
   try {
-    const result = await devicesService.rescanAll()
+    const result = await devicesService.rescanAll(selectedTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '重新扫描失败')
     ElMessage.success('设备重新扫描完成')
     await fetchAll()
@@ -1088,6 +1126,8 @@ async function deleteDevice() {
 }
 
 function openAddDialog() {
+  addTerminal.value = selectedTerminal.value
+  discovered.value = []
   addDialogOpen.value = true
   addSelected.value = null
   addConfig.value = {
@@ -1105,21 +1145,26 @@ function openAddDialog() {
 }
 
 async function refreshDiscoveredForAdd() {
+  const version = ++addDiscoveryVersion
+  const terminalID = addTerminal.value
+  const isCurrent = () => version === addDiscoveryVersion && addDialogOpen.value && terminalID === addTerminal.value
   discovering.value = true
   try {
-    const result = await devicesStore.fetchDiscovered()
+    const result = await devicesStore.fetchDiscovered(terminalID)
+    if (!isCurrent()) return
     if (result.ok) {
-      discovered.value = Array.isArray(storeDiscovered.value) ? storeDiscovered.value : []
-      if (pcscDiscoveryError.value && !isPCSCServiceUnavailable(pcscDiscoveryError.value)) {
-        ElMessage.warning(`PC/SC 读卡器探测失败: ${pcscDiscoveryError.value}`)
+      discovered.value = result.data.devices
+      const pcscError = result.data.pcscError
+      if (pcscError && !isPCSCServiceUnavailable(pcscError)) {
+        ElMessage.warning(`PC/SC 读卡器探测失败: ${pcscError}`)
       }
     } else {
       ElMessage.error(result.error.message)
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
+    if (isCurrent()) ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
-    discovering.value = false
+    if (version === addDiscoveryVersion) discovering.value = false
   }
 }
 
@@ -1167,7 +1212,7 @@ async function addDevice() {
       return
     }
     applyDiscoveredToAddConfig(addSelected.value)
-    const result = await devicesService.addManaged(addConfig.value)
+    const result = await devicesService.addManaged(addConfig.value, addTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '添加失败')
     const warning = result.data.warning
     const started = result.data.started
@@ -1244,7 +1289,8 @@ watch(activeTab, (tab, prevTab) => {
 })
 
 onMounted(() => {
-  fetchAll()
+  void refreshNetworkTerminals()
+  void fetchAll()
   getMccMncIndex().then(index => {
     mccMncIndex.value = index
   }).catch(() => {})
@@ -1258,7 +1304,21 @@ onBeforeUnmount(() => {
 })
 
 // 由于 SSE 只订阅当前选中的单设备详情，恢复列表的低频拉取（无 IPC 开销）以同步左右设备增减和状态跳变。
-const listEnabled = computed(() => !loading.value)
+usePollingScheduler(refreshNetworkTerminals, 15000, { immediate: false, maxIntervalMs: 60000 })
+watch(selectedTerminalOnline, (online) => {
+  if (online && selectedTerminal.value) void fetchAll()
+  if (!online && selectedTerminal.value) {
+    listAbort?.abort()
+    detailAbort?.abort()
+    listAbort = null
+    loading.value = false
+    devices.value = []
+    deviceLimit.value = 0
+    selectedId.value = ''
+    clearSelectedDetail()
+  }
+})
+const listEnabled = computed(() => !loading.value && selectedTerminalOnline.value)
 usePollingScheduler(refreshListOnly, 15000, {
   enabled: listEnabled,
   maxIntervalMs: 120000,
@@ -1300,7 +1360,7 @@ function setupSSE() {
   resetRollingTrafficWindow()
 
   const id = selectedId.value
-  if (!id) {
+  if (!id || selectedTerminal.value) {
     return
   }
 
@@ -1335,6 +1395,13 @@ onBeforeUnmount(() => {
   overviewStream?.disconnect()
 })
 
+const remoteDetailPolling = computed(() => Boolean(selectedTerminal.value && selectedId.value && selectedTerminalOnline.value))
+usePollingScheduler(refreshSelectedDetailOnly, 10000, {
+  enabled: remoteDetailPolling,
+  immediate: false,
+  maxIntervalMs: 45000
+})
+
 usePollingScheduler(async () => {
   if (activeTab.value !== 'overview') return
   if (!selectedDetail.value?.id || !selectedDetail.value.network_connected) return
@@ -1355,12 +1422,27 @@ usePollingScheduler(async () => {
         <p>集中查看线路状态，并管理 SIM、eSIM 与连接配置</p>
       </div>
       <div class="device-global-actions">
+        <el-select
+          v-if="networkTerminals.length"
+          :model-value="selectedTerminal || 'local'"
+          aria-label="选择插卡终端"
+          class="device-terminal-select"
+          @change="changeTerminal($event === 'local' ? '' : $event)"
+        >
+          <el-option label="本机" value="local" />
+          <el-option
+            v-for="terminal in networkTerminals"
+            :key="terminal.id"
+            :label="terminal.online ? terminal.name : `${terminal.name} · 离线`"
+            :value="terminal.id"
+          />
+        </el-select>
         <RefreshButton :loading="loading" @click="fetchAll" />
-        <el-button @click="rescanDevices" :loading="rescanning" class="ui-glass-border !border-0">
+        <el-button @click="rescanDevices" :loading="rescanning" :disabled="!selectedTerminalOnline" class="ui-glass-border !border-0">
           <el-icon><ArrowSync24Regular /></el-icon>
           {{ t('devices.rescan') }}
         </el-button>
-        <el-button type="primary" @click="openAddDialog" class="!border-0">
+        <el-button type="primary" :disabled="!selectedTerminalOnline" @click="openAddDialog" class="!border-0">
           <el-icon><Add24Regular /></el-icon>
           {{ t('devices.add') }}
         </el-button>
@@ -1381,7 +1463,7 @@ usePollingScheduler(async () => {
     />
 
     <button
-      v-if="selectedDevice?.e911_setup_available"
+      v-if="selectedOverview?.e911_setup_available"
       type="button"
       class="mobile-e911-shortcut"
       :disabled="e911Starting"
@@ -1418,6 +1500,7 @@ usePollingScheduler(async () => {
         <section class="device-workspace-shell ui-card">
           <DeviceDetailHeader
             :device="selectedDevice"
+            :network-terminal="Boolean(selectedTerminal)"
             :rotating="rotating"
             :rebooting="rebooting"
             :reconnecting="reconnectingVoWiFi"
@@ -1433,7 +1516,7 @@ usePollingScheduler(async () => {
               <el-tab-pane :label="t('devices.overview')" name="overview">
               <div class="space-y-6">
                 <DeviceOverviewTab
-                  :device="selectedDevice"
+                  :device="selectedOverview"
                   :sim-operator-display="selectedSimOperatorDisplay"
                   :sim-operator-country-code="selectedSimOperatorCountryCode"
                   :traffic-speed-rx="trafficSpeedRx"
@@ -1444,6 +1527,7 @@ usePollingScheduler(async () => {
                   @setup-e911="openSelectedE911Websheet"
                 />
                 <TrafficAnalysisPanel
+                  v-if="!selectedTerminal"
                   :analysis="deviceAnalysis"
                   :loading="deviceAnalysisLoading"
                   :error="deviceAnalysisError"
@@ -1460,7 +1544,7 @@ usePollingScheduler(async () => {
               </div>
             </el-tab-pane>
             <el-tab-pane :label="t('devices.esim')" name="esim" lazy>
-              <DeviceEsimTab :device-id="selectedDevice.id" :device-imei="selectedDevice.modem?.imei || ''" :is-active="activeTab === 'esim'" :device-online="selectedDevice.running === true" />
+              <DeviceEsimTab :key="selectedDevice.id" :network-terminal="Boolean(selectedTerminal)" :device-id="selectedDevice.id" :device-imei="selectedDevice.modem?.imei || ''" :is-active="activeTab === 'esim'" :device-online="selectedDevice.running === true" />
             </el-tab-pane>
             <el-tab-pane :label="t('devices.at')" name="at" lazy>
               <DeviceAtTab
@@ -1473,7 +1557,7 @@ usePollingScheduler(async () => {
             <el-tab-pane :label="t('devices.ussd')" name="ussd" lazy>
               <DeviceUssdTab :device-id="selectedDevice.id" />
             </el-tab-pane>
-            <el-tab-pane :label="t('devices.policy')" name="card" lazy>
+            <el-tab-pane v-if="!selectedTerminal" :label="t('devices.policy')" name="card" lazy>
               <div v-if="cardPolicyLoading" class="tab-loading-state ui-panel-muted">
                 <el-skeleton :rows="4" animated />
               </div>
@@ -1515,6 +1599,7 @@ usePollingScheduler(async () => {
                 v-else
                 :edit-config="editConfig"
                 :device-status="selectedDetail"
+                :network-terminal="Boolean(selectedTerminal)"
                 :saving="saving"
                 :deleting="deleting"
                 :retrying-pin="retryingPIN"
@@ -1545,8 +1630,8 @@ usePollingScheduler(async () => {
             <el-icon><Sim24Regular /></el-icon>
           </div>
           <span>DEVICE WORKSPACE</span>
-          <h2>{{ loadError ? '设备数据不可用' : '等待设备接入' }}</h2>
-          <p>{{ loadError ? '请根据上方错误信息重试真实请求' : '添加或选择设备后，可在这里管理连接、eSIM 与终端' }}</p>
+          <h2>{{ !selectedTerminalOnline ? '插卡终端离线' : loadError ? '设备数据不可用' : '等待设备接入' }}</h2>
+          <p>{{ !selectedTerminalOnline ? '终端重新连上后会自动加载设备。' : loadError ? '请根据上方错误信息重试真实请求' : '添加或选择设备后，可在这里管理连接、eSIM 与终端' }}</p>
         </section>
       </main>
     </div>
@@ -1554,6 +1639,7 @@ usePollingScheduler(async () => {
 
   <DeviceAddDialog
     v-model="addDialogOpen"
+    :terminal-name="addTerminalName"
     :discovering="discovering"
     :unconfigured-discovered="addableDiscovered"
     :add-selected="addSelected"
@@ -1570,6 +1656,7 @@ usePollingScheduler(async () => {
 </template>
 
 <style scoped>
+.device-terminal-select { width: min(11rem, 100%); }
 .devices-page {
   container-type: inline-size;
 }

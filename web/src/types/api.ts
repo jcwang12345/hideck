@@ -134,6 +134,8 @@ export type DeviceLifecyclePhase =
 
 export type DeviceOverviewItem = {
   id: string
+  terminal_id?: string
+  local_device_id?: string
   name: string
   running: boolean
   healthy: boolean
@@ -181,6 +183,8 @@ export type DeviceOverviewItem = {
 
 export type DeviceMgmtListItem = {
   id: string
+  terminal_id?: string
+  local_device_id?: string
   name: string
   running: boolean
   healthy: boolean

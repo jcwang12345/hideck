@@ -31,6 +31,7 @@ import (
 	"github.com/yibaiba/hideck/internal/phone"
 	proxyserver "github.com/yibaiba/hideck/internal/proxy/server"
 	"github.com/yibaiba/hideck/internal/proxy/traffic"
+	"github.com/yibaiba/hideck/internal/terminal"
 	"github.com/yibaiba/hideck/internal/upstreamproxy"
 	"github.com/yibaiba/hideck/internal/volte"
 	"github.com/yibaiba/hideck/internal/webdavarchive"
@@ -46,9 +47,14 @@ func main() {
 	var configPath string
 	var backendOnly bool
 	var checkMP3Encoder bool
+	var terminalRegistry, terminalID, terminalCenter, terminalTokenFile string
 	flag.StringVar(&configPath, "c", "config/config.yaml", "config file path")
 	flag.BoolVar(&backendOnly, "backend-only", false, "run as backend-only (disable embedded web UI)")
 	flag.BoolVar(&checkMP3Encoder, "check-mp3-encoder", false, "verify the native MP3 recording encoder and exit")
+	flag.StringVar(&terminalRegistry, "terminal-registry", "", "enable network terminals with the local JSON registry")
+	flag.StringVar(&terminalID, "terminal-id", "", "run as the named network terminal")
+	flag.StringVar(&terminalCenter, "terminal-center", "", "HTTPS origin of the central server")
+	flag.StringVar(&terminalTokenFile, "terminal-token-file", "", "file containing this terminal's access token")
 	flag.Parse()
 	if checkMP3Encoder {
 		if err := audiotranscode.New().CheckMP3Encoder(); err != nil {
@@ -56,6 +62,25 @@ func main() {
 		}
 		log.Print("MP3 encoder check passed")
 		return
+	}
+
+	var terminalHub *terminal.Hub
+	var terminalAgent *terminal.Agent
+	if terminalID != "" || terminalCenter != "" || terminalTokenFile != "" {
+		if terminalRegistry != "" || terminalID == "" || terminalCenter == "" || terminalTokenFile == "" {
+			log.Fatal("terminal agent requires -terminal-id, -terminal-center and -terminal-token-file")
+		}
+		agent, err := terminal.NewAgent(terminalID, terminalCenter, terminalTokenFile)
+		if err != nil {
+			log.Fatalf("初始化插卡终端失败: %v", err)
+		}
+		terminalAgent = agent
+	} else if terminalRegistry != "" {
+		hub, err := terminal.LoadHub(terminalRegistry)
+		if err != nil {
+			log.Fatalf("读取插卡终端注册表失败: %v", err)
+		}
+		terminalHub = hub
 	}
 
 	// 1. 加载配置
@@ -193,7 +218,7 @@ func main() {
 
 	if err := voiceGW.Start(context.Background()); err != nil {
 		logger.Error("语音网关启动失败", "err", err)
-	} else {
+	} else if terminalAgent == nil {
 		logger.Info("语音网关已启动")
 
 		// 通知管理器初始化
@@ -210,6 +235,10 @@ func main() {
 
 	// 5. 启动工作器 (代理, 短信, 健康检查)
 	_ = pool.StartAll()
+	if terminalAgent != nil {
+		runNetworkTerminal(terminalAgent, cfg, pool, voiceGW, configPath)
+		return
+	}
 
 	trafficSampler := traffic.New(traffic.Options{Pool: pool, Mgr: proxyMgr})
 	trafficSampler.Start()
@@ -282,6 +311,7 @@ func main() {
 	}
 
 	apiServer := api.New(cfg, pool, staticFS, proxyMgr, voiceGW, notifyMgr, configPath)
+	apiServer.SetNetworkTerminals(terminalHub)
 	archiveManager, err := webdavarchive.NewManager(webdavarchive.ManagerOptions{
 		Store: webdavarchive.NewDatabaseStore(db.DB), RecordingDir: voiceRecordingDirectory,
 		Config: archiveRuntimeConfig(cfg.Archive),

@@ -5,6 +5,7 @@ import { isWwanQmiControlPath } from '../utils/deviceBackend'
 import { ArrowSync24Regular, Save24Regular } from '@vicons/fluent'
 
 const props = defineProps<{
+  terminalName?: string
   modelValue: boolean
   discovering: boolean
   unconfiguredDiscovered: DiscoveredDevice[]
@@ -95,7 +96,7 @@ watch(
   <el-dialog
     :model-value="modelValue"
     @update:model-value="handleDialogModelUpdate"
-    title="添加设备配置"
+    :title="terminalName ? `添加设备到 ${terminalName}` : '添加设备配置'"
     width="min(720px, 92vw)"
     class="glass-modal add-device-dialog"
   >

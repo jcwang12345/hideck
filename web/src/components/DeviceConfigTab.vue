@@ -11,6 +11,7 @@ import { normalizeManagedDeviceBackend } from '../utils/deviceBackend'
 import MBNPanel from './MBNPanel.vue'
 
 const props = defineProps<{
+  networkTerminal?: boolean
   editConfig: DeviceConfigDTO | null
   deviceStatus?: DeviceOverviewItem | null
   saving: boolean
@@ -145,7 +146,7 @@ const expandedSettings = ref<string[]>([])
             <span class="mbn-entry-action">{{ expandedSettings.includes('mbn') ? '收起' : '展开' }}</span>
           </span>
         </template>
-        <MBNPanel :device-id="editConfig.id" />
+        <MBNPanel v-if="!networkTerminal" :device-id="editConfig.id" />
       </el-collapse-item>
     </el-collapse>
   </section>

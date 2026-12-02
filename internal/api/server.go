@@ -39,6 +39,7 @@ import (
 	"github.com/yibaiba/hideck/internal/proxy/server"
 	proxytraffic "github.com/yibaiba/hideck/internal/proxy/traffic"
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
+	"github.com/yibaiba/hideck/internal/terminal"
 	"github.com/yibaiba/hideck/internal/updater"
 	"github.com/yibaiba/hideck/internal/webdavarchive"
 	vwebsheet "github.com/yibaiba/hideck/internal/websheet"
@@ -103,7 +104,8 @@ type Server struct {
 	mcpConnections          *mcpserver.Connections
 	cfg                     config.ServerConfig // HTTP 服务器配置
 	fullCfg                 *config.Config      // 完整配置引用
-	pool                    *device.Pool        // 设备工作器池
+	networkTerminals        *terminal.Hub
+	pool                    *device.Pool // 设备工作器池
 	utClient                utClientFunc
 	auth                    config.WebConfig // Web 认证配置
 	identityService         *identity.Service
@@ -460,6 +462,9 @@ func (s *Server) newRouter() *gin.Engine {
 	r.NoRoute(s.handleStatic)
 
 	r.Any("/mcp", s.serveMCP)
+	if s.networkTerminals != nil {
+		r.GET(terminal.ConnectPath, gin.WrapH(s.networkTerminals))
+	}
 
 	// API 路由组
 	api := r.Group("/api")
@@ -482,6 +487,8 @@ func (s *Server) newRouter() *gin.Engine {
 	// 以下接口需要鉴权
 	api.Use(s.authMiddleware())
 	api.Use(s.memberRouteGuardMiddleware())
+	api.GET("/terminals", RequireRole(identity.RoleAdmin), s.listNetworkTerminals)
+	api.Use(s.networkTerminalMiddleware)
 	s.registerIdentityRoutes(api)
 	s.registerIdentityAdminRoutes(api.Group("/admin", RequireRole(identity.RoleAdmin)))
 	s.registerResourceRoutes(api)
@@ -678,6 +685,9 @@ func isCommandEventStreamPath(path string) bool {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.networkTerminals != nil {
+		s.networkTerminals.Close()
+	}
 	if s.aiVoice != nil {
 		s.aiVoice.cancel()
 		select {

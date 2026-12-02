@@ -104,10 +104,26 @@ async function withEsimBusyRetry<T>(fn: () => Promise<T>) {
   throw lastErr instanceof Error ? lastErr : new Error('eSIM operation failed after retries')
 }
 
+export type NetworkTerminal = {
+  id: string
+  name: string
+  online: boolean
+}
+
+function terminalParams(terminalId?: string) {
+  return terminalId ? { terminal_id: terminalId } : {}
+}
+
 export const devicesService = {
-  listManaged(signal?: AbortSignal) {
+  listTerminals() {
     return callService(async () => {
-      const res = await api.get('/devices', { signal })
+      const res = await api.get<{ terminals: NetworkTerminal[] }>('/terminals')
+      return res.data.terminals || []
+    })
+  },
+  listManaged(signal?: AbortSignal, terminalId?: string) {
+    return callService(async () => {
+      const res = await api.get('/devices', { signal, params: terminalParams(terminalId) })
       return {
         devices: (res.data?.devices || []) as DeviceListVM[],
         deviceLimit: (typeof res.data?.device_limit === 'number' ? res.data.device_limit : 0) as number,
@@ -126,9 +142,9 @@ export const devicesService = {
       return (res?.data?.config || null) as DeviceConfigDTO | null
     })
   },
-  listDiscovered() {
+  listDiscovered(terminalId?: string) {
     return callService(async () => {
-      const res = await api.get('/devices/discovered', { params: { with_imei: 1 } })
+      const res = await api.get('/devices/discovered', { params: { with_imei: 1, ...terminalParams(terminalId) } })
       return {
         devices: (res.data?.devices || []) as DiscoveredDevice[],
         pcscError: typeof res.data?.pcsc_error === 'string' ? res.data.pcsc_error : ''
@@ -217,9 +233,9 @@ export const devicesService = {
       return true
     })
   },
-  rescanAll() {
+  rescanAll(terminalId?: string) {
     return callService(async () => {
-      await api.post('/devices/actions/rescan')
+      await api.post('/devices/actions/rescan', undefined, { params: terminalParams(terminalId) })
       return true
     })
   },
@@ -256,7 +272,7 @@ export const devicesService = {
       return true
     })
   },
-  addManaged(config: DeviceConfigDTO) {
+  addManaged(config: DeviceConfigDTO, terminalId?: string) {
     return callService(async () => {
       const {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -269,7 +285,7 @@ export const devicesService = {
         vowifi_enabled: _voWiFiEnabled,
         ...deviceConfig
       } = config
-      const res = await api.post<AddDeviceResponse>('/devices', { config: deviceConfig })
+      const res = await api.post<AddDeviceResponse>('/devices', { config: deviceConfig }, { params: terminalParams(terminalId) })
       return {
         warning: typeof res.data?.warning === 'string' ? res.data.warning : '',
         started: res.data?.started === true

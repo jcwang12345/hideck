@@ -71,8 +71,9 @@ export const useDevicesStore = defineStore('devices', () => {
     }
   }
 
-  async function fetchList(signal?: AbortSignal) {
-    const result = await devicesService.listManaged(signal)
+  async function fetchList(signal?: AbortSignal, terminalId?: string) {
+    const result = await devicesService.listManaged(signal, terminalId)
+    if (signal?.aborted) return result
     if (result.ok) {
       list.value = result.data.devices
       deviceLimit.value = result.data.deviceLimit
@@ -96,8 +97,8 @@ export const useDevicesStore = defineStore('devices', () => {
     return result
   }
 
-  async function fetchDiscovered() {
-    const result = await devicesService.listDiscovered()
+  async function fetchDiscovered(terminalId?: string) {
+    const result = await devicesService.listDiscovered(terminalId)
     if (result.ok) {
       discovered.value = Array.isArray(result.data.devices) ? result.data.devices : []
       pcscDiscoveryError.value = result.data.pcscError
