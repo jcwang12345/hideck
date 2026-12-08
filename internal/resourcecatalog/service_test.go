@@ -371,6 +371,59 @@ func TestSyncObservationPrimarySlotAfterEUICCCacheClears(t *testing.T) {
 	}
 }
 
+func TestSyncObservationKnownEUICCDoesNotCreatePrimaryAlias(t *testing.T) {
+	service := newTestService(t)
+	ctx := context.Background()
+	const iccid = "8901000000000000071"
+	const aid = "A0000005591010FFFFFFFF8900000100"
+	full, err := service.SyncObservation(ctx, CardObservation{
+		DeviceID: "terminal~wwan7", SlotID: aid, ISDRAID: aid, EID: "89049032000001000000113509931071",
+		CardPresent: true, ProfilesComplete: true,
+		Profiles: []ProfileObservation{
+			{ICCID: iccid, Active: true, Name: "Travel"},
+			{ICCID: "8901000000000000072", Name: "Spare"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := CardObservation{
+		DeviceID: "terminal~wwan7", SlotID: "primary", CardPresent: true, ProfilesComplete: true,
+		Profiles: []ProfileObservation{{ICCID: iccid + "F", Active: true}},
+	}
+	fallback, err := service.SyncObservation(ctx, primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := service.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || fallback.ID != full.ID || fallback.LastSlotID != aid ||
+		len(fallback.Profiles) != 2 || profilesByICCID(fallback.Profiles)[iccid].ID != profilesByICCID(full.Profiles)[iccid].ID {
+		t.Fatalf("fallback created or modified the existing eUICC: %+v", fallback)
+	}
+	primary.PhysicalUICCConfirmed = true
+	physical, err := service.SyncObservation(ctx, primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if physical.ID == full.ID || physical.Type != CardContainerTypePhysicalUICC {
+		t.Fatalf("confirmed physical card reused the eUICC: %+v", physical)
+	}
+	boundProfile := profilesByICCID(full.Profiles)[iccid]
+	number, err := service.ImportDeviceNumber(ctx, "test-admin", PhoneNumberInput{
+		SubscriptionProfileID: boundProfile.ID, E164: "+12025550171",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := service.ResolveCurrentVoiceResource(ctx, primary.DeviceID, iccid, number.ID, "+12025550171")
+	if err != nil || resolved.Profile.ID != boundProfile.ID || resolved.Card.ID != full.ID {
+		t.Fatalf("existing number binding on the earlier SIM observation could not be resolved: %+v, %v", resolved, err)
+	}
+}
+
 func TestListAndGetReturnReadOnlyDTOCopies(t *testing.T) {
 	service := newTestService(t)
 	ctx := context.Background()

@@ -24,6 +24,10 @@ func (s *Service) RefreshMedia(request RefreshRequest) (CallView, string, error)
 		s.mu.RUnlock()
 		return CallView{}, "", errActiveCallNotFound
 	}
+	if call.sharedIncoming && media.receiveOnly {
+		s.mu.RUnlock()
+		return CallView{}, "", ErrAccessDenied
+	}
 	// An unbound call has no owner to protect: the first browser to attach media
 	// takes it, exactly like answering a ringing call. This is how a waiting call
 	// the modem answered on its own gets its audio back.
@@ -56,6 +60,13 @@ func (s *Service) finishMediaRefresh(current *activeCall, request RefreshRequest
 		s.mu.Unlock()
 		return CallView{}, "", err
 	}
+	guest := call.sharedGuest
+	if guest != nil {
+		if previous := s.media.Get(oldMediaID); previous != nil {
+			previous.detachSharedAudio(guest)
+		}
+		media.attachSharedAudio(guest)
+	}
 	call.owner, call.lease, call.mediaID = request.Owner, media.Lease, request.MediaID
 	call.view.MediaID = request.MediaID
 	delete(s.mediaCalls, oldMediaID)
@@ -81,7 +92,7 @@ func (s *Service) attachCurrentMedia(callID string, media *MediaSession) error {
 		s.mu.RUnlock()
 		return errActiveCallNotFound
 	}
-	remoteSDP, deviceID, recorder := call.incomingSDP, call.view.DeviceID, call.mixedRecorder
+	remoteSDP, deviceID, direction, recorder := call.incomingSDP, call.view.DeviceID, call.view.Direction, call.mixedRecorder
 	s.mu.RUnlock()
 	if snapshot := s.gateway.ActiveCall(deviceID); snapshot != nil && snapshot.CallID == callID && snapshot.ClientSDP != "" {
 		remoteSDP = snapshot.ClientSDP
@@ -104,7 +115,11 @@ func (s *Service) attachCurrentMedia(callID string, media *MediaSession) error {
 		}
 		remoteSDP = offer
 	}
-	if err := media.Attach(remoteSDP); err != nil {
+	if direction == "inbound" {
+		if err := s.attachInboundMedia(media, deviceID, remoteSDP); err != nil {
+			return err
+		}
+	} else if err := media.Attach(remoteSDP); err != nil {
 		return err
 	}
 	media.SetRecorder(recorder)

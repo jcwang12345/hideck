@@ -39,7 +39,7 @@ test('VoWiFi overview exposes one service path and centralizes diagnostics', () 
   assert.match(connectionStage, /createOverviewConnectionPresentation/)
   assert.match(connectionPresentation, /volteServiceState/)
 
-  for (const key of ['overview.access', 'overview.dataplane', 'devices.protocol', 'devices.iface', 'overview.lastReason', 'overview.errorClass']) {
+  for (const key of ['overview.access', 'overview.dataplane', 'devices.protocol', 'overview.lastReason', 'overview.errorClass']) {
     assert.match(connectionPresentation, new RegExp(key.replace('.', '\\.')))
   }
 })
@@ -58,6 +58,8 @@ test('identity panel keeps production facts and existing operations', () => {
     assert.match(identityPanel, new RegExp(key.replace('.', '\\.')))
   }
 
+  assert.doesNotMatch(detailHeader, /device\.interface/)
+  assert.doesNotMatch(connectionPresentation, /devices\.iface/)
   assert.match(identityPanel, /useSensitiveVisibility/)
   assert.match(identityPanel, /copyToClipboard/)
   assert.match(detailHeader, /useSensitiveVisibility/)

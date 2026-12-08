@@ -83,7 +83,14 @@ func (store *VoiceCallStore) Upsert(ctx context.Context, record phone.CallRecord
 			}
 		}
 		if trackTask {
-			return calltasks.NoteDial(tx, record.UserID, record.CallTaskItemID, record.CallID, record.StartedAt)
+			if err := calltasks.NoteDial(tx, record.UserID, record.CallTaskItemID, record.CallID, record.StartedAt); err != nil {
+				return err
+			}
+			if record.AnsweredAt != nil || record.EndedAt != nil {
+				result := calltasks.CallResult(record.Status, record.EndReason, record.OutcomeKind,
+					record.SIPCode, record.AnsweredAt != nil, record.EndedAt != nil)
+				return calltasks.NoteResult(tx, record.UserID, record.CallTaskItemID, record.CallID, result)
+			}
 		}
 		return nil
 	})

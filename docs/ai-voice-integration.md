@@ -1,6 +1,6 @@
 # AI 语音外呼接口
 
-企业的接入密钥由系统管理员在「自动任务 → AI 语音外呼 → 企业接入」生成。以 HTTPS 访问接口，请求头使用 `Authorization: Bearer <企业密钥>`。轮换密钥后，旧密钥立即失效。
+企业的接入密钥由系统管理员在「策略与任务 → AI 语音外呼 → 企业接入」生成。以 HTTPS 访问接口，请求头使用 `Authorization: Bearer <企业密钥>`。轮换密钥后，旧密钥立即失效。
 
 ## 提交批次
 
@@ -9,6 +9,8 @@
 ```json
 {
   "external_id": "followup-2026-12-01",
+  "batch_date": "2026-12-01",
+  "starts_at": "2026-12-01T15:30:00+08:00",
   "items": [
     {
       "external_id": "customer-001",
@@ -23,15 +25,17 @@
 ```
 
 - 每批 1–100 条，每条填写国际格式手机号、独立客户标识、场景和外呼授权记录编号。授权记录应可以追溯到允许自动语音外呼的授权。
-- 场景支持 `appointment`（预约提醒）、`follow_up`（随访提醒）、`service`（服务提醒）。姓名和病情可选，只在本地加密保存。模型仅收到预定义场景。通用话术和机构公开信息经本地 eSpeak 合成语音。
-- 首次提交成功返回 HTTP 202。同企业、同批次编号、同样内容的重试返回 HTTP 200 及 `existing: true`。同一编号的内容变化返回 HTTP 409。
-- 管理员试听、排除不合格条目并批准批次后，系统按配置时段和号码池开始拨打。批次最多并发两通。忙线或未接可配置最多重试一次。
+- `batch_date` 使用 `YYYY-MM-DD`，用于后台识别外呼日期。旧调用省略此字段时使用批次创建日（北京时间）。可选的 `starts_at` 为带 UTC 偏移的 RFC 3339 时间。该时间会预填到后台审批页，管理员可以调整。省略时由管理员填写。
+- 场景支持 `appointment`（预约提醒）、`follow_up`（随访提醒）、`service`（服务提醒）和 `class_reminder`（上课提醒）。上课提醒还需 `course_name` 和带时区的 `class_starts_at`。
+- 可选的 `health_condition` 加密保存，生成话术时作为 DeepSeek 调整语气的参考。请只填写病情，避免填写身份信息。话术以简短、温和的提醒为目标，并审核其中是否包含病情等私密信息。姓名与旧字段 `condition` 继续仅在本地加密保存。
+- 首次提交成功返回 HTTP 202。同企业、同批次编号、同样内容的重试返回 HTTP 200 及 `existing: true`。同一编号的内容或日期变化返回 HTTP 409。两种成功响应均包含 `batch_date` 和 `starts_at`。未填写开始时间时，`starts_at` 为 `null`。
+- 管理员试听并批准批次后，系统到点从号码资源调度与被叫同国家或地区、当前空闲且语音就绪的 SIM 卡。空闲卡可以同时拨打，线路释放后继续处理队列。号码池、拨打时区、允许拨打时段、并发和重试次数均无须提交。
 
 ## 查询结果
 
 `GET /api/integrations/ai-voice/batches/{external_id}`
 
-响应中的 `items` 包含客户标识、执行状态、是否接通和拨打次数。常见状态为 `preparing`、`generating`、`review`、`queued`、`dialing`、`played`、`failed`、`canceled`、`stopped`。 `played` 表示服务端已发送完整提示音。
+响应包含 `batch_date` 和 `starts_at`。每条 `items` 包含客户标识、执行状态、结果原因、是否接通和拨打次数。常见状态为 `preparing`、`generating`、`review`、`queued`、`dialing`、`played`、`failed`、`canceled`、`stopped`。 `played` 表示服务端已发送完整提示音。`queued` 配合 `line_wait` 表示等待同地区空闲卡。已拨出且未接或忙线时状态为 `failed`，`reason` 分别为 `no_answer` 或 `busy`，系统记录本次结果。
 
 ## 停止联系
 

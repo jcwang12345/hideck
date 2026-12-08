@@ -28,23 +28,28 @@ func (s *Server) useSendSMS(c businessContext) {
 		return
 	}
 
-	type SendSMSRequest struct {
-		PoolID   string `json:"pool_id"`
-		NumberID string `json:"number_id"`
-		DeviceID string `json:"device_id"`
-		IMSI     string `json:"imsi"`
-		ICCID    string `json:"iccid"`
-		Phone    string `json:"phone" binding:"required"`
-		Message  string `json:"message" binding:"required"`
-		Encoding string `json:"encoding"`
-	}
-
-	var req SendSMSRequest
+	var req sendSMSRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "参数错误: " + err.Error()})
 		return
 	}
+	s.sendSMSRequest(c, access, req, nil)
+}
 
+type sendSMSRequest struct {
+	PoolID   string `json:"pool_id"`
+	NumberID string `json:"number_id"`
+	DeviceID string `json:"device_id"`
+	IMSI     string `json:"imsi"`
+	ICCID    string `json:"iccid"`
+	Phone    string `json:"phone" binding:"required"`
+	Message  string `json:"message" binding:"required"`
+	Encoding string `json:"encoding"`
+	Purpose  string `json:"purpose"`
+	ReplyID  uint   `json:"reply_to_id"`
+}
+
+func (s *Server) sendSMSRequest(c businessContext, access smsRequestAccess, req sendSMSRequest, job *db.MarketingSMSJob) {
 	encoding, err := smscodec.NormalizeSMSEncoding(req.Encoding)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "短信编码参数错误: " + err.Error()})
@@ -68,6 +73,16 @@ func (s *Server) useSendSMS(c businessContext) {
 			c.JSON(resolveErr.status, gin.H{"status": "error", "code": resolveErr.code, "message": resolveErr.message})
 			return
 		}
+	} else if s.NetworkTerminalDevice(strings.TrimSpace(req.DeviceID)) {
+		selection.remoteID = strings.TrimSpace(req.DeviceID)
+		selection.expectedICCID = db.CanonicalICCID(req.ICCID)
+		selection.expectedIMSI = strings.TrimSpace(req.IMSI)
+		d, conflict := s.verifyTerminalSMS(businessRequestContext(c), selection)
+		if conflict != nil {
+			c.JSON(conflict.status, gin.H{"status": "error", "code": conflict.code, "message": conflict.message})
+			return
+		}
+		selection.expectedICCID, selection.expectedIMSI = d.ICCID, d.IMSI
 	} else {
 		worker, status, msg := s.resolveSMSSendWorker(req.DeviceID, req.IMSI, req.ICCID)
 		if status != 0 {
@@ -77,7 +92,49 @@ func (s *Server) useSendSMS(c businessContext) {
 		selection.worker = worker
 	}
 	worker := selection.worker
-	deviceID := worker.ID
+	ctx := businessRequestContext(c)
+	sourceICCID := selection.expectedICCID
+	if sourceICCID == "" && worker != nil {
+		sourceICCID = worker.CurrentICCID()
+	}
+	if job == nil {
+		if phone := db.MarketingSMSPhone(req.Phone); phone != "" {
+			switch req.Purpose {
+			case "marketing":
+				req.Phone = phone
+				// MCP is authenticated as a platform service. Queued REST requests
+				// revalidate the originating user's current account and pool access.
+				queued, err := s.queueMarketingSMS(ctx, access.principal, phone, sourceICCID,
+					marketingSMSRequest{Send: &req, PlatformService: !access.rest})
+				if err != nil {
+					status := http.StatusUnprocessableEntity
+					if errors.Is(err, db.ErrSMSMarketingOptOut) {
+						status = http.StatusForbidden
+					}
+					c.JSON(status, gin.H{"status": "error", "code": "sms_marketing_blocked", "message": err.Error()})
+					return
+				}
+				location, _ := db.MarketingSMSLocalTime(queued.Timezone)
+				c.JSON(http.StatusAccepted, gin.H{
+					"status": "queued", "queue_id": queued.ID, "scheduled_at": queued.SendAt,
+					"message": fmt.Sprintf("短信已排队，预计于收件人当地 %s 发送", queued.SendAt.In(location).Format("01-02 15:04")),
+				})
+				return
+			case "reply":
+				req.Phone = phone
+				ok, err := db.CheckSMSReply(ctx, req.ReplyID, phone, db.CanonicalICCID(sourceICCID), access.scope)
+				if err != nil || !ok {
+					c.JSON(http.StatusUnprocessableEntity, gin.H{"status": "error",
+						"code": "sms_reply_requires_inbound", "message": "请使用同一收件线路回复客户发来的短信"})
+					return
+				}
+			default:
+				c.JSON(http.StatusUnprocessableEntity, gin.H{"status": "error", "code": "sms_purpose_required", "message": "请选择营销短信或关联已有来信的客服回复"})
+				return
+			}
+		}
+	}
+	deviceID := selection.deviceID()
 	sendOpts := smscodec.SubmitOptions{Encoding: encoding}
 	leaseID, reserveErr := s.reserveSMSSend(businessRequestContext(c), access, selection)
 	if reserveErr != nil {
@@ -87,6 +144,23 @@ func (s *Server) useSendSMS(c businessContext) {
 	var sendErr error
 	defer func() { s.releaseSMSSendLease(leaseID, sendErr) }()
 
+	if job != nil {
+		if err := verifyMarketingSMSDispatch(ctx, job, sourceICCID); err != nil {
+			sendErr = err
+			if errors.Is(err, errMarketingSMSRescheduled) {
+				if err := rescheduleMarketingSMSDispatch(ctx, job); err == nil {
+					c.JSON(http.StatusConflict, gin.H{"code": "sms_marketing_window_changed"})
+					return
+				}
+			}
+			code := "sms_marketing_blocked"
+			if errors.Is(err, db.ErrSMSMarketingOptOut) {
+				code = "sms_marketing_opted_out"
+			}
+			c.JSON(http.StatusForbidden, gin.H{"code": code, "message": err.Error()})
+			return
+		}
+	}
 	messageID := ""
 	partsTotal := 1
 	deliveryState := "acked"
@@ -102,9 +176,21 @@ func (s *Server) useSendSMS(c businessContext) {
 			logger.Warn("取消短信发送等待写入超时失败", "err", err)
 		}
 	}
+	if selection.remoteID != "" {
+		result, err := s.sendTerminalSMS(businessRequestContext(c), selection, req.Phone, req.Message, sendOpts)
+		sendErr = err
+		if responseController != nil {
+			_ = responseController.SetWriteDeadline(time.Now().Add(managedHTTPWriteTimeout))
+		}
+		s.respondTerminalSMS(c, selection, result, err)
+		return
+	}
 	selector := device.SMSIdentity{ICCID: db.CanonicalICCID(req.ICCID), IMSI: strings.TrimSpace(req.IMSI)}
 	if selection.poolID != "" {
 		selector = device.SMSIdentity{ICCID: selection.expectedICCID, IMSI: selection.expectedIMSI}
+	}
+	if selector.ICCID == "" && (job != nil || req.Purpose == "reply") {
+		selector.ICCID = db.CanonicalICCID(sourceICCID)
 	}
 	routed, err := s.pool.SendRoutedSMSForIdentity(businessRequestContext(c), worker, req.Phone, req.Message, sendOpts, selector)
 	sendErr = err

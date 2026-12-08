@@ -154,7 +154,6 @@ func (w *UdevWatcher) runRescan() {
 	if w.pool != nil {
 		if woken := w.pool.WakeModemRebootRecoveries("udev_modem_event"); woken > 0 {
 			logger.Debug("udev 事件已唤醒模组重启恢复流程", "recoveries", woken)
-			return
 		}
 		if err := w.pool.RescanAndReconnect(); err != nil {
 			logger.Warn("设备重新扫描失败", "err", err)

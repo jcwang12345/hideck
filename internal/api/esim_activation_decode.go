@@ -12,7 +12,12 @@ const maxActivationUploadBytes = 12 << 20
 
 func (s *Server) handleEsimDecodeActivation(c *gin.Context) {
 	id := deviceIDParam(c)
-	if s.pool.GetWorker(id) == nil {
+	found := s.pool.GetWorker(id) != nil
+	if s.NetworkTerminalDevice(id) {
+		device, ok := s.terminalDeviceResource(c.Request.Context(), id)
+		found = ok && device.Online
+	}
+	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "设备未找到"})
 		return
 	}

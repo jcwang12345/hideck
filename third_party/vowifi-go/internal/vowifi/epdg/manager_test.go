@@ -84,6 +84,9 @@ func TestShouldRetryFreshTunnel(t *testing.T) {
 	if !ShouldRetryFreshTunnel(ctx, ErrEstablishmentTimeout) {
 		t.Fatal("timeout should retry")
 	}
+	if !ShouldRetryFreshTunnel(ctx, swu.ErrEPDGInitialResponseTimeout) {
+		t.Fatal("no reply from an ePDG candidate should retry")
+	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if ShouldRetryFreshTunnel(canceled, ErrEstablishmentTimeout) {

@@ -4,25 +4,27 @@ import EmptyState from './EmptyState.vue'
 import ListSkeleton from './ListSkeleton.vue'
 import StatusLight from './StatusLight.vue'
 import type { DeviceMgmtListItem } from '../types/api'
-import { isControlOnline, isRadioRegistered, lifecycleStatusLabel, primaryLifecycleStatus } from '../utils/deviceLifecycle'
+import { isControlOnline, isDeviceMissing, isRadioRegistered, lifecycleStatusLabel, primaryLifecycleStatus, type DeviceStatusFilter } from '../utils/deviceLifecycle'
 import { isWifiCallingEnabled } from '../utils/phoneMode'
+import { deviceIMEI, railPhone } from '../utils/deviceRail'
 import { t } from '../i18n'
 
 const props = defineProps<{
   loading: boolean
   query: string
-  statusFilter: 'all' | 'online' | 'offline'
+  statusFilter: DeviceStatusFilter
   sortKey: 'name' | 'signal'
   sortDir: 'asc' | 'desc'
   selectedId: string
   filteredDevices: DeviceMgmtListItem[]
+  repeatedImeiSuffixes: Set<string>
   deviceCount: number
   deviceLimit: number
 }>()
 
 const emit = defineEmits<{
   'update:query': [value: string]
-  'update:statusFilter': [value: 'all' | 'online' | 'offline']
+  'update:statusFilter': [value: DeviceStatusFilter]
   'update:sortKey': [value: 'name' | 'signal']
   'update:sortDir': [value: 'asc' | 'desc']
   'select-device': [id: string]
@@ -35,7 +37,7 @@ const modelQuery = computed({
 
 const modelStatusFilter = computed({
   get: () => props.statusFilter,
-  set: (value: 'all' | 'online' | 'offline') => emit('update:statusFilter', value)
+  set: (value: DeviceStatusFilter) => emit('update:statusFilter', value)
 })
 
 
@@ -51,6 +53,13 @@ const modelSortDir = computed({
 })
 
 const primaryStatus = primaryLifecycleStatus
+
+const railRows = computed(() => props.filteredDevices.map(device => {
+  const imei = deviceIMEI(device)
+  const suffix = imei.slice(-8)
+  const prefix = props.repeatedImeiSuffixes.has(suffix) ? imei.slice(0, -8) : ''
+  return { device, imei, prefix, suffix }
+}))
 
 const registrationText = (d: DeviceMgmtListItem) => {
   const phaseText = lifecycleStatusLabel(d.lifecycle_phase)
@@ -87,7 +96,7 @@ const secondaryStatus = (d: DeviceMgmtListItem) => {
     <header class="device-rail-header">
       <div>
         <span>DEVICE RAIL</span>
-        <h2>{{ t('devices.railTitle') }}</h2>
+        <h2>{{ t(statusFilter === 'missing' ? 'devices.missingDevices' : 'devices.railTitle') }}</h2>
       </div>
       <strong>{{ filteredDevices.length }}<small> / {{ deviceCount }}</small></strong>
     </header>
@@ -98,9 +107,11 @@ const secondaryStatus = (d: DeviceMgmtListItem) => {
 
     <div class="device-rail-filters">
       <el-select v-model="modelStatusFilter" size="small" placeholder="在线">
+        <el-option :label="t('devices.presentOnly')" value="present" />
         <el-option :label="t('devices.allStatus')" value="all" />
         <el-option :label="t('devices.onlineOnly')" value="online" />
         <el-option :label="t('devices.offlineOnly')" value="offline" />
+        <el-option :label="t('devices.missingOnly')" value="missing" />
       </el-select>
 
       <el-select v-model="modelSortKey" size="small" placeholder="排序">
@@ -121,11 +132,15 @@ const secondaryStatus = (d: DeviceMgmtListItem) => {
     <div class="device-rail-list">
       <ListSkeleton v-if="loading && filteredDevices.length === 0" :rows="8" />
 
-      <EmptyState v-else-if="filteredDevices.length === 0" :title="t('devices.empty')" :subtitle="t('devices.emptyHint')" />
+      <EmptyState
+        v-else-if="filteredDevices.length === 0"
+        :title="t(statusFilter === 'missing' && !query.trim() ? 'devices.missingEmpty' : deviceCount > 0 ? 'devices.noMatchingDevices' : 'devices.empty')"
+        :subtitle="deviceCount === 0 && statusFilter !== 'missing' ? t('devices.emptyHint') : undefined"
+      />
 
       <div v-else class="device-list-scroll">
         <div class="device-list-grid">
-          <div v-for="d in filteredDevices" :key="d.id" class="device-list-item">
+          <div v-for="{ device: d, imei, prefix, suffix } in railRows" :key="d.id" class="device-list-item">
           <button
             type="button"
             class="device-list-button w-full h-full text-left"
@@ -135,19 +150,18 @@ const secondaryStatus = (d: DeviceMgmtListItem) => {
             @click="emit('select-device', d.id)"
           >
             <div class="device-list-button-main">
-              <div class="min-w-0">
-                <div class="font-bold text-[var(--ui-text)] truncate">{{ d.name || d.local_device_id || d.id }}</div>
-                <div class="text-xs text-[var(--ui-muted)] mt-0.5 truncate">
-                  {{ d.local_device_id || d.id }} · {{ d?.interface || '--' }}
-                </div>
-                <div class="text-xs text-[var(--ui-muted)] mt-1 truncate">
-                  {{ secondaryStatus(d) }}
-                </div>
-              </div>
+              <span v-if="imei" class="device-rail-imei" :title="imei"><span v-if="prefix">{{ prefix }}</span><strong>{{ suffix }}</strong></span>
+              <span v-else class="device-rail-imei">{{ t('devices.imeiUnavailable') }}</span>
               <div class="device-list-status">
                 <StatusLight :tone="primaryStatus(d).tone" size="sm" :animated="primaryStatus(d).animated" />
                 <span>{{ primaryStatus(d).label }}</span>
               </div>
+            </div>
+            <div v-if="!isDeviceMissing(d)">
+              <div class="device-rail-phone" :class="{ 'is-unknown': !railPhone(d) }">
+                {{ railPhone(d) || t('devices.railPhoneUnavailable') }}
+              </div>
+              <div class="text-xs text-[var(--ui-muted)] mt-1 truncate">{{ secondaryStatus(d) }}</div>
             </div>
           </button>
           </div>
@@ -239,8 +253,10 @@ const secondaryStatus = (d: DeviceMgmtListItem) => {
 }
 
 .device-rail-list {
-  min-height: 180px;
+  min-height: 0;
   padding: 4px 8px 9px;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
@@ -264,9 +280,33 @@ const secondaryStatus = (d: DeviceMgmtListItem) => {
 
 .device-list-button-main {
   display: flex;
-  align-items: start;
+  align-items: baseline;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 10px;
+  gap: 2px 6px;
+}
+
+.device-rail-imei {
+  color: var(--ui-text);
+  font: 400 var(--ui-font-caption) "v-mono", monospace;
+  white-space: nowrap;
+}
+
+.device-rail-imei strong {
+  font-weight: 750;
+}
+
+.device-rail-phone {
+  margin-top: 3px;
+  color: var(--ui-text);
+  font: 600 13px "v-mono", monospace;
+  white-space: nowrap;
+}
+
+.device-rail-phone.is-unknown {
+  color: var(--ui-text-muted);
+  font: inherit;
+  font-size: var(--ui-font-caption);
 }
 
 .device-list-status {

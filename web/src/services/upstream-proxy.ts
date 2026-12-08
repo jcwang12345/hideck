@@ -12,18 +12,21 @@ import type {
 // 前置代理 API 服务层
 export const upstreamProxyService = {
   // 列出所有前置代理
-  list() {
+  list(terminalId?: string) {
     return callService(async () => {
-      const res = await api.get('/upstream-proxies')
+      const res = await api.get('/upstream-proxies', { params: { terminal_id: terminalId } })
       return (res.data || []) as UpstreamProxy[]
     })
   },
 
-  probe(id: string) {
+  probe(id: string, terminalId?: string) {
     return callService(async () => {
       const proxyId = encodeURIComponent(id)
       try {
-        const res = await api.post(`/upstream-proxies/${proxyId}/actions/probe`)
+        const path = `/upstream-proxies/${proxyId}/actions/probe`
+        const res = terminalId
+          ? await api.post(path, undefined, { params: { terminal_id: terminalId } })
+          : await api.post(path)
         return res.data as UpstreamProxyProbeResponse
       } catch (error) {
         // A completed probe can report UDP failure and still contain a valid
@@ -40,58 +43,58 @@ export const upstreamProxyService = {
   },
 
   // 新增前置代理
-  create(proxy: UpstreamProxy) {
+  create(proxy: UpstreamProxy, terminalId?: string) {
     return callService(async () => {
-      const res = await api.post('/upstream-proxies', proxy)
+      const res = await api.post('/upstream-proxies', proxy, { params: { terminal_id: terminalId } })
       return res.data as UpstreamProxyProbeResponse
     })
   },
 
   // 更新前置代理
-  update(id: string, proxy: Partial<UpstreamProxy>) {
+  update(id: string, proxy: Partial<UpstreamProxy>, terminalId?: string) {
     return callService(async () => {
-      const res = await api.put(`/upstream-proxies/${id}`, proxy)
+      const res = await api.put(`/upstream-proxies/${id}`, proxy, { params: { terminal_id: terminalId } })
       return res.data as UpstreamProxyProbeResponse
     })
   },
 
   // 删除前置代理
-  remove(id: string) {
+  remove(id: string, terminalId?: string) {
     return callService(async () => {
-      await api.delete(`/upstream-proxies/${id}`)
+      await api.delete(`/upstream-proxies/${id}`, { params: { terminal_id: terminalId } })
       return true
     })
   },
 
   // 列出可配置国家及其 MCC 分组
-  listCountries() {
+  listCountries(terminalId?: string) {
     return callService(async () => {
-      const res = await api.get('/upstream-proxy-countries')
+      const res = await api.get('/upstream-proxy-countries', { params: { terminal_id: terminalId } })
       return (res.data || []) as UpstreamProxyCountry[]
     })
   },
 
   // 列出国家代理规则
-  listCountryRules() {
+  listCountryRules(terminalId?: string) {
     return callService(async () => {
-      const res = await api.get('/upstream-proxy-country-rules')
+      const res = await api.get('/upstream-proxy-country-rules', { params: { terminal_id: terminalId } })
       return (res.data || []) as UpstreamProxyCountryRule[]
     })
   },
 
   // 配置一个国家的前置代理规则
-  upsertCountryRule(countryCode: string, payload: UpstreamProxyCountryRulePayload) {
+  upsertCountryRule(countryCode: string, payload: UpstreamProxyCountryRulePayload, terminalId?: string) {
     return callService(async () => {
-      const res = await api.put(`/upstream-proxy-country-rules/${encodeURIComponent(countryCode)}`, payload)
+      const res = await api.put(`/upstream-proxy-country-rules/${encodeURIComponent(countryCode)}`, payload, { params: { terminal_id: terminalId } })
       return res.data as UpstreamProxyCountryRule
     })
   },
 
-  // 删除某条代理上的国家规则；该国没有其它节点时恢复直连
-  deleteCountryRule(countryCode: string, proxyId = '') {
+  // 删除某条代理上的国家规则。VoWiFi 重连时重新选取候选代理。
+  deleteCountryRule(countryCode: string, proxyId = '', terminalId?: string) {
     return callService(async () => {
       await api.delete(`/upstream-proxy-country-rules/${encodeURIComponent(countryCode)}`, {
-        params: proxyId ? { upstream_proxy_id: proxyId } : undefined
+        params: { terminal_id: terminalId, upstream_proxy_id: proxyId || undefined }
       })
       return true
     })

@@ -64,12 +64,20 @@ func (s *Server) smsAccess(c businessContext) (smsRequestAccess, bool) {
 
 type smsSendSelection struct {
 	worker        *device.Worker
+	remoteID      string
 	poolID        string
 	numberID      string
 	cardID        string
 	profileID     string
 	expectedICCID string
 	expectedIMSI  string
+}
+
+func (s smsSendSelection) deviceID() string {
+	if s.worker != nil {
+		return s.worker.ID
+	}
+	return s.remoteID
 }
 
 type smsSendResolveError struct {
@@ -87,6 +95,9 @@ func (s *Server) resolveAuthorizedSMSSendWorker(ctx context.Context, access smsR
 	}
 	if s.resourceInitErr != nil || s.resourceCatalog == nil || s.pool == nil {
 		return smsSendSelection{}, &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "短信线路服务暂不可用"}
+	}
+	if err := s.reconcileLiveNumberLocations(ctx); err != nil {
+		return smsSendSelection{}, &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "读取设备号码失败"}
 	}
 	var view resourcecatalog.NumberPoolView
 	var err error
@@ -123,7 +134,14 @@ func (s *Server) resolveAuthorizedSMSSendWorker(ctx context.Context, access smsR
 		if numberID != "" && member.Number.ID != numberID {
 			continue
 		}
-		if learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI) != member.Number.E164 || member.Number.E164 == "" {
+		detected := learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI)
+		if s.NetworkTerminalDevice(member.Card.LastDeviceID) {
+			remote, _ := s.terminalDeviceResource(ctx, member.Card.LastDeviceID)
+			if sameICCID(remote.ICCID, member.Profile.ICCID) {
+				detected = remote.Number
+			}
+		}
+		if detected != member.Number.E164 || member.Number.E164 == "" {
 			continue
 		}
 		candidates = append(candidates, member)
@@ -154,6 +172,22 @@ func (s *Server) resolveSMSPoolMember(ctx context.Context, poolID string, member
 	deviceID := strings.TrimSpace(member.Card.LastDeviceID)
 	if deviceID == "" {
 		return smsSendSelection{}, &smsSendResolveError{http.StatusConflict, "sms_device_offline", "所选线路没有当前设备"}
+	}
+	if s.NetworkTerminalDevice(deviceID) {
+		selection := smsSendSelection{remoteID: deviceID, poolID: poolID, numberID: member.Number.ID,
+			cardID: member.Card.ID, profileID: member.Profile.ID, expectedICCID: db.CanonicalICCID(member.Profile.ICCID),
+			expectedIMSI: strings.TrimSpace(member.Profile.IMSI)}
+		if _, conflict := s.verifyTerminalSMS(ctx, selection); conflict != nil {
+			return smsSendSelection{}, conflict
+		}
+		busy, err := s.smsDeviceBusy(ctx, deviceID, "")
+		if err != nil {
+			return smsSendSelection{}, &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "读取设备占用状态失败"}
+		}
+		if busy {
+			return smsSendSelection{}, &smsSendResolveError{http.StatusConflict, "sms_device_busy", "设备正在通话或执行线路操作，暂不能发送短信"}
+		}
+		return selection, nil
 	}
 	if s.pool.IsESIMSwitching(deviceID) {
 		return smsSendSelection{}, &smsSendResolveError{http.StatusConflict, "sms_profile_switching", "设备正在切换 SIM Profile，请稍后重试"}
@@ -222,6 +256,10 @@ func (s *Server) smsDeviceBusy(ctx context.Context, deviceID, ignoredLeaseID str
 			}
 		}
 	}
+	if s.NetworkTerminalDevice(deviceID) {
+		d, ok := s.terminalDeviceResource(ctx, deviceID)
+		return !ok || d.Busy || d.Switching, nil
+	}
 	if s.voiceGW != nil && s.voiceGW.ActiveCall(deviceID) != nil {
 		return true, nil
 	}
@@ -240,10 +278,10 @@ func (s *Server) smsDeviceBusy(ctx context.Context, deviceID, ignoredLeaseID str
 }
 
 func (s *Server) reserveSMSSend(ctx context.Context, access smsRequestAccess, selection smsSendSelection) (string, *smsSendResolveError) {
-	if s == nil || s.pool == nil || s.dispatcher == nil || selection.worker == nil {
+	if s == nil || s.pool == nil || s.dispatcher == nil || selection.deviceID() == "" {
 		return "", &smsSendResolveError{http.StatusServiceUnavailable, "sms_dispatch_unavailable", "短信线路占用服务暂不可用"}
 	}
-	deviceID := strings.TrimSpace(selection.worker.ID)
+	deviceID := strings.TrimSpace(selection.deviceID())
 	if s.pool.IsESIMSwitching(deviceID) {
 		return "", &smsSendResolveError{http.StatusConflict, "sms_profile_switching", "设备正在切换 SIM Profile，请稍后重试"}
 	}
@@ -258,7 +296,7 @@ func (s *Server) reserveSMSSend(ctx context.Context, access smsRequestAccess, se
 	cardID, profileID := strings.TrimSpace(selection.cardID), strings.TrimSpace(selection.profileID)
 	if cardID == "" || profileID == "" {
 		if s.resourceCatalog != nil {
-			resource, resolveErr := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, selection.worker.CurrentICCID(), selection.numberID, "")
+			resource, resolveErr := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, s.ResolveVoiceICCID(deviceID), selection.numberID, "")
 			switch {
 			case resolveErr == nil:
 				cardID, profileID = resource.Card.ID, resource.Profile.ID
@@ -293,17 +331,23 @@ func (s *Server) reserveSMSSend(ctx context.Context, access smsRequestAccess, se
 		s.releaseSMSSendLease(leaseID, errors.New(resolveErr.message))
 		return "", resolveErr
 	}
-	if s.pool.GetWorker(deviceID) != selection.worker {
-		return fail(&smsSendResolveError{http.StatusConflict, "sms_device_offline", "所选线路设备已变化，请重试"})
-	}
-	if s.pool.IsESIMSwitching(deviceID) {
-		return fail(&smsSendResolveError{http.StatusConflict, "sms_profile_switching", "设备正在切换 SIM Profile，请稍后重试"})
-	}
-	if selection.expectedICCID != "" && db.CanonicalICCID(selection.worker.CurrentICCID()) != selection.expectedICCID {
-		return fail(&smsSendResolveError{http.StatusConflict, "sms_profile_inactive", "设备当前 Profile 已变化；短信不会自动切换 Profile"})
-	}
-	if selection.expectedIMSI != "" && strings.TrimSpace(selection.worker.ProjectDeviceStatus().IMSI) != selection.expectedIMSI {
-		return fail(&smsSendResolveError{http.StatusConflict, "sms_profile_inactive", "设备当前订阅已变化；短信不会自动切换 Profile"})
+	if selection.remoteID != "" {
+		if _, conflict := s.verifyTerminalSMS(ctx, selection); conflict != nil {
+			return fail(conflict)
+		}
+	} else {
+		if s.pool.GetWorker(deviceID) != selection.worker {
+			return fail(&smsSendResolveError{http.StatusConflict, "sms_device_offline", "所选线路设备已变化，请重试"})
+		}
+		if s.pool.IsESIMSwitching(deviceID) {
+			return fail(&smsSendResolveError{http.StatusConflict, "sms_profile_switching", "设备正在切换 SIM Profile，请稍后重试"})
+		}
+		if selection.expectedICCID != "" && db.CanonicalICCID(selection.worker.CurrentICCID()) != selection.expectedICCID {
+			return fail(&smsSendResolveError{http.StatusConflict, "sms_profile_inactive", "设备当前 Profile 已变化；短信不会自动切换 Profile"})
+		}
+		if selection.expectedIMSI != "" && strings.TrimSpace(selection.worker.ProjectDeviceStatus().IMSI) != selection.expectedIMSI {
+			return fail(&smsSendResolveError{http.StatusConflict, "sms_profile_inactive", "设备当前订阅已变化；短信不会自动切换 Profile"})
+		}
 	}
 	busy, err = s.smsDeviceBusy(ctx, deviceID, leaseID)
 	if err != nil {

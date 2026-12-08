@@ -12,6 +12,7 @@ import ProxyOutboundInventory from '../components/proxy/ProxyOutboundInventory.v
 import ProxyUpstreamEditorDrawer from '../components/proxy/ProxyUpstreamEditorDrawer.vue'
 import ProxyUpstreamInventory from '../components/proxy/ProxyUpstreamInventory.vue'
 import { usePollingScheduler } from '../composables/usePollingScheduler'
+import { devicesService, type NetworkTerminal } from '../services/devices'
 import { useProxyStore } from '../stores/proxy'
 import { useUpstreamProxyStore } from '../stores/upstream-proxy'
 import type {
@@ -31,6 +32,13 @@ import { upstreamProxyAddressWarning } from '../utils/upstreamProxyAddress'
 
 // ── Tab 控制 ──
 const activeTab = ref<'outbound' | 'upstream'>('upstream')
+const targetTerminal = ref('')
+const terminals = ref<NetworkTerminal[]>([])
+const localCardsEnabled = ref(false)
+const terminalSelectionError = ref('')
+const terminalSelectionLoading = ref(true)
+const hasProxyTarget = computed(() => localCardsEnabled.value || Boolean(targetTerminal.value))
+const outboundRequestGate = createLatestRequestGate()
 
 // ══════════════════════════════════════════════════════
 // 出站代理（原有逻辑，不动）
@@ -84,6 +92,7 @@ watch(
 )
 
 async function fetchOverview(opts: { silent?: boolean; initial?: boolean } = {}) {
+  const request = outboundRequestGate.begin()
   const isInitial = opts.initial === true
   const silent = opts.silent === true
   if (isInitial) {
@@ -94,7 +103,8 @@ async function fetchOverview(opts: { silent?: boolean; initial?: boolean } = {})
   loadError.value = null
 
   try {
-    const result = await proxyStore.fetchOverview()
+    const result = await proxyStore.fetchOverview(targetTerminal.value)
+    if (!request.isCurrent()) return
     if (!result.ok) throw new Error(result.error.message)
     instances.value = proxyStore.instances.map((inst) => ({
       ...inst,
@@ -102,16 +112,16 @@ async function fetchOverview(opts: { silent?: boolean; initial?: boolean } = {})
     }))
     devices.value = proxyStore.devices
   } catch (e: unknown) {
+    if (!request.isCurrent()) return
     const err = toAppError(e)
     loadError.value = {
       message: err.message || '加载代理配置失败',
       status: err.status
     }
   } finally {
-    if (isInitial) {
-      initialLoading.value = false
-    } else if (!silent) {
-      refreshing.value = false
+    if (request.isCurrent()) {
+      if (isInitial) initialLoading.value = false
+      if (!silent) refreshing.value = false
     }
   }
 }
@@ -119,7 +129,7 @@ async function fetchOverview(opts: { silent?: boolean; initial?: boolean } = {})
 async function saveConfig() {
   saving.value = true
   try {
-    const result = await proxyStore.saveConfig(instances.value)
+    const result = await proxyStore.saveConfig(instances.value, targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '保存失败')
     ElMessage.success('配置已保存')
     await fetchOverview()
@@ -133,7 +143,7 @@ async function saveConfig() {
 
 async function startInstance(id: string) {
   try {
-    const result = await proxyStore.startInstance(id)
+    const result = await proxyStore.startInstance(id, targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '启动失败')
     ElMessage.success('已启动')
     await fetchOverview()
@@ -145,7 +155,7 @@ async function startInstance(id: string) {
 
 async function stopInstance(id: string) {
   try {
-    const result = await proxyStore.stopInstance(id)
+    const result = await proxyStore.stopInstance(id, targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '停止失败')
     ElMessage.success('已停止')
     await fetchOverview()
@@ -157,7 +167,7 @@ async function stopInstance(id: string) {
 
 async function restartInstance(id: string) {
   try {
-    const result = await proxyStore.restartInstance(id)
+    const result = await proxyStore.restartInstance(id, targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '重启失败')
     ElMessage.success('已重启')
     await fetchOverview()
@@ -193,7 +203,7 @@ async function openDrawer(inst?: ProxyInstance) {
   }
 
   try {
-    const result = await proxyStore.fetchInstance(inst.id)
+    const result = await proxyStore.fetchInstance(inst.id, targetTerminal.value)
     if (!result.ok) throw result.error
     editingInstance.value = inst
     instanceForm.value = { ...result.data, mode: result.data.mode || 'socks5' }
@@ -348,7 +358,7 @@ async function fetchUpstream(opts: { silent?: boolean; initial?: boolean } = {})
   upstreamError.value = null
 
   try {
-    const result = await upstreamStore.fetchAll()
+    const result = await upstreamStore.fetchAll(targetTerminal.value)
     if (!request.isCurrent()) return
     const error = result.ok ? upstreamStore.error : result.error
     if (error) throw error
@@ -412,12 +422,12 @@ async function saveUpstreamForm() {
   try {
     if (editingUpstream.value) {
       // 更新
-      const result = await upstreamStore.updateProxy(form.id, form)
+      const result = await upstreamStore.updateProxy(form.id, form, targetTerminal.value)
       if (!result.ok) throw new Error(result.error.message || '更新失败')
       showUpstreamSaveResult(result.data, '前置代理已更新')
     } else {
       // 新增
-      const result = await upstreamStore.createProxy(form)
+      const result = await upstreamStore.createProxy(form, targetTerminal.value)
       if (!result.ok) throw new Error(result.error.message || '创建失败')
       showUpstreamSaveResult(result.data, '前置代理已创建')
     }
@@ -440,7 +450,7 @@ function showUpstreamSaveResult(result: UpstreamProxyProbeResponse, fallback: st
 
 async function deleteUpstream(proxy: UpstreamProxy) {
   const confirmed = await ElMessageBox.confirm(
-    `确定删除前置代理「${proxy.name || proxy.id}」？\n绑定到该代理的国家规则将自动删除，相关国家会恢复直连。`,
+    `确定删除前置代理「${proxy.name || proxy.id}」？\n关联的国家规则会一并删除。没有可用备用代理的卡在重连后将无法通话。`,
     '确认删除',
     { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
   ).then(() => true).catch(() => false)
@@ -448,7 +458,7 @@ async function deleteUpstream(proxy: UpstreamProxy) {
   if (!confirmed) return
 
   try {
-    const result = await upstreamStore.deleteProxy(proxy.id)
+    const result = await upstreamStore.deleteProxy(proxy.id, targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '删除失败')
     ElMessage.success('前置代理已删除')
     await fetchUpstream()
@@ -493,9 +503,9 @@ async function doUpsertCountryRule() {
     const result = await upstreamStore.upsertCountryRule(selectedCountryCode.value, {
       upstream_proxy_id: countryRuleTargetProxy.value.id,
       enabled: true
-    })
+    }, targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '保存规则失败')
-    ElMessage.success('国家规则已保存。同一国家绑多条时，开 VoWiFi 会优先选 UDP 正常的节点')
+    ElMessage.success('国家规则已保存，VoWiFi 重连后生效')
     selectedCountryCode.value = ''
     await fetchUpstream()
   } catch (e: unknown) {
@@ -506,7 +516,7 @@ async function doUpsertCountryRule() {
 
 async function doDeleteCountryRule(countryCode: string) {
   try {
-    const result = await upstreamStore.deleteCountryRule(countryCode, countryRuleTargetProxy.value?.id || '')
+    const result = await upstreamStore.deleteCountryRule(countryCode, countryRuleTargetProxy.value?.id || '', targetTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '删除规则失败')
     ElMessage.success('已从该代理移除这个国家')
     await fetchUpstream()
@@ -517,10 +527,35 @@ async function doDeleteCountryRule(countryCode: string) {
 }
 
 // ── 统一初始化 ──
-onMounted(() => {
-  fetchOverview({ initial: true })
-  fetchUpstream({ initial: true })
-})
+function refreshTerminalProxyLists() {
+  if (!hasProxyTarget.value) return
+  instances.value = []
+  devices.value = []
+  void fetchOverview({ initial: true })
+  void fetchUpstream({ initial: true })
+}
+
+watch(targetTerminal, refreshTerminalProxyLists)
+
+async function loadTerminalProxyTargets() {
+  terminalSelectionLoading.value = true
+  terminalSelectionError.value = ''
+  const result = await devicesService.listTerminals()
+  terminalSelectionLoading.value = false
+  if (!result.ok) {
+    terminalSelectionError.value = result.error.message
+    return
+  }
+  terminals.value = result.data.terminals
+  localCardsEnabled.value = result.data.localCardsEnabled
+  if (localCardsEnabled.value || targetTerminal.value) {
+    refreshTerminalProxyLists()
+  } else {
+    targetTerminal.value = terminals.value.find(terminal => terminal.online)?.id || ''
+  }
+}
+
+onMounted(loadTerminalProxyTargets)
 
 // 前置代理轮询
 const autoProbe = ref(true)
@@ -537,7 +572,31 @@ usePollingScheduler(() => fetchUpstream({ silent: true }), upstreamProbeInterval
   <div class="app-page proxy-page">
     <PageHeader :title="t('proxy.title')" :subtitle="t('proxy.subtitle')" />
 
-    <section class="proxy-workspace ui-card ui-workspace-glow">
+    <el-select
+      v-if="terminals.length"
+      v-model="targetTerminal"
+      aria-label="代理所属终端"
+      :disabled="drawerOpen || upstreamDrawerOpen || countryRuleDrawerOpen || saving"
+      style="width: 240px"
+    >
+      <el-option v-if="localCardsEnabled" label="本机" value="" />
+      <el-option v-for="terminal in terminals" :key="terminal.id" :value="terminal.id" :label="terminal.name" :disabled="!terminal.online" />
+    </el-select>
+    <ErrorState
+      v-if="terminalSelectionError"
+      title="加载插卡终端失败"
+      :message="terminalSelectionError"
+      retry-text="重试"
+      @retry="loadTerminalProxyTargets"
+    />
+    <ErrorState
+      v-else-if="!terminalSelectionLoading && !hasProxyTarget"
+      title="暂无在线插卡终端"
+      message="终端接入后可管理代理。"
+      retry-text="刷新"
+      @retry="loadTerminalProxyTargets"
+    />
+    <section v-else-if="hasProxyTarget" class="proxy-workspace ui-card ui-workspace-glow">
       <ProxyModeSwitch
         v-model="activeTab"
         :enabled-upstream-count="enabledUpstreamCount"

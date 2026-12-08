@@ -16,10 +16,14 @@ var ErrHoldNotAligned = voice.ErrHoldNotAligned
 
 // BeginCallRequest starts a browser-media-backed outbound call.
 type BeginCallRequest struct {
-	DeviceID        string
-	Callee          string
-	SDP             string
-	CaptureBasePath string
+	DeviceID             string
+	Callee               string
+	SDP                  string
+	CaptureBasePath      string
+	ExpectedICCID        string
+	ExpectedSourceNumber string
+	// RuntimeContext controls the asynchronous IMS dialog after BeginCall returns.
+	RuntimeContext context.Context
 }
 
 // CallSnapshot is a point-in-time host view of an active voice call.
@@ -49,6 +53,15 @@ func (g *Gateway) BeginCall(ctx context.Context, request BeginCallRequest) (Call
 	agent := g.internalAgent(deviceID)
 	if agent == nil {
 		return CallSnapshot{}, errors.New("voicehost: browser calling is unavailable for device " + deviceID)
+	}
+	if request.RuntimeContext != nil {
+		if err := ctx.Err(); err != nil {
+			return CallSnapshot{}, err
+		}
+		ctx = request.RuntimeContext
+		if err := ctx.Err(); err != nil {
+			return CallSnapshot{}, err
+		}
 	}
 	call, err := agent.BeginDial(ctx, request.Callee, request.SDP, request.CaptureBasePath)
 	if err != nil {

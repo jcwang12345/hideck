@@ -1,10 +1,10 @@
 import { api } from '../stores/auth'
 import { callService } from './http'
 import type { ServiceResult } from '../types/domain'
-import type { DeviceMgmtListItem } from '../types/api'
 import type { NumberPoolResource } from '../types/admin-resources'
 import type { SMSContactDTO, SMSMessageDTO, SmsThreadVM } from '../types/view-model'
 import { normalizeSmsUnreadCount } from '../utils/smsPresentation'
+import { devicesService } from './devices'
 
 export type SmsThreadQueryParams = {
   peer: string
@@ -19,6 +19,8 @@ export type SmsThreadQueryParams = {
 type SmsSendBase = {
   phone: string
   message: string
+  purpose?: 'marketing' | 'reply'
+  reply_to_id?: number
 }
 
 export type SmsPoolSendPayload = SmsSendBase & {
@@ -109,10 +111,15 @@ function reuseInflight<T>(key: string, task: () => Promise<T>): Promise<ServiceR
 export const smsService = {
   listDevices() {
     return reuseInflight('sms:listDevices', async () => {
-      const res = await api.get('/devices')
-      const list = (res.data?.devices || []) as DeviceMgmtListItem[]
-      // SMS 已是系统不变量（恒开），不再按 sms_enabled 过滤；仅展示运行中设备。
-      return list.filter(d => d.running)
+      const inventory = await devicesService.listTerminals()
+      if (!inventory.ok) throw inventory.error
+      const sources = inventory.data.terminals.filter(terminal => terminal.online).map(terminal => terminal.id)
+      if (inventory.data.localCardsEnabled) sources.unshift('')
+      const lists = await Promise.all(sources.map(id => devicesService.listManaged(undefined, id)))
+      return lists.flatMap(list => {
+        if (!list.ok) throw list.error
+        return list.data.devices
+      })
     })
   },
   listNumberPools() {
@@ -142,6 +149,7 @@ export const smsService = {
   send(payload: SmsSendPayload) {
     return callService(async () => {
       const res = await api.post<{
+        status?: string
         parts_total?: number
         destination: string
         pool_id?: string
@@ -156,6 +164,7 @@ export const smsService = {
         destination: res.data.destination,
         poolId: res.data.pool_id,
         numberId: res.data.number_id,
+        queuedNotice: res.data.status === 'queued' ? (message || '短信已排队') : '',
         submissionWarning: uncertain ? (message || '短信提交未完全确认，请勿重发整条') : ''
       }
     })

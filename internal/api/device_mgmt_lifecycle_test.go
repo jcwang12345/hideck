@@ -64,6 +64,17 @@ func TestApplyLifecycleToListItemDerivesRadioRegistered(t *testing.T) {
 	}
 }
 
+func TestApplyLifecycleToListItemHidesExpiredStartupWithoutWorker(t *testing.T) {
+	pool := device.NewPool(&config.Config{})
+	pool.MarkLifecycleRecovery("dev1", device.LifecyclePhaseWorkerStarting, "add_worker", time.Nanosecond)
+	server := &Server{pool: pool}
+	item := deviceMgmtListItem{ID: "dev1"}
+	server.applyLifecycleToListItem(&item, false, config.DeviceConfig{ID: "dev1"})
+	if item.PhysicalPresent || item.LifecyclePhase != string(device.LifecyclePhaseOffline) {
+		t.Fatalf("expired worker startup should show missing, got present=%v phase=%q", item.PhysicalPresent, item.LifecyclePhase)
+	}
+}
+
 func TestDeviceMgmtListItemJSONIncludesVoWiFiActive(t *testing.T) {
 	health := device.WiFiCallingHealthSnapshot{State: "healthy", Active: true, Measured: true}
 	body, err := json.Marshal(deviceMgmtListItem{

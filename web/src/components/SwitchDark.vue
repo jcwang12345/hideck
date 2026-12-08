@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { ElButton } from 'element-plus/es/components/button/index.mjs'
+import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
+import { ElTooltip } from 'element-plus/es/components/tooltip/index.mjs'
 import { WeatherMoon24Regular, WeatherSunny24Regular } from '@vicons/fluent'
 
 const props = defineProps<{

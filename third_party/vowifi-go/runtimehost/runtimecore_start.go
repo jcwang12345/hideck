@@ -47,6 +47,12 @@ func (req StartRequest) coreRequest() runtimecore.RuntimeStartRequest {
 		MWIPolicyStore:    runtimeCoreMWIPolicyStore(req.DeliveryStore),
 		Dispatch:          runtimeCoreDispatcher(req.Dispatch), ShouldRun: req.ShouldRun,
 	}
+	if req.ProxyCandidates != nil {
+		request.ProxyCandidates = make([]runtimecore.ProxyConfig, 0, len(req.ProxyCandidates))
+		for _, proxy := range req.ProxyCandidates {
+			request.ProxyCandidates = append(request.ProxyCandidates, *runtimeCoreProxy(&proxy))
+		}
+	}
 	request.SubscriptionRetries = req.SubscriptionRetries
 	if req.BeforeStart != nil {
 		hook := req.BeforeStart
@@ -62,6 +68,9 @@ func (req StartRequest) coreRequest() runtimecore.RuntimeStartRequest {
 	}
 	return request
 }
+
+// ErrProxyUnavailable marks a failed access probe before the carrier handshake.
+var ErrProxyUnavailable = runtimecore.ErrProxyUnavailable
 
 func startInstance(
 	ctx context.Context,

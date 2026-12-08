@@ -35,6 +35,7 @@ type Agent struct {
 
 	calls           map[string]*Call // keyed by call ID
 	activeCall      *Call
+	callsPaused     bool
 	notifierMu      sync.Mutex
 	notifier        func(events.Event)
 	incomingHandler func(IncomingCall)
@@ -113,6 +114,8 @@ type Call struct {
 	inboundDecisionMu  sync.Mutex
 	dialogPrecondition map[string]bool
 	restrictCallerID   bool
+	earlyAnswerTag     string
+	earlyOfferPending  bool
 
 	ackSent                bool
 	inviteFinalSeen        bool

@@ -566,7 +566,18 @@ func (q *QMIBackend) IsSimInserted(ctx context.Context) (bool, error) {
 			}
 		}
 	}
-	status, err := q.source.GetSIMStatus(ctx)
+	return q.IsSimInsertedLive(ctx)
+}
+
+// IsSimInsertedLive is used to verify a physical card change without cached identity.
+func (q *QMIBackend) IsSimInsertedLive(ctx context.Context) (bool, error) {
+	readStatus := q.source.GetSIMStatus
+	if source, ok := q.source.(interface {
+		GetLiveSIMStatus(context.Context) (qmi.SIMStatus, error)
+	}); ok {
+		readStatus = source.GetLiveSIMStatus
+	}
+	status, err := readStatus(ctx)
 	if err != nil {
 		return false, err
 	}

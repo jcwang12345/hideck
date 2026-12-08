@@ -16,7 +16,7 @@ const emit = defineEmits<{
   <aside class="sms-device-rail" aria-label="短信设备通道">
     <header>
       <span>设备</span>
-      <strong>{{ items[0]?.statusLabel || '0/0 在线' }}</strong>
+      <strong>{{ items[0]?.statusLabel || '待同步' }}</strong>
     </header>
     <div class="sms-device-scroll">
       <button

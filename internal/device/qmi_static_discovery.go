@@ -558,6 +558,21 @@ func resolveUSBPath(usbPath string) string {
 	return resolved
 }
 
+// usbDeviceNumber changes when the kernel enumerates a new device on the same USB port.
+func usbDeviceNumber(usbPath string) string {
+	if usbPath = strings.TrimSpace(usbPath); usbPath == "" {
+		return ""
+	}
+	if !filepath.IsAbs(usbPath) {
+		usbPath = filepath.Join("/sys/bus/usb/devices", usbPath)
+	}
+	value, err := os.ReadFile(filepath.Join(usbPath, "devnum"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(value))
+}
+
 // findATPorts 收集某台 USB 设备下全部串口候选。
 // 同时兼容 `.../ttyUSB*`、`.../ttyACM*` 和 `.../tty/<name>` 常见目录布局。
 func findATPorts(usbPath string) []string {

@@ -8,6 +8,72 @@ import (
 	"testing"
 )
 
+func TestClassReminderUsesExactCourseAndTime(t *testing.T) {
+	input := OutreachDraft{Scene: "class reminder", CourseName: "基础数学", ClassTime: "北京时间2027年2月3日19点30分"}
+	for _, tt := range []struct {
+		name  string
+		reply string
+		want  string
+	}{
+		{"complete", "提醒您，{{course_name}}将于{{class_time}}开始。", "提醒您，基础数学将于北京时间2027年2月3日19点30分开始。"},
+		{"missing class time", "提醒您参加{{course_name}}。", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+				var payload struct{ Messages []struct{ Content string } }
+				var draft OutreachDraft
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || len(payload.Messages) != 2 ||
+					json.Unmarshal([]byte(payload.Messages[1].Content), &draft) != nil || draft != input {
+					t.Error("DeepSeek did not receive the exact course details")
+				}
+				reply, _ := json.Marshal(map[string]string{"text": tt.reply})
+				_ = json.NewEncoder(writer).Encode(map[string]any{"choices": []any{map[string]any{
+					"finish_reason": "stop", "message": map[string]string{"content": string(reply)},
+				}}})
+			}))
+			defer server.Close()
+			model := DeepSeek{key: "test", endpoint: server.URL}
+			text, err := model.DraftOutreach(t.Context(), input)
+			if text != tt.want || (err == nil) != (tt.want != "") {
+				t.Fatalf("DraftOutreach() = %q, %v; want %q", text, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestAIVoiceDraftUsesHealthContextWithoutRepeatingIt(t *testing.T) {
+	input := OutreachDraft{Scene: "general follow-up reminder", HealthCondition: "恢复期间容易疲劳，电话 +12025550199"}
+	for _, reply := range []string{"有一项回访提醒，您方便时请留意。", "恢复期间容易疲劳，电话 [已脱敏]"} {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			var payload struct{ Messages []struct{ Content string } }
+			var draft OutreachDraft
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || len(payload.Messages) != 2 ||
+				json.Unmarshal([]byte(payload.Messages[1].Content), &draft) != nil {
+				t.Error("DeepSeek did not receive a draft request")
+				return
+			}
+			if draft.HealthCondition != "恢复期间容易疲劳，电话 [已脱敏]" ||
+				!strings.Contains(payload.Messages[0].Content, "warm, concise") {
+				t.Error("Draft request did not contain redacted health context and the intended tone")
+			}
+			content, _ := json.Marshal(map[string]string{"text": reply})
+			_ = json.NewEncoder(writer).Encode(map[string]any{"choices": []any{map[string]any{
+				"finish_reason": "stop", "message": map[string]string{"content": string(content)},
+			}}})
+		}))
+		model := DeepSeek{key: "test", endpoint: server.URL}
+		text, err := model.DraftOutreach(t.Context(), input)
+		server.Close()
+		if strings.Contains(reply, "疲劳") {
+			if err == nil || text != "" {
+				t.Fatal("Model output repeating the health condition was accepted")
+			}
+		} else if err != nil || text != reply {
+			t.Fatalf("Warm reminder failed: %q, %v", text, err)
+		}
+	}
+}
+
 func TestSemanticEvidenceRejectsTheOtherSpeaker(t *testing.T) {
 	model := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		var payload struct{ Messages []struct{ Content string } }

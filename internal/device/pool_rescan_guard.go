@@ -1,6 +1,8 @@
 package device
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,7 +25,7 @@ func (p *Pool) reconcileMatchedRescanDevice(
 	releaseMutation := p.AcquireManagedDeviceMutation(snapshot.Config.ID)
 	defer releaseMutation()
 	pair, devices, ok := p.currentMatchedRescanPair(snapshot, fallback)
-	if !ok || !FreeDeviceLimitAllowsConfiguredDevice(devices, pair.Config.ID) {
+	if !ok || p.rescanDeferredToModemRecovery(opts, pair.Config.ID) || !FreeDeviceLimitAllowsConfiguredDevice(devices, pair.Config.ID) {
 		return
 	}
 	if pair.BackfillIMEI != "" {
@@ -38,6 +40,15 @@ func (p *Pool) reconcileMatchedRescanDevice(
 	default:
 		p.reconcileHealthyRescanWorker(opts, pair, worker)
 	}
+}
+
+func (p *Pool) rescanDeferredToModemRecovery(opts rescanReconnectOptions, deviceID string) bool {
+	if opts.targetDeviceID != "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.modemRebootRecovering[deviceID]
 }
 
 func (p *Pool) startMissingRescanWorker(opts rescanReconnectOptions, pair MatchedPair) {
@@ -68,11 +79,13 @@ func (p *Pool) reconcileHealthyRescanWorker(
 	worker *Worker,
 ) {
 	hw := pair.Hardware
+	liveUSBNumber := usbDeviceNumber(hw.USBPath)
+	reinserted := worker.usbDeviceNumber != "" && liveUSBNumber != "" && liveUSBNumber != worker.usbDeviceNumber
 	hwQMI := QMIDevice{
 		ControlPath: hw.ControlPath, NetInterface: hw.NetInterface,
 		USBPath: hw.USBPath, ATPort: hw.ATPort,
 	}
-	if requiresQMICore(pair.Config) && qmiManagedAttachmentChanged(worker.Config, hwQMI) {
+	if requiresQMICore(pair.Config) && (reinserted || qmiManagedAttachmentChanged(worker.Config, hwQMI)) {
 		if !opts.allowWorkerMutation(pair.Config.ID) {
 			return
 		}
@@ -89,7 +102,7 @@ func (p *Pool) reconcileHealthyRescanWorker(
 	}
 	usbChanged := atDeviceRulesFor(hw.ATProfile()).verifyLiveIMEI && hw.USBPath != "" && hw.USBPath != worker.Config.USBPath
 	portChanged := hw.ATPort != "" && hw.ATPort != worker.Config.ATPort
-	if (!usbChanged && !portChanged) || !opts.allowWorkerMutation(pair.Config.ID) {
+	if (!reinserted && !usbChanged && !portChanged) || !opts.allowWorkerMutation(pair.Config.ID) {
 		return
 	}
 	logger.Info("检测到设备端口变化，重建 Worker",
@@ -152,6 +165,10 @@ func (p *Pool) addRescanWorker(request rescanWorkerStart) {
 	if err != nil {
 		logger.Warn("重扫时启动设备失败",
 			"device", request.config.ID, "reason", request.lifecycleReason, "err", err)
+		if p.lifecycle != nil && p.GetWorker(request.config.ID) == nil && modemAttachmentMissing(request.config) &&
+			!p.rescanDeferredToModemRecovery(rescanReconnectOptions{}, request.config.ID) {
+			p.lifecycle.MarkOffline(request.config.ID, "rescan_device_missing")
+		}
 		return
 	}
 	if !worker.Config.VoWiFiEnabled {
@@ -218,7 +235,8 @@ func (p *Pool) reconcileOfflineRescanDevice(
 	defer releaseMutation()
 	devices := p.managedDevicesAfterLease(fallback)
 	current, ok := configuredDeviceByID(devices, snapshot.ID)
-	if !ok || resolvedBackendMode(current) == backend.BackendPCSC || !opts.allowWorkerMutation(current.ID) {
+	if !ok || resolvedBackendMode(current) == backend.BackendPCSC ||
+		!opts.allowWorkerMutation(current.ID) || p.rescanDeferredToModemRecovery(opts, current.ID) {
 		return
 	}
 	resolved := ResolveDeviceIdentities(hardware, []config.DeviceConfig{current})
@@ -227,6 +245,10 @@ func (p *Pool) reconcileOfflineRescanDevice(
 	}
 	worker := p.GetWorker(current.ID)
 	if worker == nil {
+		if p.lifecycle != nil && p.lifecycle.GetSnapshot(current.ID).Phase != LifecyclePhaseOffline &&
+			modemAttachmentMissing(p.overlayRuntimeQMIAttachment(current)) {
+			p.lifecycle.MarkOffline(current.ID, "rescan_device_missing")
+		}
 		return
 	}
 	healthy := worker.IsDeviceHealthy()
@@ -245,10 +267,37 @@ func (p *Pool) reconcileOfflineRescanDevice(
 		"device", current.ID, "imei", current.ModemIMEI,
 		"was_healthy", healthy)
 	p.teardownVoWiFiForReconnect(current.ID)
-	if p.lifecycle != nil {
+	if p.lifecycle != nil && !modemAttachmentMissing(worker.Config) {
 		p.lifecycle.BeginRecovery(current.ID, LifecyclePhaseUSBWait, "rescan_device_missing", qmiLifecycleRecoveryTTL)
 	}
 	if err := p.RemoveWorker(current.ID); err != nil {
 		logger.Warn("清理离线 Worker 失败", "device", current.ID, "err", err)
 	}
+	if p.lifecycle != nil && p.GetWorker(current.ID) == nil && modemAttachmentMissing(worker.Config) {
+		p.lifecycle.MarkOffline(current.ID, "rescan_device_missing")
+	}
+}
+
+// Inspect the physical attachment before treating an identity probe failure as
+// a removal. The modem may still be enumerating its control and serial ports.
+func modemAttachmentMissing(cfg config.DeviceConfig) bool {
+	if path := strings.TrimSpace(cfg.USBPath); path != "" {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join("/sys/bus/usb/devices", path)
+		}
+		_, err := os.Stat(path)
+		return os.IsNotExist(err)
+	}
+	checked := false
+	for _, path := range []string{strings.TrimSpace(cfg.ControlDevice), configuredATPort(cfg)} {
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		_, err := os.Stat(path)
+		if !os.IsNotExist(err) {
+			return false
+		}
+		checked = true
+	}
+	return checked
 }

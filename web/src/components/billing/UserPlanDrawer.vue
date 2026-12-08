@@ -22,6 +22,7 @@ const error = ref('')
 const selectedPlan = ref('')
 const poolIDs = ref<string[]>([])
 const lineIDs = ref<string[]>([])
+const incomingIDs = ref<string[]>([])
 const startsOn = ref('')
 const lastDay = ref('')
 const editing = ref<Subscription | null>(null)
@@ -30,6 +31,10 @@ const expiryOpen = ref(false)
 const expiryItem = ref<Subscription | null>(null)
 const expiryDay = ref('')
 const expiryError = ref('')
+const incomingOpen = ref(false)
+const incomingItem = ref<Subscription | null>(null)
+const incomingEditIDs = ref<string[]>([])
+const incomingError = ref('')
 const custom = ref(false)
 const customName = ref('')
 const customPricing = ref(newPricing())
@@ -80,9 +85,14 @@ watch(options, choices => {
   const available = new Set(choices.map(choice => choice.key))
   lineIDs.value = lineIDs.value.filter(key => available.has(key))
 })
+watch(selectedLines, lines => {
+  const numbers = new Set(lines.map(line => line.number_id))
+  incomingIDs.value = incomingIDs.value.filter(id => numbers.has(id))
+})
 watch(() => [open.value, props.user?.id, props.initialSubscriptionId] as const, ([visible, userID]) => {
   const version = ++generation
   expiryOpen.value = false
+  incomingOpen.value = false
   if (visible && userID) void load(userID, version)
 })
 
@@ -94,6 +104,7 @@ async function load(userID: string, version: number) {
   selectedPlan.value = ''
   poolIDs.value = []
   lineIDs.value = []
+  incomingIDs.value = []
   startsOn.value = ''
   lastDay.value = ''
   custom.value = false
@@ -148,6 +159,7 @@ function resetForm(item?: Subscription) {
   selectedPlan.value = item ? '' : availablePlans.value.find(plan => plan.id === current?.plan_id)?.id ?? availablePlans.value[0]?.id ?? ''
   poolIDs.value = [...new Set(current?.lines.map(line => line.pool_id))]
   lineIDs.value = current?.lines.map(line => line.pool_id + '/' + line.number_id) ?? []
+  incomingIDs.value = item?.lines.filter(line => !line.outbound_only).map(line => line.number_id) ?? []
 }
 
 function beginEdit(item: Subscription) {
@@ -209,7 +221,8 @@ async function save() {
       pricing: custom.value ? { ...customPricing.value } : undefined,
       starts_on: startsOn.value,
       ends_on: endsOn,
-      lines: selectedLines.value.map(({ pool_id, number_id }) => ({ pool_id, number_id }))
+      lines: selectedLines.value.map(({ pool_id, number_id }) => ({ pool_id, number_id })),
+      incoming_number_ids: selectedLines.value.filter(line => incomingIDs.value.includes(line.number_id)).map(line => line.number_id)
     }
     if (editing.value) await billingService.updateSubscription(props.user.id, editing.value.id, input)
     else await billingService.assign(props.user.id, input)
@@ -218,6 +231,38 @@ async function save() {
     open.value = false
   } catch (err) {
     error.value = toAppError(err).message
+  } finally {
+    busy.value = false
+  }
+}
+
+function selectIncoming(item: Subscription) {
+  incomingItem.value = item
+  incomingEditIDs.value = item.lines.filter(line => !line.outbound_only).map(line => line.number_id)
+  incomingError.value = ''
+  incomingOpen.value = true
+}
+
+async function saveIncoming() {
+  const userID = props.user?.id
+  const item = incomingItem.value
+  if (!userID || !item || busy.value || deletingID.value) return
+  const version = generation
+  busy.value = true
+  incomingError.value = ''
+  try {
+    const saved = await billingService.setIncomingNumbers(userID, item.id, incomingEditIDs.value)
+    if (generation !== version) return
+    subscriptions.value = subscriptions.value.map(row => row.id === saved.id ? saved : row)
+    if (editing.value?.id === saved.id) {
+      const selected = new Set(saved.lines.filter(line => !line.outbound_only).map(line => line.number_id))
+      incomingIDs.value = selectedLines.value.filter(line => selected.has(line.number_id)).map(line => line.number_id)
+    }
+    incomingOpen.value = false
+    ElMessage.success('接听号码已保存')
+    emit('changed')
+  } catch (err) {
+    if (generation === version) incomingError.value = toAppError(err).message
   } finally {
     busy.value = false
   }
@@ -283,7 +328,7 @@ async function end(item: Subscription) {
 <template>
   <ResourceEditorDrawer
     v-model="open" :busy="busy" :title="`套餐设置 · ${user?.username || ''}`"
-    subtitle="从号码池勾选要授权的主叫号码。同一号码可绑定给多位用户。"
+    subtitle="从号码池绑定拨号号码，再勾选该用户可以接听的号码。"
   >
     <p v-if="error" class="resource-form-error" role="alert">{{ error }}</p>
     <p v-if="loading" role="status">正在读取套餐和号码池…</p>
@@ -302,12 +347,14 @@ async function end(item: Subscription) {
           <div>
             <strong>{{ item.plan_name }} · {{ status(item) }}</strong>
             <p>{{ item.starts_on }}{{ item.ends_on && status(item) !== '已取消' ? ` 至 ${shiftBillingDay(item.ends_on, -1)}` : ' 起' }}</p>
-            <p>{{ item.lines.map(line => line.number).join('、') }}</p>
+            <p>拨号 · {{ item.lines.map(line => line.number).join('、') }}</p>
+            <p>接听 · {{ item.lines.filter(line => !line.outbound_only).map(line => line.number).join('、') || '未授权' }}</p>
           </div>
           <div class="binding-actions">
             <el-button v-if="!item.has_usage && status(item) !== '已取消'" text type="primary" :disabled="busy || !!deletingID" @click="beginEdit(item)">编辑</el-button>
             <el-button v-if="!item.has_usage" text type="danger" :disabled="busy || !!deletingID" @click="deleteRecord(item)">删除</el-button>
             <template v-if="['生效中', '待生效'].includes(status(item))">
+              <el-button text type="primary" :disabled="busy || !!deletingID" @click="selectIncoming(item)">设置接听号码</el-button>
               <el-button text type="primary" :disabled="busy || !!deletingID" @click="selectExpiry(item)">{{ item.ends_on ? '提前到期' : '设置结束日' }}</el-button>
               <el-button text type="danger" :disabled="busy || !!deletingID" @click="end(item)">{{ status(item) === '待生效' ? '取消开通' : '立即结束' }}</el-button>
             </template>
@@ -336,10 +383,16 @@ async function end(item: Subscription) {
             <el-option v-for="pool in availablePools" :key="pool.id" :value="pool.id!" :label="pool.name || ''" />
           </el-select>
         </el-form-item>
-        <el-form-item label="绑定主叫号码" required>
+        <el-form-item label="拨号号码" required>
           <el-select :model-value="lineIDs" multiple filterable placeholder="手动勾选主叫号码" @update:model-value="preferUniqueLine">
             <el-option v-for="line in options" :key="line.key" :value="line.key" :label="line.label" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="接听号码">
+          <el-select v-model="incomingIDs" multiple filterable :disabled="!selectedLines.length" placeholder="从已绑定的拨号号码中选择">
+            <el-option v-for="line in selectedLines" :key="line.number_id" :value="line.number_id" :label="line.label" />
+          </el-select>
+          <p class="resource-form-hint">留空时，该套餐只授权拨号。</p>
         </el-form-item>
         <div class="period-fields">
           <el-form-item label="生效日期" required>
@@ -362,6 +415,21 @@ async function end(item: Subscription) {
       <el-button type="primary" :disabled="loading || !!deletingID" :loading="busy" @click="save">{{ editing ? '保存修改' : '保存套餐与号码' }}</el-button>
     </template>
   </ResourceEditorDrawer>
+  <el-dialog v-model="incomingOpen" append-to-body width="min(410px, calc(100vw - 32px))" title="设置接听号码">
+    <el-form label-position="top">
+      <el-form-item label="接听号码">
+        <el-select v-model="incomingEditIDs" multiple filterable placeholder="从该套餐的拨号号码中选择">
+          <el-option v-for="line in incomingItem?.lines" :key="line.number_id" :value="line.number_id" :label="line.number || line.number_id" />
+        </el-select>
+        <p class="resource-form-hint">留空时，该套餐只授权拨号。</p>
+      </el-form-item>
+      <p v-if="incomingError" class="resource-form-error" role="alert">{{ incomingError }}</p>
+    </el-form>
+    <template #footer>
+      <el-button :disabled="busy" @click="incomingOpen = false">取消</el-button>
+      <el-button type="primary" :loading="busy" @click="saveIncoming">保存</el-button>
+    </template>
+  </el-dialog>
   <el-dialog v-model="expiryOpen" append-to-body width="min(410px, calc(100vw - 32px))" title="设置套餐结束日期">
     <el-form label-position="top">
       <el-form-item label="结束日期（当天有效）" required>

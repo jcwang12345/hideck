@@ -1822,6 +1822,13 @@ func (m *Manager) GetSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
 	return m.qmiMgr.GetSIMStatus(ctx)
 }
 
+func (m *Manager) GetLiveSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
+	if m == nil || m.qmiMgr == nil {
+		return qmi.SIMAbsent, fmt.Errorf("qmi_manager_not_available")
+	}
+	return m.qmiMgr.GetLiveSIMStatus(ctx)
+}
+
 // GetServingSystem returns registration info
 func (m *Manager) GetServingSystem(ctx context.Context) (*qmi.ServingSystem, error) {
 	if m == nil || m.qmiMgr == nil {

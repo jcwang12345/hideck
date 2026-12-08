@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -125,10 +126,10 @@ func TestEnterpriseBillingTaskPermissionsAndThirdPartyImports(t *testing.T) {
 		t.Fatalf("Excel row not preserved: %s", page.Body)
 	}
 	item := data.Items[0]
-	if err := calltasks.CheckDial(ctx, test.db, member.ID, item.ID, item.Phone); err != nil {
+	if err := calltasks.CheckDial(ctx, test.db, member.ID, item.ID, item.Phone, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := calltasks.CheckDial(ctx, test.db, foreign.ID, item.ID, item.Phone); err == nil {
+	if err := calltasks.CheckDial(ctx, test.db, foreign.ID, item.ID, item.Phone, true); err == nil {
 		t.Fatal("foreign task dial allowed")
 	}
 	if err := db.NewVoiceCallStore(test.db).Upsert(ctx, phone.CallRecord{CallID: "task-call", CallTaskItemID: item.ID, UserID: member.ID, DeviceID: "test", Direction: "outbound", Status: phone.StatusCalling, StartedAt: time.Now()}); err != nil {
@@ -137,6 +138,30 @@ func TestEnterpriseBillingTaskPermissionsAndThirdPartyImports(t *testing.T) {
 	page = require("one-employee", http.MethodGet, "/api/call-tasks?date=2026-12-01&status=called", 200)
 	if !strings.Contains(page.Body.String(), `"call_id":"task-call"`) {
 		t.Fatal(page.Body.String())
+	}
+	if !errors.Is(calltasks.CheckDial(ctx, test.db, member.ID, item.ID, item.Phone, true), calltasks.ErrAlreadyDialed) {
+		t.Fatal("an attempted item can be dialed again by the sequence")
+	}
+	notePath := "/api/call-tasks/" + item.ID + "/note"
+	for _, attempt := range []struct {
+		actor string
+		code  int
+	}{{"two-employee", 403}, {"one-employee", 200}} {
+		res := resourceRequest(router, attempt.actor, http.MethodPatch, notePath, `{"note":"回访时间已确认"}`)
+		if res.Code != attempt.code {
+			t.Fatalf("note status=%d body=%s", res.Code, res.Body)
+		}
+	}
+	ended := time.Now()
+	if err := db.NewVoiceCallStore(test.db).Upsert(ctx, phone.CallRecord{CallID: "task-call", CallTaskItemID: item.ID,
+		UserID: member.ID, DeviceID: "test", Direction: "outbound", Status: phone.StatusFailed,
+		OutcomeKind: "no_answer", EndedAt: &ended, StartedAt: ended.Add(-30 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	page = require("one-employee", http.MethodGet, "/api/call-tasks?date=2026-12-01&status=called", 200)
+	if err := json.Unmarshal(page.Body.Bytes(), &data); err != nil || len(data.Items) != 1 ||
+		data.Items[0].Result != "no_answer" || data.Items[0].Note != "回访时间已确认" {
+		t.Fatalf("task result or note missing: %s", page.Body)
 	}
 
 	keyReply := require("one-admin", http.MethodPost, "/api/call-tasks/import-key?user_id="+member.ID, 201)

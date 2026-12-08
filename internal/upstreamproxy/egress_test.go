@@ -92,7 +92,7 @@ func TestEgressAuthenticationFailureDoesNotFallBackToDirect(t *testing.T) {
 		readBytes(t, conn, int(header[1]))
 		writeBytes(t, conn, []byte{5, 255})
 	})
-	result := probeSOCKS5Egress(context.Background(), ProbeConfig{ProxyAddr: addr, Username: "private-user", Password: "private-pass", Timeout: time.Second})
+	result := ProbeSOCKS5Egress(context.Background(), ProbeConfig{ProxyAddr: addr, Username: "private-user", Password: "private-pass", Timeout: time.Second})
 	if result.Reachable || result.IP != "" || result.Error == "" {
 		t.Fatalf("rejected proxy reported egress: %+v", result)
 	}

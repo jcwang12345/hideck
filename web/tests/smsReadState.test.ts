@@ -4,6 +4,28 @@ import test from 'node:test'
 import { normalizeThread, resolveSmsThreadKey, smsService } from '../src/services/sms.ts'
 import { api } from '../src/stores/auth.ts'
 
+test('SMS device list reads online terminals on a center-only deployment', async () => {
+  const originalGet = api.get
+  const calls: [string, unknown][] = []
+  const configured = { id: 'sim-dev~wwan3', name: 'wwan3', running: true }
+  const stopped = { id: 'sim-dev~wwan4', name: 'wwan4', running: false }
+  api.get = (async (path: string, options?: { params?: { terminal_id?: string } }) => {
+    calls.push([path, options?.params?.terminal_id])
+    if (path === '/terminals') {
+      return { data: { local_cards_enabled: false, terminals: [{ id: 'sim-dev', online: true }, { id: 'sim-prod1', online: false }] } }
+    }
+    return { data: { devices: [configured, stopped] } }
+  }) as typeof api.get
+
+  try {
+    const result = await smsService.listDevices()
+    assert.deepEqual(calls, [['/terminals', undefined], ['/devices', 'sim-dev']])
+    assert.deepEqual(result, { ok: true, data: [configured, stopped] })
+  } finally {
+    api.get = originalGet
+  }
+})
+
 test('SMS contact normalization uses persistent server unread state and ICCID identity', () => {
   const thread = normalizeThread({
     imsi: 'imsi-1', iccid: 'iccid-1', peer: '+10086', last_sms_id: 8,

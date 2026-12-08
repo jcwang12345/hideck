@@ -238,7 +238,11 @@ func resolveContainer(tx *gorm.DB, observation normalizedObservation) (CardConta
 		return CardContainer{ID: deterministicID("eid", observation.eid)}, nil
 	}
 
-	container, found, err := findContainer(tx, "locator_id = ?", observation.locatorID)
+	container, found, err := findKnownEUICCForPrimary(tx, observation)
+	if err != nil || found {
+		return container, err
+	}
+	container, found, err = findContainer(tx, "locator_id = ?", observation.locatorID)
 	if err != nil {
 		return CardContainer{}, err
 	}
@@ -275,6 +279,40 @@ func resolveContainer(tx *gorm.DB, observation normalizedObservation) (CardConta
 	// A different card can claim the now-vacant locator without taking the
 	// previous card's ID or its number and pool bindings.
 	return CardContainer{ID: uuid.NewString()}, nil
+}
+
+func findKnownEUICCForPrimary(tx *gorm.DB, observation normalizedObservation) (CardContainer, bool, error) {
+	if observation.DeviceID == "" || observation.SlotID != "primary" || observation.isdrAID != "" ||
+		observation.PhysicalUICCConfirmed || len(observation.profiles) != 1 || !observation.profiles[0].Active {
+		return CardContainer{}, false, nil
+	}
+	iccid := canonicalVoiceICCID(observation.profiles[0].ICCID)
+	if iccid == "" {
+		return CardContainer{}, false, nil
+	}
+
+	// The primary slot can report the active SIM before the modem has reloaded
+	// its eUICC inventory. The device and active ICCID must agree on one known card.
+	var candidates []CardContainer
+	if err := tx.Preload("Profiles", "present = ? AND active = ?", true, true).
+		Where("last_device_id = ? AND eid <> '' AND locator_id <> ''", observation.DeviceID).
+		Find(&candidates).Error; err != nil {
+		return CardContainer{}, false, err
+	}
+	var matched CardContainer
+	for _, candidate := range candidates {
+		for _, profile := range candidate.Profiles {
+			if canonicalVoiceICCID(profile.ICCID) != iccid {
+				continue
+			}
+			if matched.ID != "" {
+				return CardContainer{}, false, nil
+			}
+			matched = candidate
+			break
+		}
+	}
+	return matched, matched.ID != "", nil
 }
 
 func findUniqueContainerByObservedProfile(tx *gorm.DB, observation normalizedObservation) (CardContainer, bool, error) {

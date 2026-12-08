@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ElButton } from 'element-plus/es/components/button/index.mjs'
+import { ElTooltip } from 'element-plus/es/components/tooltip/index.mjs'
 import { computed } from 'vue'
 import { nextLocale } from '../utils/locale'
 import { t, useLocale } from '../i18n'

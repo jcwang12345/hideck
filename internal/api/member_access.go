@@ -23,6 +23,7 @@ type memberRouteKey struct {
 // that prevents legacy device-management routes from bypassing those checks.
 var memberRouteAllowlist = map[memberRouteKey]struct{}{
 	{http.MethodGet, "/api/auth/me"}:      {},
+	{http.MethodPatch, "/api/auth/me"}:    {},
 	{http.MethodPost, "/api/auth/logout"}: {},
 
 	{http.MethodGet, "/api/settings/password"}:  {},
@@ -36,12 +37,15 @@ var memberRouteAllowlist = map[memberRouteKey]struct{}{
 	{http.MethodGet, "/api/call-quality/calls/:id"}:           {},
 	{http.MethodGet, "/api/call-quality/calls/:id/audio"}:     {},
 	{http.MethodPost, "/api/call-quality/calls/:id/queue"}:    {},
+	{http.MethodPatch, "/api/call-quality/calls/:id/roles"}:   {},
 	{http.MethodPost, "/api/call-quality/calls/:id/semantic"}: {},
 	{http.MethodPost, "/api/call-quality/calls/:id/reviews"}:  {},
 	{http.MethodGet, "/api/call-quality/rules"}:               {},
 	{http.MethodPut, "/api/call-quality/rules"}:               {},
 	{http.MethodGet, "/api/enterprise/billing"}:               {},
+	{http.MethodGet, "/api/enterprise/dashboard"}:             {},
 	{http.MethodGet, "/api/call-tasks"}:                       {},
+	{http.MethodPatch, "/api/call-tasks/:id/note"}:            {},
 	{http.MethodPost, "/api/call-tasks/import"}:               {},
 	{http.MethodPost, "/api/call-tasks/import-key"}:           {},
 	{http.MethodDelete, "/api/call-tasks/import-key"}:         {},
@@ -52,6 +56,7 @@ var memberRouteAllowlist = map[memberRouteKey]struct{}{
 	{http.MethodDelete, "/api/phone/media/:media_id"}:     {},
 	{http.MethodGet, "/api/phone/calls/active"}:           {},
 	{http.MethodPost, "/api/phone/calls/:call_id/answer"}: {},
+	{http.MethodPost, "/api/phone/calls/:call_id/join"}:   {},
 	{http.MethodPost, "/api/phone/calls/:call_id/reject"}: {},
 	{http.MethodPost, "/api/phone/calls/:call_id/dtmf"}:   {},
 	{http.MethodPost, "/api/phone/calls/:call_id/hold"}:   {},

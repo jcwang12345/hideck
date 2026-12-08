@@ -22,11 +22,12 @@ import (
 const MaxRows = 1000
 
 var (
-	ErrInvalid    = errors.New("呼叫任务参数无效")
-	ErrDenied     = errors.New("无权访问该用户的呼叫任务")
-	ErrKey        = errors.New("导入密钥无效或已撤销")
-	ErrConflict   = errors.New("该日期的标识已绑定另一个手机号")
-	numberPattern = regexp.MustCompile(`^\+?[0-9]{3,15}$`)
+	ErrInvalid       = errors.New("呼叫任务参数无效")
+	ErrDenied        = errors.New("无权访问该用户的呼叫任务")
+	ErrKey           = errors.New("导入密钥无效或已撤销")
+	ErrConflict      = errors.New("该日期的标识已绑定另一个手机号")
+	ErrAlreadyDialed = errors.New("该号码已经呼叫，请刷新任务列表")
+	numberPattern    = regexp.MustCompile(`^\+?[0-9]{3,15}$`)
 )
 
 type Item struct {
@@ -38,6 +39,8 @@ type Item struct {
 	Phone        string     `gorm:"not null" json:"phone"`
 	AttemptedAt  *time.Time `json:"attempted_at,omitempty"`
 	CallID       string     `json:"call_id,omitempty"`
+	Result       string     `gorm:"not null;default:''" json:"result,omitempty"`
+	Note         string     `gorm:"not null;default:''" json:"note,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
@@ -114,7 +117,37 @@ func List(ctx context.Context, database *gorm.DB, actor identity.Principal, id, 
 		default:
 			return ErrInvalid
 		}
-		return query.Order("created_at, rowid").Limit(limit + 1).Offset(offset).Find(&rows).Error
+		if err := query.Order("created_at, rowid").Limit(limit + 1).Offset(offset).Find(&rows).Error; err != nil {
+			return err
+		}
+		var oldIDs []string
+		for _, item := range rows {
+			if item.Result == "" && item.CallID != "" {
+				oldIDs = append(oldIDs, item.CallID)
+			}
+		}
+		if len(oldIDs) == 0 {
+			return nil
+		}
+		var history []struct {
+			CallID, Status, EndReason, OutcomeKind string
+			SIPCode                                int
+			AnsweredAt, EndedAt                    *time.Time
+		}
+		if err := tx.Table("voice_call_records").Where("user_id = ? AND call_id IN ?", id, oldIDs).Find(&history).Error; err != nil {
+			return err
+		}
+		results := make(map[string]string, len(history))
+		for _, record := range history {
+			results[record.CallID] = CallResult(record.Status, record.EndReason, record.OutcomeKind,
+				record.SIPCode, record.AnsweredAt != nil, record.EndedAt != nil)
+		}
+		for i := range rows {
+			if rows[i].Result == "" {
+				rows[i].Result = results[rows[i].CallID]
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, false, err
@@ -211,13 +244,34 @@ func keyDigest(secret string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func CheckDial(ctx context.Context, database *gorm.DB, userID, itemID, number string) error {
+func UpdateNote(ctx context.Context, database *gorm.DB, userID, itemID, note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if len([]rune(note)) > 500 || strings.ContainsRune(note, 0) {
+		return "", fmt.Errorf("%w，备注最多 500 字", ErrInvalid)
+	}
+	result := database.WithContext(ctx).Model(&Item{}).
+		Where("id = ? AND user_id = ?", itemID, userID).
+		Where("EXISTS (SELECT 1 FROM users WHERE users.id = call_task_items.user_id AND users.enterprise_id = call_task_items.enterprise_id AND users.disabled_at IS NULL)").
+		Update("note", note)
+	if result.Error != nil {
+		return "", result.Error
+	}
+	if result.RowsAffected == 0 {
+		return "", ErrDenied
+	}
+	return note, nil
+}
+
+func CheckDial(ctx context.Context, database *gorm.DB, userID, itemID, number string, pendingOnly bool) error {
 	var item Item
-	err := database.WithContext(ctx).Table("call_task_items AS item").Select("item.phone").
+	err := database.WithContext(ctx).Table("call_task_items AS item").Select("item.phone, item.attempted_at").
 		Joins("JOIN users AS u ON u.id = item.user_id AND u.enterprise_id = item.enterprise_id AND u.disabled_at IS NULL").
 		Where("item.id = ? AND item.user_id = ?", itemID, userID).Take(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && item.Phone != NormalizePhone(number)) {
 		return ErrDenied
+	}
+	if err == nil && pendingOnly && item.AttemptedAt != nil {
+		return ErrAlreadyDialed
 	}
 	return err
 }
@@ -225,4 +279,33 @@ func CheckDial(ctx context.Context, database *gorm.DB, userID, itemID, number st
 func NoteDial(tx *gorm.DB, userID, itemID, callID string, started time.Time) error {
 	return tx.Model(&Item{}).Where("id = ? AND user_id = ? AND attempted_at IS NULL", itemID, userID).
 		Updates(map[string]any{"attempted_at": started.UTC(), "call_id": callID}).Error
+}
+
+func NoteResult(tx *gorm.DB, userID, itemID, callID, result string) error {
+	query := tx.Model(&Item{}).Where("id = ? AND user_id = ? AND call_id = ?", itemID, userID, callID)
+	if result != "answered" {
+		query = query.Where("result = '' OR result = 'dialing'")
+	}
+	return query.Update("result", result).Error
+}
+
+func CallResult(status, reason, outcome string, sipCode int, answered, ended bool) string {
+	if answered || status == "connected" || status == "completed" {
+		return "answered"
+	}
+	if !ended && (status == "calling" || status == "ringing") {
+		return "dialing"
+	}
+	switch {
+	case outcome == "no_answer" || status == "missed" || reason == "task_ring_timeout":
+		return "no_answer"
+	case outcome == "busy" || status == "busy" || sipCode == 486 || sipCode == 600:
+		return "busy"
+	case reason == "remote_bye" || reason == "remote_hangup" || reason == "remote_cancel" ||
+		reason == "local_hangup" || reason == "local_cancel" || outcome == "local_canceled" ||
+		outcome == "declined" || outcome == "remote_declined" || status == "declined" || sipCode == 603 || sipCode == 607:
+		return "hung_up"
+	default:
+		return "failed"
+	}
 }

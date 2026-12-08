@@ -247,7 +247,15 @@ func normalizeAutomaticTaskPagination(limit, offset int) (int, int) {
 }
 
 func (s *Server) validateAutomaticTaskTarget(ctx context.Context, task automation.Task) error {
-	if err := validateAutomaticTaskDevice(task); err != nil {
+	if s.NetworkTerminalDevice(task.DeviceID) {
+		d, ok := s.terminalDeviceResource(ctx, task.DeviceID)
+		if !ok || !d.Online || !d.VoiceBridge {
+			return fmt.Errorf("%w: 所选插卡终端或设备不在线", automation.ErrInvalidTask)
+		}
+		if strings.EqualFold(d.Backend, "pcsc") && task.Environment != automation.EnvironmentVoWiFi {
+			return fmt.Errorf("%w: PCSC 读卡器仅支持 VoWiFi 运行环境", automation.ErrInvalidTask)
+		}
+	} else if err := validateAutomaticTaskDevice(task); err != nil {
 		return err
 	}
 	if strings.TrimSpace(task.Trigger) != automation.TriggerRemoteDecline {

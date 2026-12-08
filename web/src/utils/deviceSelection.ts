@@ -14,12 +14,24 @@ export function firstRemainingDeviceId(knownIds: string[], currentId: string): s
 export function suggestedAddDeviceId(device: {
   net_interface?: string
   reader_name?: string
-} | null | undefined): string {
+} | null | undefined, existingIds: readonly string[] = []): string {
   const iface = String(device?.net_interface || '').trim()
-  if (iface) return iface
   const reader = String(device?.reader_name || '').trim()
-  if (!reader) return ''
-  return reader.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48)
+  const base = iface || reader.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48)
+  const used = new Set(existingIds)
+  if (!used.has(base)) return base
+
+  if (/^wwan\d+$/.test(iface)) {
+    let index = 0
+    while (used.has(`wwan${index}`)) index++
+    return `wwan${index}`
+  }
+
+  for (let index = 2; ; index++) {
+    const suffix = `-${index}`
+    const candidate = `${base.slice(0, 48 - suffix.length)}${suffix}`
+    if (!used.has(candidate)) return candidate
+  }
 }
 
 export function isPCSCServiceUnavailable(message: string): boolean {

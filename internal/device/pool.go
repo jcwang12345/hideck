@@ -106,17 +106,18 @@ func (m smsMode) String() string {
 }
 
 type Worker struct {
-	ID          string
-	Config      config.DeviceConfig
-	generation  uint64
-	Modem       *modem.Manager
-	Backend     backend.DeviceBackend // 双模后端接口（AT / QMI / Auto）
-	QMICore     *qmicore.Manager
-	MBIMCore    *mbimcore.Manager
-	PCSCService *pcsc.Service
-	netOverride NetworkController
-	APDUArbiter *apduarbiter.Arbiter
-	qmiSMS      qmiSMSCore
+	ID              string
+	Config          config.DeviceConfig
+	generation      uint64
+	usbDeviceNumber string
+	Modem           *modem.Manager
+	Backend         backend.DeviceBackend // 双模后端接口（AT / QMI / Auto）
+	QMICore         *qmicore.Manager
+	MBIMCore        *mbimcore.Manager
+	PCSCService     *pcsc.Service
+	netOverride     NetworkController
+	APDUArbiter     *apduarbiter.Arbiter
+	qmiSMS          qmiSMSCore
 	// ESIMQMITransport 仅在未创建共享 QMI Core、但 eSIM 仍需走 QMI transport 时使用。
 	// 复用 QMICore/QMI Core 场景下为 nil。
 	ESIMQMITransport esim.QMIAPDUTransportLifecycle
@@ -814,6 +815,9 @@ func (w *Worker) refreshIdentityLiveWithPresence(ctx context.Context, reason str
 		}
 	}
 	result := liveSIMIdentityRefreshResult{ICCID: iccid, IMSI: imsi}
+	if presenceConfirmed && (iccid == "" || imsi == "") {
+		return result, fmt.Errorf("live_identity_incomplete")
+	}
 	if iccid == "" && imsi == "" && nativeSPN == "" && !hasSIMMetadata(simMetadata) {
 		return result, fmt.Errorf("live_identity_empty")
 	}
@@ -884,6 +888,9 @@ func (w *Worker) refreshIdentityLiveWithPresence(ctx context.Context, reason str
 	w.state.Identity.TargetICCID = ""
 	w.state.Identity.LastReason = strings.TrimSpace(reason)
 	w.state.Identity.LastError = ""
+	if presenceConfirmed {
+		w.state.Runtime.SimInserted = true
+	}
 	w.state.Meta.IdentityUpdatedAt = now
 	w.state.Meta.UpdatedAt = now
 	w.cacheMu.Unlock()
@@ -1251,7 +1258,13 @@ func (p *Pool) confirmSIMStatusForOwner(owner workerLifecycleOwner, source strin
 	ctx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
 	defer cancel()
 	generation := w.SIMIdentityGeneration()
-	inserted, err := w.Backend.IsSimInserted(ctx)
+	readPresence := w.Backend.IsSimInserted
+	if reader, ok := w.Backend.(interface {
+		IsSimInsertedLive(context.Context) (bool, error)
+	}); ok {
+		readPresence = reader.IsSimInsertedLive
+	}
+	inserted, err := readPresence(ctx)
 	if err != nil {
 		if w.atDeviceRules().strictSIMIdentity && errors.Is(err, modem.ErrSIMPINRequired) {
 			p.handleConfirmedSIMPINRequired(owner, generation)
@@ -1296,10 +1309,21 @@ type simInsertionRefreshResult struct {
 func (p *Pool) refreshConfirmedSIMInsertion(owner workerLifecycleOwner) simInsertionRefreshResult {
 	w := owner.worker
 	previous := currentSIMOwnership(w)
-	_, err := p.refreshWorkerIdentityState(w, "sim_status_inserted", true)
+	observed, err := p.refreshWorkerIdentityState(w, "sim_status_inserted", true)
+	// Once a different ICCID is visible, the old subscription cannot remain
+	// usable while the replacement card is still bringing up its identity.
+	if err != nil && observed.ICCID != "" && previous.iccid != "" &&
+		normalizeSIMIdentityForCompare(observed.ICCID) != normalizeSIMIdentityForCompare(previous.iccid) {
+		w.BeginSIMIdentityTransition("", "sim_status_inserted")
+		p.detachPersistedSIMBinding(w)
+	}
+	changed := currentSIMOwnership(w) != previous
+	if changed {
+		w.invalidateQMIIdentityAfterPhysicalSIMChange()
+	}
 	return simInsertionRefreshResult{
 		current:         p.workerLifecycleOwnerCurrent(owner),
-		identityChanged: err == nil && currentSIMOwnership(w) != previous,
+		identityChanged: changed,
 		err:             err,
 	}
 }
@@ -1310,15 +1334,15 @@ func (p *Pool) finishConfirmedSIMInsertion(owner workerLifecycleOwner, source st
 		return
 	}
 	p.broadcastVoWiFiStateChange(w.ID)
-	if result.err != nil {
-		logger.Warn("SIM 插入后刷新身份失败", "device", w.ID, "source", source, "err", result.err)
-		return
-	}
 	if result.identityChanged {
 		if err := p.retirePhoneRuntimesForSIMChange(owner); err != nil {
 			logger.Warn("SIM 身份变化后停止旧电话运行时失败", "device", w.ID, "source", source, "err", err)
 			return
 		}
+	}
+	if result.err != nil {
+		logger.Warn("SIM 插入后刷新身份失败", "device", w.ID, "source", source, "err", result.err)
+		return
 	}
 	policyResult := p.resolveAndApplyPolicy(w, "sim_status_inserted")
 	if policyResult.Err != nil {
@@ -1348,6 +1372,7 @@ func (p *Pool) handleConfirmedSIMRemoval(owner workerLifecycleOwner, source stri
 	if !w.markSIMRemoved("sim_removed", generation) {
 		return
 	}
+	w.invalidateQMIIdentityAfterPhysicalSIMChange()
 	p.detachPersistedSIMBinding(w)
 	p.broadcastVoWiFiStateChange(deviceID)
 	p.clearDesiredVoWiFiRecoverState(deviceID)
@@ -1719,7 +1744,9 @@ func (p *Pool) refreshWorkerIdentityState(worker *Worker, reason string, presenc
 	result, err := worker.refreshIdentityLiveWithPresence(nil, reason, presenceConfirmed)
 	if p != nil {
 		p.PersistRuntimeState(worker)
-		p.PersistIdentityState(worker)
+		if err == nil {
+			p.PersistIdentityState(worker)
+		}
 	}
 	return result, err
 }

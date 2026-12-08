@@ -76,6 +76,7 @@ func newIdentityAPITestServer(t *testing.T) (*Server, *gin.Engine) {
 	router.POST("/api/auth/login", server.handleLogin)
 	authenticated := router.Group("/api", server.authMiddleware())
 	server.registerIdentityRoutes(authenticated)
+	authenticated.POST("/settings/password", server.handleChangePassword)
 	server.registerIdentityAdminRoutes(authenticated.Group("/admin", RequireRole(identity.RoleAdmin)))
 	return server, router
 }
@@ -269,5 +270,76 @@ func TestAdminDisablingUserImmediatelyRevokesExistingSession(t *testing.T) {
 	login := performIdentityRequest(router, http.MethodPost, "/api/login", "", `{"username":"operator","password":"OperatorPassword9!"}`)
 	if login.Code != http.StatusUnauthorized {
 		t.Fatalf("disabled user could log in again: status=%d body=%s", login.Code, login.Body.String())
+	}
+}
+
+func TestMemberNicknameAndPasswordUpdate(t *testing.T) {
+	_, router := newIdentityAPITestServer(t)
+	adminToken, admin := loginIdentityAPI(t, router, "admin", "CorrectHorse9!")
+	const username = "profile-member"
+	const initialPassword = "LocalProfilePass9!"
+	const replacement = "FreshProfilePass9!"
+	create := performIdentityRequest(router, http.MethodPost, "/api/admin/users", adminToken,
+		`{"username":"profile-member","password":"LocalProfilePass9!","nickname":" 初始昵称 "}`)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", create.Code, create.Body.String())
+	}
+
+	login := performIdentityRequest(router, http.MethodPost, "/api/auth/login", "",
+		`{"username":"profile-member","password":"LocalProfilePass9!","client_type":"app"}`)
+	if login.Code != http.StatusOK {
+		t.Fatalf("app login status=%d", login.Code)
+	}
+	var app struct {
+		Token string            `json:"token"`
+		User  identity.UserView `json:"user"`
+	}
+	if err := json.Unmarshal(login.Body.Bytes(), &app); err != nil || app.Token == "" || app.User.Nickname != "初始昵称" {
+		t.Fatalf("app login returned wrong nickname or missing session: %v", err)
+	}
+	webToken, _ := loginIdentityAPI(t, router, username, initialPassword)
+
+	path := "/api/admin/users/" + app.User.ID
+	for _, step := range []struct {
+		method, path, token, body, contains string
+		status                              int
+	}{
+		{http.MethodPatch, "/api/auth/me", "", `{"nickname":"匿名"}`, "", http.StatusUnauthorized},
+		{http.MethodPatch, "/api/auth/me", app.Token, `{"nickname":"名\u0000称"}`, "invalid_nickname", http.StatusBadRequest},
+		{http.MethodPatch, "/api/auth/me", app.Token, `{"user_id":"` + admin.ID + `","role":"admin","nickname":" 新昵称 "}`, `"nickname":"新昵称"`, http.StatusOK},
+		{http.MethodGet, "/api/auth/me", app.Token, "", `"role":"member"`, http.StatusOK},
+		{http.MethodGet, "/api/auth/me", adminToken, "", `"nickname":""`, http.StatusOK},
+		{http.MethodGet, path, adminToken, "", `"nickname":"新昵称"`, http.StatusOK},
+		{http.MethodPatch, path, adminToken, `{"nickname":""}`, `"nickname":""`, http.StatusOK},
+		{http.MethodPost, "/api/settings/password", app.Token, `{"old_password":"wrong","new_password":"FreshProfilePass9!","confirm_password":"FreshProfilePass9!"}`, "invalid_password", http.StatusUnauthorized},
+		{http.MethodGet, "/api/auth/me", app.Token, "", `"username":"profile-member"`, http.StatusOK},
+	} {
+		response := performIdentityRequest(router, step.method, step.path, step.token, step.body)
+		if response.Code != step.status || !strings.Contains(response.Body.String(), step.contains) {
+			t.Fatalf("%s %s status=%d want=%d body=%s", step.method, step.path, response.Code, step.status, response.Body.String())
+		}
+	}
+
+	response := performIdentityRequest(router, http.MethodPost, "/api/settings/password", app.Token,
+		`{"old_password":"`+initialPassword+`","new_password":"`+replacement+`","confirm_password":"`+replacement+`"}`)
+	var rotated struct {
+		Token string `json:"token"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &rotated) != nil ||
+		rotated.Token == "" || rotated.Token == app.Token {
+		t.Fatalf("password update did not rotate App session: status=%d", response.Code)
+	}
+	for _, token := range []string{app.Token, webToken} {
+		if got := performIdentityRequest(router, http.MethodGet, "/api/auth/me", token, ""); got.Code != http.StatusUnauthorized {
+			t.Fatalf("old session status=%d", got.Code)
+		}
+	}
+	if got := performIdentityRequest(router, http.MethodPost, "/api/auth/login", "",
+		`{"username":"profile-member","password":"LocalProfilePass9!","client_type":"app"}`); got.Code != http.StatusUnauthorized {
+		t.Fatalf("old password login status=%d", got.Code)
+	}
+	loginIdentityAPI(t, router, username, replacement)
+	if got := performIdentityRequest(router, http.MethodGet, "/api/auth/me", rotated.Token, ""); got.Code != http.StatusOK {
+		t.Fatalf("updated App session status=%d", got.Code)
 	}
 }

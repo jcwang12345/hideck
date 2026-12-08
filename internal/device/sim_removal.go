@@ -1,6 +1,7 @@
 package device
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,47 @@ import (
 	"github.com/yibaiba/hideck/internal/modem"
 	"github.com/yibaiba/hideck/pkg/logger"
 )
+
+func (w *Worker) invalidateQMIIdentityAfterPhysicalSIMChange() {
+	if w.QMICore != nil {
+		if snapshot := w.QMICore.GetDeviceSnapshot(); snapshot != nil {
+			snapshot.ResetIdentities(false)
+		}
+	}
+}
+
+// reconcilePolledSIM catches physical changes on modems that omit a SIM indication.
+func (p *Pool) reconcilePolledSIM(worker *Worker) {
+	if worker.Backend == nil || p.IsESIMSwitching(worker.ID) {
+		return
+	}
+	switch worker.Backend.Mode() {
+	case backend.BackendQMI, backend.BackendMBIM:
+	default:
+		return
+	}
+	reader, ok := worker.Backend.(liveSIMIdentityReader)
+	if !ok {
+		return
+	}
+	owner := workerLifecycleOwner{worker: worker, generation: worker.generation}
+	if !p.workerLifecycleOwnerCurrent(owner) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(p.Context(), 3*time.Second)
+	iccid, _ := reader.GetICCIDLive(ctx)
+	cancel()
+
+	worker.cacheMu.RLock()
+	previous := normalizeSIMIdentityForCompare(worker.state.Identity.ICCID)
+	ready := worker.state.Identity.Ready
+	worker.cacheMu.RUnlock()
+	observed := normalizeSIMIdentityForCompare(iccid)
+	if (observed == "" && previous == "") || (ready && observed == previous) {
+		return
+	}
+	p.confirmSIMStatusForOwner(owner, "sim_poll", nil, false)
+}
 
 func (w *Worker) markSIMRemoved(reason string, generation uint64) bool {
 	now := time.Now()

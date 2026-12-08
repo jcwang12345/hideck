@@ -51,28 +51,31 @@ func (s *Service) ResolveCurrentVoiceResource(ctx context.Context, deviceID, icc
 	if err := query.Find(&candidates).Error; err != nil {
 		return CurrentVoiceResource{}, err
 	}
-	var profile SubscriptionProfile
+	var matchingProfiles []SubscriptionProfile
 	for _, candidate := range candidates {
-		if iccid == "" || canonicalVoiceICCID(candidate.ICCID) == iccid {
-			profile = candidate
-			break
+		candidateICCID := canonicalVoiceICCID(candidate.ICCID)
+		if len(matchingProfiles) == 0 {
+			if iccid != "" && candidateICCID != iccid {
+				continue
+			}
+			matchingProfiles = append(matchingProfiles, candidate)
+			iccid = candidateICCID
+			continue
+		}
+		// The same live SIM can have a primary-slot row and an eUICC row.
+		// Its existing phone number can be bound to either profile ID.
+		first := matchingProfiles[0]
+		if iccid != "" && candidateICCID == iccid && first.Present && first.Active && candidate.Present && candidate.Active {
+			matchingProfiles = append(matchingProfiles, candidate)
 		}
 	}
-	if profile.ID == "" {
+	if len(matchingProfiles) == 0 {
 		return CurrentVoiceResource{}, ErrNotFound
 	}
 
-	var card CardContainer
-	if err := s.database.WithContext(ctx).Where("id = ?", profile.CardContainerID).First(&card).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return CurrentVoiceResource{}, ErrNotFound
-		}
-		return CurrentVoiceResource{}, err
-	}
-
 	var number PhoneNumber
+	var profile SubscriptionProfile
 	numberQuery := s.database.WithContext(ctx).
-		Where("subscription_profile_id = ?", profile.ID).
 		Where("LOWER(TRIM(status)) NOT IN ?", []string{"disabled", "suspended"}).
 		Order("updated_at DESC, id ASC")
 	if numberID != "" {
@@ -81,7 +84,22 @@ func (s *Service) ResolveCurrentVoiceResource(ctx context.Context, deviceID, icc
 	if detectedNumber != "" {
 		numberQuery = numberQuery.Where("e164 = ?", detectedNumber)
 	}
-	if err := numberQuery.First(&number).Error; err != nil {
+	for _, candidate := range matchingProfiles {
+		err := numberQuery.Session(&gorm.Session{}).Where("subscription_profile_id = ?", candidate.ID).First(&number).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return CurrentVoiceResource{}, err
+		}
+		profile = candidate
+		break
+	}
+	if profile.ID == "" {
+		return CurrentVoiceResource{}, ErrNotFound
+	}
+	var card CardContainer
+	if err := s.database.WithContext(ctx).Where("id = ?", profile.CardContainerID).First(&card).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return CurrentVoiceResource{}, ErrNotFound
 		}

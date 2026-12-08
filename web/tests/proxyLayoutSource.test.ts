@@ -30,7 +30,8 @@ const upstreamEditor = await readFile(
 
 test('proxy page uses the compact production inventory workspace', () => {
   assert.match(proxyView, /<PageHeader :title="t\('proxy.title'\)"/)
-  assert.match(proxyView, /<section class="proxy-workspace ui-card ui-workspace-glow">/)
+  assert.match(proxyView, /<section v-else-if="hasProxyTarget" class="proxy-workspace ui-card ui-workspace-glow">/)
+  assert.match(proxyView, /<el-option v-if="localCardsEnabled" label="本机" value="" \/>/)
   assert.match(proxyView, /<ProxyModeSwitch/)
   assert.match(proxyView, /<ProxyUpstreamInventory/)
   assert.match(proxyView, /<ProxyOutboundInventory/)
@@ -83,7 +84,7 @@ test('upstream authentication inputs do not stretch to the helper text row', () 
 })
 
 test('outbound editing never falls back to incomplete overview data', () => {
-  const fetchIndex = proxyView.indexOf('await proxyStore.fetchInstance(inst.id)')
+  const fetchIndex = proxyView.indexOf('await proxyStore.fetchInstance(inst.id, targetTerminal.value)')
   const rejectIndex = proxyView.indexOf('if (!result.ok) throw result.error', fetchIndex)
   const openIndex = proxyView.indexOf('drawerOpen.value = true', rejectIndex)
 
@@ -97,7 +98,7 @@ test('outbound editing never falls back to incomplete overview data', () => {
 test('only the latest upstream refresh owns page errors and loading flags', () => {
   const fetchStart = proxyView.indexOf('async function fetchUpstream')
   const requestStart = proxyView.indexOf('const request = upstreamRequestGate.begin()', fetchStart)
-  const awaitStore = proxyView.indexOf('await upstreamStore.fetchAll()', requestStart)
+  const awaitStore = proxyView.indexOf('await upstreamStore.fetchAll(targetTerminal.value)', requestStart)
   const staleResultGuard = proxyView.indexOf('if (!request.isCurrent()) return', awaitStore)
   const resultRead = proxyView.indexOf('const error = result.ok', staleResultGuard)
   const catchStart = proxyView.indexOf('} catch (e: unknown) {', resultRead)

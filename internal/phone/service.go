@@ -27,6 +27,8 @@ type Service struct {
 	recordingDir        string
 	qualityScope        func(context.Context, string) (string, bool)
 	resolveICCID        func(string) string
+	sharedIncoming      func(context.Context, string, string) bool
+	preferG711Inbound   func(string) bool
 	recoveryGrace       time.Duration
 	ctx                 context.Context
 	cancel              context.CancelFunc
@@ -62,8 +64,10 @@ func NewService(options ServiceOptions) (*Service, error) {
 		gateway: options.Gateway, store: options.Store, transcoder: options.Transcoder,
 		promptDecoder: options.PromptDecoder, qualityScope: options.QualityScope,
 		notifier: options.Notifier, events: newEventHub(), recordingDir: options.RecordingDir,
-		resolveICCID: options.ResolveICCID, recoveryGrace: options.RecoveryGrace,
-		ctx: ctx, cancel: cancel, calls: make(map[string]*activeCall),
+		resolveICCID: options.ResolveICCID, preferG711Inbound: options.PreferG711Inbound,
+		sharedIncoming: options.SharedIncoming,
+		recoveryGrace:  options.RecoveryGrace,
+		ctx:            ctx, cancel: cancel, calls: make(map[string]*activeCall),
 		deviceCalls: make(map[string]string), mediaCalls: make(map[string]string),
 		mediaReservations: make(map[string]*mediaReservation),
 		pendingMediaDrops: make(map[string]*pendingMediaDrop),
@@ -350,8 +354,16 @@ func (s *Service) publish(kind string, call *activeCall) {
 	// controller's lease-specific writable view. Clients match their media ID.
 	view := call.snapshot("")
 	incoming := call.incomingTarget
+	joinable := s.canJoinLocked(call)
+	awaitingSharedOwner := call.awaitingSharedOwner()
+	var guest *CallView
+	if call.sharedGuest != nil {
+		projected := call.guestView("")
+		guest = &projected
+	}
 	s.mu.RUnlock()
-	s.events.publish(Event{Type: kind, Call: view, Time: time.Now(), incoming: incoming})
+	s.events.publish(Event{Type: kind, Call: view, Time: time.Now(), incoming: incoming,
+		guest: guest, joinable: joinable, awaitingSharedOwner: awaitingSharedOwner})
 }
 
 func (s *Service) callView(callID, lease string) CallView {

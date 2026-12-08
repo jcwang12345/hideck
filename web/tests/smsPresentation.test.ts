@@ -5,6 +5,7 @@ import {
   createSmsConversationContext,
   createSmsDeviceChannels,
   normalizeSmsUnreadCount,
+  smsMessageLocalPhone,
   smsPeerInitial,
   smsUnreadBadge
 } from '../src/utils/smsPresentation'
@@ -51,6 +52,7 @@ test('conversation context exposes only backend readiness facts', () => {
   assert.deepEqual(ready, {
     deviceLabel: 'EC25-01',
     operatorLabel: 'giffgaff',
+    localPhone: '',
     smsLabel: 'VoWiFi · SMS 已就绪',
     smsTone: 'success',
     imsLabel: 'IMS 已注册',
@@ -59,6 +61,31 @@ test('conversation context exposes only backend readiness facts', () => {
   assert.equal(unknown.operatorLabel, '运营商未提供')
   assert.equal(unknown.smsLabel, 'SMS 状态未提供')
   assert.equal(unknown.imsLabel, 'IMS 状态未提供')
+})
+
+test('shows terminal labels and the conversation number even when the original device is offline', () => {
+  const deviceID = 'sim-dev~wwan0'
+  const terminalDevices = [device({ id: deviceID, terminal_id: 'sim-dev' })]
+  const rows = createSmsDeviceChannels(terminalDevices)
+  assert.equal(rows[1].label, 'sim-dev / EC25-01')
+  const context = createSmsConversationContext({
+    selectedDeviceId: deviceID,
+    thread: { deviceId: 'sim-prod1~wwan0', lastDeviceName: 'sim-prod1 / EC25-02', localPhone: '+15551234567' },
+    devices: terminalDevices
+  })
+  assert.equal(context.deviceLabel, 'sim-prod1 / EC25-02')
+  assert.equal(context.localPhone, '+15551234567')
+  assert.equal(context.imsLabel, 'IMS 状态未提供')
+})
+
+test('uses the historical number or the correct message address for old messages', () => {
+  assert.equal(smsMessageLocalPhone({
+    type: 1, local_phone: '+15551234567', sender: '+15557654321', recipient: '+15551111111'
+  }), '+15551234567')
+  assert.equal(smsMessageLocalPhone({ type: 1, sender: '+15557654321', recipient: 'sip:+15551234567@ims.example' }), '+15551234567')
+  assert.equal(smsMessageLocalPhone({ type: 2, sender: '+15551234567', recipient: '+15557654321' }), '+15551234567')
+  assert.equal(smsMessageLocalPhone({ type: 1, sender: '+15557654321', recipient: 'wwan3' }), '')
+  assert.equal(smsMessageLocalPhone({ type: 2, sender: 'wwan3', recipient: '+15557654321' }), '')
 })
 
 test('conversation context reports outbound SMS ready when only the IMS receiver is unavailable', () => {

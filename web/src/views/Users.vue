@@ -30,7 +30,7 @@ const pendingUserID = ref('')
 const formError = ref('')
 const enterprises = useResourceCollection(enterpriseService.list)
 const enterpriseNames = computed(() => new Map(enterprises.items.value.map(row => [row.id, row.name])))
-const draft = reactive({ username: '', password: '', role: 'member' as 'admin' | 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' as 'employee' | 'admin' })
+const draft = reactive({ username: '', nickname: '', password: '', role: 'member' as 'admin' | 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' as 'employee' | 'admin' })
 const planUser = ref<ManagedUserResource | null>(null)
 const planOpen = ref(false)
 
@@ -47,7 +47,7 @@ const hasFilters = computed(() => Boolean(search.value.trim() || roleFilter.valu
 const visibleUsers = computed(() => {
   const query = search.value.trim().toLowerCase()
   return state.items.value.filter(user =>
-    (!query || [user.username, user.display_name, user.id].some(value => value?.toLowerCase().includes(query))) &&
+    (!query || [user.username, user.nickname, user.display_name, user.id].some(value => value?.toLowerCase().includes(query))) &&
     (!roleFilter.value || user.role === roleFilter.value) &&
     (!statusFilter.value || (user.disabled ? 'disabled' : 'active') === statusFilter.value)
   )
@@ -88,12 +88,12 @@ const userByID = computed(() => new Map(state.items.value.map(user => [user.id, 
 const editingUser = computed(() => userByID.value.get(selectedUserID.value))
 
 function displayName(user: ManagedUserResource | undefined) {
-  return user?.display_name || user?.username || user?.id || '未知用户'
+  return user?.nickname || user?.display_name || user?.username || user?.id || '未知用户'
 }
 
 function openCreate() {
   selectedUserID.value = ''
-  Object.assign(draft, { username: '', password: '', role: 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' })
+  Object.assign(draft, { username: '', nickname: '', password: '', role: 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' })
   formError.value = ''
   drawerOpen.value = true
 }
@@ -103,6 +103,7 @@ function openEdit(user: ManagedUserResource | undefined) {
   selectedUserID.value = user.id
   Object.assign(draft, {
     username: user.username,
+    nickname: user.nickname || '',
     password: '',
     role: user.role === 'admin' ? 'admin' : 'member',
     enterpriseID: user.enterprise_id || '',
@@ -153,11 +154,11 @@ async function saveUser() {
     const membership = { enterprise_id: enterprise, enterprise_role: enterprise ? draft.enterpriseRole : '' }
     if (existing) {
       await adminResourcesService.updateUser(existing.id, {
-        username: draft.username.trim(), role: draft.role, disabled: draft.disabled, ...membership
+        username: draft.username.trim(), nickname: draft.nickname.trim(), role: draft.role, disabled: draft.disabled, ...membership
       })
     } else {
       await adminResourcesService.createUser({
-        username: draft.username.trim(), password: draft.password, role: draft.role, ...membership
+        username: draft.username.trim(), nickname: draft.nickname.trim(), password: draft.password, role: draft.role, ...membership
       })
     }
     await state.load()
@@ -245,7 +246,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
     <section class="users-panel ui-card" aria-label="用户列表">
       <div class="users-toolbar">
         <div class="user-filters">
-          <el-input v-model="search" clearable :prefix-icon="Search" aria-label="搜索用户" placeholder="搜索用户名或账号 ID" />
+          <el-input v-model="search" clearable :prefix-icon="Search" aria-label="搜索用户" placeholder="搜索用户名、昵称或账号 ID" />
           <el-select v-model="roleFilter" aria-label="按角色筛选" placeholder="全部角色">
             <el-option value="" label="全部角色" />
             <el-option value="admin" label="管理员" />
@@ -294,7 +295,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
           <tr v-for="user in visibleUsers" :key="user.id" role="row">
             <td class="user-identity" role="cell">
               <strong :title="displayName(user)">{{ displayName(user) }}</strong>
-              <small v-if="user.display_name && user.display_name !== user.username">@{{ user.username }}</small>
+              <small v-if="displayName(user) !== user.username">@{{ user.username }}</small>
               <small v-if="auth.user?.id === user.id" class="current-account">当前账号</small>
             </td>
             <td class="user-role" role="cell">
@@ -355,6 +356,9 @@ function deleteUser(user: ManagedUserResource | undefined) {
     <el-form class="resource-editor-form" label-position="top">
       <el-form-item label="用户名" required>
         <el-input v-model="draft.username" maxlength="64" autocomplete="off" />
+      </el-form-item>
+      <el-form-item label="昵称">
+        <el-input v-model="draft.nickname" maxlength="32" placeholder="选填" autocomplete="off" />
       </el-form-item>
       <el-form-item v-if="!editingUser" label="初始密码" required>
         <el-input v-model="draft.password" type="password" show-password autocomplete="new-password" />

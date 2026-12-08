@@ -61,6 +61,13 @@ function normalizeUser(value: unknown, permissions?: unknown): AuthUser | null {
   const username = String(raw.username || '').trim()
   const role = String(raw.role || '').trim().toLowerCase()
   if (!id || !username || !role) return null
+  const enterpriseID = typeof raw.enterprise_id === 'string' ? raw.enterprise_id.trim() : undefined
+  const enterpriseRole = raw.enterprise_role === 'admin' || raw.enterprise_role === 'employee' ? raw.enterprise_role : undefined
+  const granted = new Set(stringList(raw.permissions ?? permissions))
+  if (role === 'member' && enterpriseID && enterpriseRole === 'admin') {
+    granted.add('enterprise:manage')
+    granted.add('call-quality:open')
+  }
   return {
     id,
     username,
@@ -69,11 +76,9 @@ function normalizeUser(value: unknown, permissions?: unknown): AuthUser | null {
     disabled: raw.disabled === true,
     created_at: String(raw.created_at || '').trim() || undefined,
     updated_at: String(raw.updated_at || '').trim() || undefined,
-    enterprise_id: typeof raw.enterprise_id === 'string' ? raw.enterprise_id : undefined,
-    enterprise_role: raw.enterprise_role === 'admin' || raw.enterprise_role === 'employee' ? raw.enterprise_role : undefined,
-    permissions: stringList(raw.enterprise_role === 'admin'
-      ? [...stringList(raw.permissions ?? permissions), 'enterprise:manage']
-      : raw.permissions ?? permissions)
+    enterprise_id: enterpriseID,
+    enterprise_role: enterpriseRole,
+    permissions: [...granted]
   }
 }
 

@@ -18,6 +18,7 @@ import (
 
 func (s *Server) registerCallTaskRoutes(api *gin.RouterGroup) {
 	api.GET("/call-tasks", s.listCallTasks)
+	api.PATCH("/call-tasks/:id/note", s.updateCallTaskNote)
 	api.POST("/call-tasks/import", s.importCallTasksWorkbook)
 	api.POST("/call-tasks/import-key", s.manageCallTaskKey)
 	api.DELETE("/call-tasks/import-key", s.manageCallTaskKey)
@@ -40,7 +41,7 @@ func respondCallTaskError(c *gin.Context, err error) {
 		status, code, message = http.StatusUnauthorized, "invalid_import_key", err.Error()
 	case errors.Is(err, calltasks.ErrInvalid):
 		status, code, message = http.StatusBadRequest, "invalid_call_task", err.Error()
-	case errors.Is(err, calltasks.ErrConflict):
+	case errors.Is(err, calltasks.ErrConflict), errors.Is(err, calltasks.ErrAlreadyDialed):
 		status, code, message = http.StatusConflict, "call_task_conflict", err.Error()
 	case errors.Is(err, gorm.ErrInvalidDB):
 		status = http.StatusServiceUnavailable
@@ -48,6 +49,28 @@ func respondCallTaskError(c *gin.Context, err error) {
 		logger.Error("呼叫任务请求失败", "err", err)
 	}
 	c.JSON(status, gin.H{"code": code, "message": message})
+}
+
+func (s *Server) updateCallTaskNote(c *gin.Context) {
+	if db.DB == nil {
+		respondCallTaskError(c, gorm.ErrInvalidDB)
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var input struct {
+		Note *string `json:"note"`
+	}
+	if c.ShouldBindJSON(&input) != nil || input.Note == nil {
+		respondCallTaskError(c, calltasks.ErrInvalid)
+		return
+	}
+	principal, _ := CurrentPrincipal(c)
+	note, err := calltasks.UpdateNote(c.Request.Context(), db.DB, principal.UserID, c.Param("id"), *input.Note)
+	if err != nil {
+		respondCallTaskError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"note": note})
 }
 
 func (s *Server) listCallTasks(c *gin.Context) {

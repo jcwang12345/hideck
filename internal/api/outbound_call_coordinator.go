@@ -53,15 +53,24 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 	if actorID == "" || deviceID == "" || callee == "" {
 		return nil, dispatchAttemptError{code: "invalid_request", err: errors.New("用户、设备和目标号码不能为空")}
 	}
-	worker := s.pool.GetWorker(deviceID)
-	if worker == nil {
+	if err := s.reconcileLiveNumberLocations(ctx); err != nil {
+		return nil, dispatchAttemptError{code: "dispatch_unavailable", err: err}
+	}
+	route, exists := s.routingDevice(ctx, deviceID)
+	if !exists || !route.VoiceBridge {
 		return nil, dispatchAttemptError{code: "no_resource", err: errors.New("线路设备已离线")}
 	}
 	index, err := db.GetLearnedSIMPhoneNumberIndex()
 	if err != nil {
 		return nil, dispatchAttemptError{code: "dispatch_unavailable", err: err}
 	}
-	detected := learnedProfileNumber(index, iccid, worker.GetCachedIMSI())
+	detected := learnedProfileNumber(index, iccid, route.IMSI)
+	if s.NetworkTerminalDevice(deviceID) {
+		detected = route.ProfileNumbers[db.CanonicalICCID(iccid)]
+		if sameICCID(route.ICCID, iccid) {
+			detected = route.Number
+		}
+	}
 	resource, err := s.resourceCatalog.ResolveCurrentVoiceResource(ctx, deviceID, iccid, numberID, detected)
 	if err != nil {
 		if errors.Is(err, resourcecatalog.ErrNotFound) {
@@ -91,19 +100,14 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 			}
 		}
 	}
-	if !busy && s.voiceGW != nil && s.voiceGW.ActiveCall(deviceID) != nil {
+	if route.Busy {
 		busy = true
 	}
 	usage, err := s.dispatcher.DailyUsageCounts(ctx, "")
 	if err != nil {
 		return nil, dispatchAttemptError{code: "dispatch_unavailable", err: err}
 	}
-	current := sameICCID(worker.CurrentICCID(), resource.Profile.ICCID)
-	state, hasState := s.pool.GetVoWiFiRuntimeState(deviceID)
-	voiceReady := state.IMSReady
-	if s.pool.IsNativeVoLTE(deviceID) || s.pool.IsModemVoice(deviceID) {
-		voiceReady = true
-	}
+	current := sameICCID(route.ICCID, resource.Profile.ICCID)
 	status := strings.ToLower(strings.TrimSpace(resource.Number.Status))
 	enabled := status != "disabled" && status != "suspended"
 	if !current && resource.Card.Type != resourcecatalog.CardContainerTypeEUICC {
@@ -116,11 +120,9 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 	candidate := dispatch.Candidate{
 		PoolID: poolID, DeviceID: deviceID, CardID: resource.Card.ID,
 		ProfileID: resource.Profile.ID, NumberID: resource.Number.ID, Priority: priority,
-		Online: worker.GetCachedHealthy(), Enabled: enabled,
-		Faulted: hasState && !voiceReady && strings.TrimSpace(state.LastError) != "" && (state.IMSState == "failed" || state.SessionState == "error"),
-		Busy:    busy, Switching: s.pool.IsESIMSwitching(deviceID),
-		Registering:   hasState && !voiceReady && (state.IMSState == "registering" || state.Phase == "registering"),
-		AlreadyActive: current, IMSReady: voiceReady, DailyUseCount: usage[resource.Card.ID],
+		Online: route.Online, Enabled: enabled, Faulted: route.Faulted, Busy: busy,
+		Switching: route.Switching, Registering: route.Registering,
+		AlreadyActive: current, IMSReady: route.VoiceReady, DailyUseCount: usage[resource.Card.ID],
 		VerifyCatalog: true,
 	}
 	reservation, err := s.dispatcher.Reserve(ctx, dispatch.ReserveInput{
@@ -252,7 +254,7 @@ func (s *Server) startManagedPhoneCall(ctx context.Context, managed *managedOutb
 		Owner: scope.UserID, DeviceID: lease.DeviceID, Callee: managed.Reservation.Request.Callee, MediaID: mediaID, Lease: controlLease,
 		DialDestination: destination,
 		PoolID:          lease.PoolID, CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
-		SourceNumber: managed.Resource.Number.E164, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
+		SourceNumber: managed.Resource.Number.E164, ExpectedICCID: managed.Resource.Profile.ICCID, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
 	})
 	if strings.TrimSpace(call.CallID) == "" {
 		s.releaseManagedOutbound(ctx, managed, "dial_failed", dialErr)
@@ -319,9 +321,14 @@ func (s *Server) RunManagedSimulatedCall(ctx context.Context, request notify.Man
 		s.releaseManagedOutbound(ctx, managed, "dispatch_bind_failed", err)
 		return notify.ManagedCallResult{}, err
 	}
-	result, callErr := s.simulateCall(ctx, request.DeviceID, voicehost.SimulateCallRequest{
-		Callee: destination, HoldSeconds: request.HoldSeconds, OnConnected: request.OnConnected,
-	})
+	req := voicehost.SimulateCallRequest{Callee: destination, HoldSeconds: request.HoldSeconds, OnConnected: request.OnConnected}
+	var result *voicehost.SimulateCallResult
+	var callErr error
+	if s.NetworkTerminalDevice(request.DeviceID) {
+		result, callErr = s.terminalTimedCall(ctx, request.DeviceID, managed.Resource.Profile.ICCID, req)
+	} else {
+		result, callErr = s.simulateCall(ctx, request.DeviceID, req)
+	}
 	kind, reason := dispatch.OutcomeCompleted, ""
 	if callErr != nil {
 		kind, reason = dispatch.OutcomeNetworkFailed, callErr.Error()

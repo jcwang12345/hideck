@@ -15,7 +15,7 @@ export type BillingPlan = {
   terms: { name: string; pricing: Pricing }
 }
 
-export type BillingLine = { pool_id: string; number_id: string; number?: string; label?: string }
+export type BillingLine = { pool_id: string; number_id: string; number?: string; label?: string; outbound_only?: boolean }
 
 export type Subscription = {
   id: string
@@ -31,7 +31,7 @@ export type Subscription = {
   lines: BillingLine[]
 }
 
-type SubscriptionInput = { plan_id?: string; name?: string; pricing?: Pricing; starts_on: string; ends_on: string; lines: BillingLine[] }
+type SubscriptionInput = { plan_id?: string; name?: string; pricing?: Pricing; starts_on: string; ends_on: string; lines: BillingLine[]; incoming_number_ids: string[] }
 
 export type SubscriptionStatement = Subscription & {
   username: string
@@ -129,6 +129,11 @@ export const billingService = {
   },
   async updateSubscription(userID: string, subscription: string, input: SubscriptionInput) {
     await api.patch(`/billing/users/${enc(userID)}/subscriptions/${enc(subscription)}`, input)
+  },
+  async setIncomingNumbers(userID: string, subscription: string, numberIDs: string[]) {
+    return (await api.put<{ subscription: Subscription }>(
+      `/billing/users/${enc(userID)}/subscriptions/${enc(subscription)}/incoming-numbers`, { incoming_number_ids: numberIDs }
+    )).data.subscription
   },
   async deleteSubscription(userID: string, subscription: string) {
     await api.delete(`/billing/users/${enc(userID)}/subscriptions/${enc(subscription)}`)

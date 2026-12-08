@@ -9,7 +9,7 @@ import {
 } from '../services/phone-session'
 import { hasBusyCallResult, normalizeCallOwnership, phoneErrorMessage, shouldRefreshCallMedia } from '../utils/phone'
 
-const ACTIVE_STATUSES = new Set(['calling', 'ringing', 'waiting', 'connected'])
+const ACTIVE_STATUSES = new Set(['calling', 'ringing', 'waiting', 'connected', 'joinable'])
 export type PhoneMediaMode = 'none' | 'listen-only' | 'two-way'
 
 type PhoneState = {
@@ -31,6 +31,7 @@ type PhoneState = {
   eventError: string
   listening: boolean
   lastEventId: number
+  dismissedSharedCall: string
   now: number
 }
 
@@ -58,12 +59,13 @@ export const usePhoneStore = defineStore('phone', {
     eventError: '',
     listening: false,
     lastEventId: 0,
+    dismissedSharedCall: '',
     now: Date.now()
   }),
   getters: {
     pendingIncoming(state): PhoneCall | undefined {
       return state.calls.find((call) => call.direction === 'inbound' &&
-        !call.media_id && (call.status === 'ringing' || call.status === 'waiting'))
+        !call.media_id && (call.status === 'ringing' || call.status === 'waiting' || call.status === 'joinable'))
     },
     currentCall(state): PhoneCall | undefined {
       return state.calls.find((call) => !!state.mediaId && call.media_id === state.mediaId)
@@ -77,7 +79,7 @@ export const usePhoneStore = defineStore('phone', {
     },
     canSendDTMF(): boolean {
       const call = this.currentCall
-      return !!call && call.status === 'connected' && !call.held && !call.read_only
+      return !!call && call.status === 'connected' && !call.held && !call.read_only && !call.shared_guest
         && !this.isCallEnding(call.call_id)
     },
     mediaReady(state) {
@@ -156,7 +158,8 @@ export const usePhoneStore = defineStore('phone', {
     },
 
     applyCallsSnapshot(calls: PhoneCall[]) {
-      this.calls = calls.map((call) => normalizeCallOwnership(call, this.mediaId))
+      this.calls = calls.filter(call => !(call.status === 'joinable' && call.call_id === this.dismissedSharedCall))
+        .map((call) => normalizeCallOwnership(call, this.mediaId))
     },
 
     async enableMedia() {
@@ -279,7 +282,7 @@ export const usePhoneStore = defineStore('phone', {
     async answer(call: PhoneCall) {
       const media = await this.prepareMedia()
       try {
-        const answered = await phoneService.answer(call.call_id, media.mediaId, media.lease)
+        const answered = await phoneService.answer(call.call_id, media.mediaId, media.lease, call.status === 'joinable')
         this.upsertCall(answered)
       } catch (error) {
         this.releaseMedia()
@@ -299,6 +302,11 @@ export const usePhoneStore = defineStore('phone', {
     },
 
     async reject(call: PhoneCall) {
+      if (call.status === 'joinable') {
+        this.dismissedSharedCall = call.call_id
+        this.removeCall(call.call_id)
+        return
+      }
       await phoneService.reject(call.call_id)
       this.removeCall(call.call_id)
       void this.reloadHistory()
@@ -307,6 +315,7 @@ export const usePhoneStore = defineStore('phone', {
     async hangup(call?: PhoneCall) {
       const target = call || this.currentCall
       if (!target || this.isCallEnding(target.call_id)) return
+      if (target.shared_guest) this.dismissedSharedCall = target.call_id
       this.endingCallIds = [...this.endingCallIds, target.call_id]
       try {
         await phoneService.hangup(target.call_id, this.lease)
@@ -329,7 +338,7 @@ export const usePhoneStore = defineStore('phone', {
 
     async toggleHold() {
       const call = this.currentCall
-      if (!call || call.status !== 'connected' || call.read_only) return
+      if (!call || call.status !== 'connected' || call.read_only || call.shared_joined) return
       if (call.held) {
         await phoneService.resume(call.call_id, this.lease)
         this.upsertCall({ ...call, held: false })
@@ -404,6 +413,7 @@ export const usePhoneStore = defineStore('phone', {
     },
 
     upsertCall(call: PhoneCall) {
+      if (call.status === 'joinable' && call.call_id === this.dismissedSharedCall) return
       const normalized = normalizeCallOwnership(call, this.mediaId)
       const index = this.calls.findIndex((item) => item.call_id === call.call_id)
       if (index >= 0) this.calls = this.calls.map((item, position) => position === index ? normalized : item)

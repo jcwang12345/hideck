@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/iniwex5/vowifi-go/engine/ikev2"
 )
@@ -13,7 +14,14 @@ import (
 // EPDGResolver supplies the existing DNS policy without coupling recovery to IO.
 type EPDGResolver func(context.Context, string, string) (*net.UDPAddr, []net.IP, error)
 
-// EPDGCandidateStore retains address-rejection history across runtime reconnects.
+// Try another DNS candidate ahead of the runtime's full establishment timeout.
+// This budget covers the first IKE response only, with time for retransmissions.
+const epdgInitialResponseTimeout = 20 * time.Second
+
+// ErrEPDGInitialResponseTimeout indicates a DNS candidate failed to answer the initial IKE request.
+var ErrEPDGInitialResponseTimeout = errors.New("ePDG 初始 IKE 握手无响应")
+
+// EPDGCandidateStore retains failed addresses across runtime reconnects.
 // It does not schedule retries: the runtime must still wait after Notify 36.
 type EPDGCandidateStore struct {
 	resolve EPDGResolver
@@ -89,8 +97,7 @@ func (s *epdgCandidateRound) selectAddress(addresses []net.IP) net.IP {
 			return ip
 		}
 	}
-	// All current DNS candidates rejected allocation. A later runtime retry
-	// starts another round, rather than permanently excluding the entire pool.
+	// All current DNS candidates failed. A later runtime retry starts another round.
 	clear(s.rejected)
 	s.round++
 	return addresses[0]
@@ -115,7 +122,8 @@ func (s *EPDGCandidateStore) complete(attempt *epdgCandidateAttempt, cause error
 		return false
 	}
 	var rejection *IKEAuthError
-	if !errors.As(cause, &rejection) || rejection.NotifyType != ikev2.INTERNAL_ADDRESS_FAILURE {
+	allocationRejected := errors.As(cause, &rejection) && rejection.NotifyType == ikev2.INTERNAL_ADDRESS_FAILURE
+	if !allocationRejected && !errors.Is(cause, ErrEPDGInitialResponseTimeout) {
 		return false
 	}
 	state.rejected[attempt.address.IP.String()] = true

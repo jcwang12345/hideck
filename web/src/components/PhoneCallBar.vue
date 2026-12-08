@@ -113,17 +113,19 @@ async function sendDigit(digit: string) {
         <span class="call-pulse" aria-hidden="true" />
         <span class="call-copy">
           <strong>{{ identities.titleFor(pending.peer, pending.device_id) }}</strong>
-          <small>{{ hasLocalCall ? '来电 · 结束当前通话后可接听' : '来电' }}</small>
+          <small>{{ pending.status === 'joinable' ? '可加入共享通话' : hasLocalCall ? '来电 · 结束当前通话后可接听' : '来电' }}</small>
         </span>
       </button>
       <div class="call-actions">
-        <button type="button" class="call-action is-danger" aria-label="拒接来电"
+        <button type="button" class="call-action is-danger" :aria-label="pending.status === 'joinable' ? '暂不加入' : '拒接来电'"
           :disabled="incomingAction" @click="handleIncoming(false)">
           <el-icon><CallDismiss24Regular /></el-icon>
         </button>
-        <button type="button" class="call-action" aria-label="接听来电"
+        <button type="button" class="call-action" :class="{ 'shared-join-action': pending.status === 'joinable' }"
+          :aria-label="pending.status === 'joinable' ? '加入通话' : '接听来电'"
           :disabled="incomingAction || hasLocalCall || !phone.secureContext" @click="handleIncoming(true)">
           <el-icon><Call24Regular /></el-icon>
+          <span v-if="pending.status === 'joinable'">加入通话</span>
         </button>
       </div>
     </div>
@@ -158,7 +160,7 @@ async function sendDigit(digit: string) {
           v-if="canControl"
           type="button"
           class="call-action"
-          :disabled="!connected || callEnding"
+          :disabled="!connected || callEnding || call.shared_joined"
           :aria-label="call.held ? '恢复通话' : '保持通话'"
           :aria-pressed="!!call.held"
           @click="toggleHold"
@@ -183,7 +185,7 @@ async function sendDigit(digit: string) {
           type="button"
           class="call-action is-danger"
           :disabled="ending || callEnding"
-          :aria-label="ending || callEnding ? '正在挂断电话' : '挂断电话'"
+          :aria-label="ending || callEnding ? '正在挂断电话' : call.shared_guest ? '离开通话' : '挂断电话'"
           @click="hangup"
         >
           <el-icon><CallEnd24Regular /></el-icon>
@@ -259,6 +261,7 @@ async function sendDigit(digit: string) {
 .read-only-tag { padding: 2px 7px; border-radius: var(--ui-radius-sm); background: var(--ui-surface-muted); color: var(--ui-text-muted); font-size: 10px; }
 .call-actions { display: flex; gap: 8px; }
 .call-action { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--ui-border); border-radius: 50%; background: var(--ui-surface); color: var(--ui-text); cursor: pointer; }
+.shared-join-action { width: auto; padding-inline: 12px; border-radius: 22px; display: flex; gap: 6px; align-items: center; }
 .call-action.is-danger { border-color: color-mix(in srgb, var(--ui-danger) 40%, var(--ui-border)); background: var(--ui-danger); color: #fff; }
 .call-action:disabled { cursor: not-allowed; opacity: .5; }
 .call-summary:focus-visible, .call-action:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }

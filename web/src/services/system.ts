@@ -359,6 +359,18 @@ export const systemService = {
       return true
     })
   },
+  getMarketingSMSWindow() {
+    return callService(async () => (await api.get<{ start: string; end: string }>('/settings/system/sms-marketing-window')).data)
+  },
+  saveMarketingSMSWindow(start: string, end: string) {
+    return callService(async () => (await api.put<{ start: string; end: string; rescheduled: number }>('/settings/system/sms-marketing-window', { start, end })).data)
+  },
+  saveMarketingSMSRecipient(recipient: {
+    phone: string; user_id: string; region: string; timezone: string
+    region_start: string; region_end: string; consent_ref: string; opt_out: boolean
+  }) {
+    return callService(async () => (await api.put('/settings/system/sms-marketing-recipient', recipient)).data)
+  },
   getOutboundCallLimit() {
     return callService(async () => {
       const res = await api.get<OutboundCallLimitSettings>('/settings/system/outbound-call-limit')

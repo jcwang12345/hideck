@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,12 +22,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/shogo82148/androidbinary"
+	"github.com/yibaiba/hideck/pkg/logger"
 )
 
 const (
 	androidApplicationID = "com.ljazg.hideck.hideck_mobile"
 	maxAPKBytes          = 200 << 20
 	appAPKType           = "application/vnd.android.package-archive"
+	appAPKWriteTimeout   = 20 * time.Minute
+	appAPKCDNBaseEnv     = "SKY_CARD_APK_CDN_BASE_URL"
 )
 
 var appReleaseID = regexp.MustCompile(`^[1-9][0-9]{0,9}-[0-9a-f]{64}$`)
@@ -41,6 +45,19 @@ type androidRelease struct {
 	Notes       string    `json:"notes"`
 	PublishedAt time.Time `json:"published_at"`
 	Download    string    `json:"download_url"`
+}
+
+func (release androidRelease) forDownload() androidRelease {
+	if !appReleaseID.MatchString(release.ID) {
+		return release
+	}
+	base, err := url.Parse(strings.TrimSpace(os.Getenv(appAPKCDNBaseEnv)))
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil ||
+		base.Opaque != "" || base.ForceQuery || base.RawQuery != "" || base.Fragment != "" {
+		return release
+	}
+	release.Download = base.JoinPath(release.ID + ".apk").String()
+	return release
 }
 
 func (s *Server) appReleaseDir() string {
@@ -71,6 +88,10 @@ func (s *Server) handleLatestAndroidRelease(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "读取 App 版本失败"})
 		return
 	}
+	if release != nil {
+		advertised := release.forDownload()
+		release = &advertised
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"release": release})
 }
@@ -98,6 +119,13 @@ func (s *Server) handleDownloadAndroidAPK(c *gin.Context) {
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "public, max-age=86400, immutable")
 	c.Header("ETag", `"`+id+`"`)
+	// A full APK can take several minutes on a slow connection.
+	if c.Request.Method == http.MethodGet {
+		controller := http.NewResponseController(c.Writer)
+		if err := controller.SetWriteDeadline(time.Now().Add(appAPKWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			logger.Warn("设置 APK 下载写入超时失败", "err", err)
+		}
+	}
 	http.ServeContent(c.Writer, c.Request, filename, info.ModTime(), file)
 }
 
@@ -293,7 +321,7 @@ func (s *Server) handlePublishAndroidRelease(c *gin.Context) {
 			}
 		}
 	}
-	c.JSON(http.StatusCreated, gin.H{"release": release})
+	c.JSON(http.StatusCreated, gin.H{"release": release.forDownload()})
 }
 
 func saveAndroidRelease(dir string, release androidRelease) error {

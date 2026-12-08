@@ -59,6 +59,7 @@ export type NativeVoLTEStatus = {
 
 export type VoWiFiRuntimeState = {
   device_id?: string
+  proxy_id?: string
   dataplane_mode?: string
   iccid?: string
   sim_ready?: boolean
@@ -185,6 +186,8 @@ export type DeviceMgmtListItem = {
   id: string
   terminal_id?: string
   local_device_id?: string
+  rail_imei?: string
+  rail_phone?: string
   name: string
   running: boolean
   healthy: boolean
@@ -414,6 +417,7 @@ export type SMSMessage = {
   peer?: string
   sender: string
   recipient?: string
+  local_phone?: string
   content: string
   type: number
   status?: number // 0=未读, 1=已读, 2=已提交, 3=发送失败

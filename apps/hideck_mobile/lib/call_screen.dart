@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'call_presentation.dart';
+import 'phone_audio.dart';
 import 'dial_controller.dart';
 
 class IncomingCallScreen extends StatelessWidget {
@@ -14,12 +15,14 @@ class IncomingCallScreen extends StatelessWidget {
     required this.submitting,
     required this.onAnswer,
     required this.onReject,
+    this.joinable = false,
   });
 
   final String caller;
   final bool submitting;
   final VoidCallback onAnswer;
   final VoidCallback onReject;
+  final bool joinable;
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +53,10 @@ class IncomingCallScreen extends StatelessWidget {
                                 color: colors.primary,
                               ),
                               const SizedBox(height: 24),
-                              Text('来电', style: theme.textTheme.titleLarge),
+                              Text(
+                                joinable ? '可加入共享通话' : '来电',
+                                style: theme.textTheme.titleLarge,
+                              ),
                               const SizedBox(height: 12),
                               Semantics(
                                 liveRegion: true,
@@ -78,7 +84,7 @@ class IncomingCallScreen extends StatelessWidget {
                                 foregroundColor: colors.onError,
                               ),
                               icon: const Icon(Icons.call_end),
-                              label: const Text('拒接'),
+                              label: Text(joinable ? '暂不加入' : '拒接'),
                             ),
                           ),
                           const SizedBox(width: 18),
@@ -91,7 +97,7 @@ class IncomingCallScreen extends StatelessWidget {
                                 foregroundColor: Colors.white,
                               ),
                               icon: const Icon(Icons.call),
-                              label: const Text('接听'),
+                              label: Text(joinable ? '加入通话' : '接听'),
                             ),
                           ),
                         ],
@@ -109,9 +115,10 @@ class IncomingCallScreen extends StatelessWidget {
 }
 
 class CallScreen extends StatefulWidget {
-  const CallScreen({super.key, required this.controller});
+  const CallScreen({super.key, required this.controller, this.onHangup});
 
   final DialController controller;
+  final Future<void> Function()? onHangup;
 
   @override
   State<CallScreen> createState() => _CallScreenState();
@@ -120,6 +127,8 @@ class CallScreen extends StatefulWidget {
 class _CallScreenState extends State<CallScreen> {
   bool _keypadOpen = false;
   Timer? _clock;
+  ModalRoute<CallAudioOutput>? _audioMenu;
+  bool _openingAudioMenu = false;
 
   DialController get _dial => widget.controller;
 
@@ -127,7 +136,10 @@ class _CallScreenState extends State<CallScreen> {
     DialPhase.preparing => '正在准备手机音频',
     DialPhase.submitting => _dial.answering ? '正在接听' : '正在分配线路',
     DialPhase.uncertain => '正在确认呼叫状态',
-    DialPhase.active => callStatus(_dial.call?.status ?? ''),
+    DialPhase.active =>
+      _dial.call?.sharedJoined == true
+          ? '共享通话中'
+          : callStatus(_dial.call?.status ?? ''),
     DialPhase.ending => '正在结束通话',
     DialPhase.idle => '通话已结束',
   };
@@ -155,9 +167,70 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
+  IconData _outputIcon(CallAudioOutput? output) => switch (output) {
+    CallAudioOutput.earpiece => Icons.phone_in_talk_outlined,
+    CallAudioOutput.speaker => Icons.volume_up_outlined,
+    CallAudioOutput.bluetooth => Icons.bluetooth_audio,
+    CallAudioOutput.wired => Icons.headphones_outlined,
+    null => Icons.settings_voice_outlined,
+  };
+
+  Future<void> _showAudioOutputs() async {
+    if (_openingAudioMenu) return;
+    _openingAudioMenu = true;
+    await _dial.refreshAudioOutputs();
+    if (!mounted || _dial.phase != DialPhase.active) {
+      _openingAudioMenu = false;
+      return;
+    }
+    final output = await showModalBottomSheet<CallAudioOutput>(
+      context: context,
+      builder: (context) {
+        _audioMenu = ModalRoute.of<CallAudioOutput>(context);
+        return ListenableBuilder(
+          listenable: _dial,
+          builder: (context, _) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(title: Text('通话音频输出')),
+                if (_dial.phase == DialPhase.active)
+                  for (final output in CallAudioOutput.values)
+                    if (_dial.audio.available.contains(output))
+                      ListTile(
+                        key: ValueKey('call-output-${output.id}'),
+                        leading: Icon(_outputIcon(output)),
+                        title: Text(output.label),
+                        selected: _dial.audio.current == output,
+                        trailing: _dial.audio.current == output
+                            ? const Icon(Icons.check)
+                            : null,
+                        onTap: () => Navigator.pop(context, output),
+                      ),
+                if (_dial.audio.available.isEmpty)
+                  const ListTile(title: Text('暂未检测到可用的音频输出')),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    _audioMenu = null;
+    _openingAudioMenu = false;
+    if (!mounted || output == null) return;
+    final error = await _dial.selectAudioOutput(output);
+    if (!mounted || error == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+  }
+
   @override
   void dispose() {
     _clock?.cancel();
+    if (_audioMenu case final route?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route.isActive) route.navigator?.removeRoute(route);
+      });
+    }
     super.dispose();
   }
 
@@ -277,11 +350,14 @@ class _CallScreenState extends State<CallScreen> {
                             _CallControl(
                               key: const Key('call-speaker'),
                               size: compact ? 60 : 86,
-                              icon: Icons.volume_up_outlined,
-                              label: '扬声器',
-                              selected: _dial.loudspeaker,
-                              onPressed: active
-                                  ? () => unawaited(_dial.toggleSpeaker())
+                              icon: _outputIcon(_dial.audio.current),
+                              label: _dial.audio.current?.label ?? '音频输出',
+                              selected:
+                                  _dial.audio.current != null &&
+                                  _dial.audio.current !=
+                                      CallAudioOutput.earpiece,
+                              onPressed: active && !_dial.switchingAudio
+                                  ? _showAudioOutputs
                                   : null,
                             ),
                             _CallControl(
@@ -290,7 +366,8 @@ class _CallScreenState extends State<CallScreen> {
                               icon: Icons.dialpad,
                               label: '键盘',
                               selected: showKeypad,
-                              onPressed: connected
+                              onPressed:
+                                  connected && _dial.call?.sharedGuest != true
                                   ? () => setState(
                                       () => _keypadOpen = !showKeypad,
                                     )
@@ -304,9 +381,11 @@ class _CallScreenState extends State<CallScreen> {
                         key: const Key('call-hangup'),
                         size: compact ? 67 : 84,
                         icon: Icons.call_end,
-                        label: '挂断',
+                        label: _dial.call?.sharedGuest == true ? '离开通话' : '挂断',
                         isHangup: true,
-                        onPressed: active ? _dial.hangup : null,
+                        onPressed: active
+                            ? (widget.onHangup ?? _dial.hangup)
+                            : null,
                       ),
                       SizedBox(height: compact ? 18 : 46),
                     ],

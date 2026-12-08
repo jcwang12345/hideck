@@ -22,3 +22,15 @@ test('role home keeps members away from the hardware dashboard', () => {
   assert.equal(homePathForUser(admin), '/')
   assert.equal(homePathForUser(member), '/phone')
 })
+
+test('enterprise dashboard is restricted to the manager of an enterprise', () => {
+  const employee: AuthUser = { ...member, enterprise_id: 'company', enterprise_role: 'employee' }
+  const manager: AuthUser = { ...employee, enterprise_role: 'admin' }
+  const rule = { enterpriseAdminOnly: true }
+  assert.equal(canAccess(manager, rule), true)
+  assert.equal(canAccess(employee, rule), false)
+  assert.equal(canAccess(admin, rule), false)
+  assert.equal(canAccess({ ...manager, enterprise_id: undefined }, rule), false)
+  assert.equal(homePathForUser(manager), '/enterprise-dashboard')
+  assert.equal(homePathForUser(employee), '/phone')
+})

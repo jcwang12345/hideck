@@ -51,12 +51,12 @@ func (s *Server) handleActivateResourceProfile(c *gin.Context) {
 		return
 	}
 	deviceID := strings.TrimSpace(card.LastDeviceID)
-	worker := s.pool.GetWorker(deviceID)
-	if worker == nil {
+	route, exists := s.routingDevice(c.Request.Context(), deviceID)
+	if !exists {
 		writeProfileActionError(c, http.StatusConflict, "device_offline", "承载该卡的设备当前离线")
 		return
 	}
-	if sameCardIdentity(worker.CurrentICCID(), profile.ICCID) && !s.pool.IsESIMSwitching(deviceID) {
+	if sameCardIdentity(route.ICCID, profile.ICCID) && !route.Switching {
 		c.JSON(http.StatusOK, gin.H{
 			"status": "ok", "changed": false, "card_id": card.ID, "profile_id": profile.ID,
 			"device_id": deviceID, "message": "该 Profile 已经启用",
@@ -88,10 +88,10 @@ func (s *Server) handleActivateResourceProfile(c *gin.Context) {
 		return
 	}
 
-	originalICCID := strings.TrimSpace(worker.CurrentICCID())
+	originalICCID := strings.TrimSpace(route.ICCID)
 	ctx, cancel := context.WithTimeout(businessRequestContext(c), manualProfileSwitchTimeout)
 	defer cancel()
-	if err = s.pool.SwitchESIMProfileAndWait(ctx, deviceID, profile.ICCID, profile.AID); err != nil {
+	if err = s.switchDispatchProfileAndWait(ctx, deviceID, profile.ICCID, profile.AID); err != nil {
 		s.finishFailedProfileSwitch(c, service, principal.UserID, lease.ID, card.ID, profile.ID, deviceID, originalICCID, "profile_switch_failed", err)
 		writeProfileActionError(c, http.StatusBadGateway, "profile_switch_failed", "Profile 切换失败，已尝试恢复原 Profile")
 		return
@@ -150,7 +150,7 @@ func resourceProfile(card resourcecatalog.CardContainerDTO, profileID string) (r
 }
 
 func (s *Server) resourceDeviceBusy(principal identity.Principal, deviceID string) bool {
-	if s.pool.IsESIMSwitching(deviceID) {
+	if route, ok := s.routingDevice(context.Background(), deviceID); !ok || route.Busy || route.Switching {
 		return true
 	}
 	if s.voiceGW != nil && s.voiceGW.ActiveCall(deviceID) != nil {

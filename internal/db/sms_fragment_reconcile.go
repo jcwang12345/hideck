@@ -154,6 +154,9 @@ func createReceivedMultipartSMS(
 	if err := tx.Create(&sms).Error; err != nil {
 		return ReceivedMultipartSMSResult{}, err
 	}
+	if err := applyMarketingSMSOptOut(tx, sms); err != nil {
+		return ReceivedMultipartSMSResult{}, err
+	}
 	if sms.Peer != "" {
 		if err := upsertSMSContactFromSMS(tx, &sms); err != nil {
 			return ReceivedMultipartSMSResult{}, err
@@ -176,6 +179,10 @@ func reconcileReceivedMultipartSMS(
 	if err := tx.Model(&existing).Updates(map[string]any{
 		"content": input.Content, "incomplete": false,
 	}).Error; err != nil {
+		return ReceivedMultipartSMSResult{}, err
+	}
+	existing.Content, existing.Incomplete = input.Content, false
+	if err := applyMarketingSMSOptOut(tx, existing); err != nil {
 		return ReceivedMultipartSMSResult{}, err
 	}
 	if _, err := rebuildSMSContactTx(tx, existing.ICCID, existing.Peer); err != nil {

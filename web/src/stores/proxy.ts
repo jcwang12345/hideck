@@ -17,10 +17,14 @@ export const useProxyStore = defineStore('proxy', () => {
     return Object.fromEntries(statuses.value.map((s) => [s.id, s]))
   })
 
-  async function fetchOverview() {
+  let activeFetch = 0
+
+  async function fetchOverview(terminalId?: string) {
+    const fetchId = ++activeFetch
     loading.value = true
     error.value = null
-    const result = await proxyService.overview()
+    const result = await proxyService.overview(terminalId)
+    if (fetchId !== activeFetch) return result
     if (result.ok) {
       instances.value = result.data.instances || []
       devices.value = result.data.devices || []
@@ -33,24 +37,24 @@ export const useProxyStore = defineStore('proxy', () => {
     return result
   }
 
-  async function fetchInstance(id: string) {
-    return proxyService.getInstance(id)
+  async function fetchInstance(id: string, terminalId?: string) {
+    return proxyService.getInstance(id, terminalId)
   }
 
-  async function saveConfig(nextInstances: ProxyInstance[]) {
-    return proxyService.saveConfig(nextInstances)
+  async function saveConfig(nextInstances: ProxyInstance[], terminalId?: string) {
+    return proxyService.saveConfig(nextInstances, terminalId)
   }
 
-  async function startInstance(id: string) {
-    return proxyService.startInstance(id)
+  async function startInstance(id: string, terminalId?: string) {
+    return proxyService.startInstance(id, terminalId)
   }
 
-  async function stopInstance(id: string) {
-    return proxyService.stopInstance(id)
+  async function stopInstance(id: string, terminalId?: string) {
+    return proxyService.stopInstance(id, terminalId)
   }
 
-  async function restartInstance(id: string) {
-    return proxyService.restartInstance(id)
+  async function restartInstance(id: string, terminalId?: string) {
+    return proxyService.restartInstance(id, terminalId)
   }
 
   return {

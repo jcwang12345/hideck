@@ -15,6 +15,7 @@ import WeixinNotificationTab from '../components/settings/WeixinNotificationTab.
 import FeishuNotificationTab from '../components/settings/FeishuNotificationTab.vue'
 import AutoAnswerSettings from '../components/settings/AutoAnswerSettings.vue'
 import OutboundCallLimitSettings from '../components/settings/OutboundCallLimitSettings.vue'
+import MarketingSMSSettings from '../components/settings/MarketingSMSSettings.vue'
 import McpSettings from '../components/settings/McpSettings.vue'
 import WebDAVArchiveSettings from '../components/settings/WebDAVArchiveSettings.vue'
 import { 
@@ -474,6 +475,8 @@ onMounted(() => {
         </dl>
       </template>
     </WorkspaceStage>
+
+    <MarketingSMSSettings />
 
     <div class="settings-workspace">
       <!-- Security Card -->

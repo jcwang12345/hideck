@@ -13,6 +13,7 @@ import (
 	"github.com/yibaiba/hideck/internal/callquality"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/identity"
+	"github.com/yibaiba/hideck/internal/terminal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -28,12 +29,27 @@ func (s *Server) StartCallQuality(worker callquality.Worker) {
 	}()
 }
 
+func (s *Server) serveTerminalCallQuality(c *gin.Context) {
+	if s.callQuality == nil {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	id, ok := s.networkTerminals.AuthenticateHTTP(c.Request)
+	if !ok {
+		c.Status(http.StatusUnauthorized)
+		return
+	}
+	action := strings.TrimPrefix(c.Request.URL.Path, terminal.QualityPath)
+	s.callQuality.ServeTerminalJob(c.Writer, c.Request, id, action)
+}
+
 func (s *Server) registerCallQualityRoutes(api *gin.RouterGroup) {
 	group := api.Group("/call-quality")
 	group.GET("/calls", s.listQualityCalls)
 	group.GET("/calls/:id", s.getQualityCall)
 	group.GET("/calls/:id/audio", s.qualityAudio)
 	group.POST("/calls/:id/queue", s.queueQualityCall)
+	group.PATCH("/calls/:id/roles", s.saveQualityRoles)
 	group.POST("/calls/:id/semantic", s.queueSemanticQuality)
 	group.POST("/calls/:id/reviews", s.reviewQualityCall)
 	group.GET("/rules", s.listQualityRules)
@@ -83,18 +99,33 @@ type qualityCall struct {
 	Status          string    `json:"status"`
 	Suspected       int       `json:"suspected"`
 	NeedsReview     int       `json:"needs_review"`
+	Scope           string    `json:"-"`
 }
 
 const qualityCallFields = `c.call_id AS id, COALESCE(u.username, '') AS username, c.peer, c.source_number, c.direction,
-	c.started_at, c.duration_seconds, c.recording_name, COALESCE(q.status, 'unprocessed') AS status`
+	c.started_at, c.duration_seconds, c.recording_name, COALESCE(q.status, 'unprocessed') AS status, COALESCE(q.enterprise_id, '') AS scope`
+
+const effectiveQualityReview = `(SELECT r.decision FROM call_quality_reviews AS r
+	WHERE r.call_id = c.call_id AND r.transcript_revision = q.transcript_revision AND r.rule_id = json_extract(f.value, '$.rule_id')
+	ORDER BY r.id DESC LIMIT 1)`
+
+const pendingQualityCondition = `json_extract(f.value, '$.result') IN ('suspected','needs_review')
+	AND COALESCE(` + effectiveQualityReview + `, 'needs_review') = 'needs_review'`
+
+const pendingQualityFinding = `EXISTS (SELECT 1 FROM json_each(q.findings) AS f WHERE ` + pendingQualityCondition + `)`
 
 func (s *Server) qualityCalls(database *gorm.DB, scope string) *gorm.DB {
 	query := database.Table("voice_call_records AS c").
 		Joins("LEFT JOIN users AS u ON u.id = c.user_id").
-		Joins("LEFT JOIN call_quality_jobs AS q ON q.call_id = c.call_id AND q.enterprise_id = ?", scope).
+		Joins("LEFT JOIN call_quality_jobs AS q ON q.call_id = c.call_id").
 		Where("c.recording_name <> '' AND c.ended_at IS NOT NULL AND c.answered_at IS NOT NULL")
 	if user, personal := strings.CutPrefix(scope, "user:"); personal {
-		return query.Where("c.user_id = ?", user)
+		assigned := callquality.PlatformRuleAssignments(database, clause.Column{Table: "c", Name: "user_id"})
+		return query.Where(`(c.user_id = ? AND (q.enterprise_id = ? OR q.call_id IS NULL)) OR
+			(EXISTS (?) AND (q.enterprise_id = 'user:' || c.user_id OR
+				(q.enterprise_id = u.enterprise_id AND EXISTS
+					(SELECT 1 FROM call_quality_enterprise_access AS access WHERE access.enterprise_id = q.enterprise_id AND access.enabled))))`,
+			user, scope, assigned)
 	}
 	return query.Where("q.enterprise_id = ?", scope)
 }
@@ -125,8 +156,7 @@ func (s *Server) listQualityCalls(c *gin.Context) {
 		}
 	}
 	if c.Query("review") == "pending" {
-		query = query.Where(`EXISTS (SELECT 1 FROM json_each(q.findings) AS f WHERE json_extract(f.value, '$.result') IN ('suspected','needs_review')
-			AND COALESCE((SELECT r.decision FROM call_quality_reviews AS r WHERE r.call_id = c.call_id AND r.rule_id = json_extract(f.value, '$.rule_id') ORDER BY r.id DESC LIMIT 1), 'needs_review') = 'needs_review')`)
+		query = query.Where(pendingQualityFinding)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -137,14 +167,13 @@ func (s *Server) listQualityCalls(c *gin.Context) {
 	page = max(1, min(1000000, page))
 	rows := make([]qualityCall, 0)
 	fields := qualityCallFields + `, (SELECT COUNT(*) FROM json_each(q.findings) WHERE json_extract(value, '$.result') = 'suspected') AS suspected,
-		(SELECT COUNT(*) FROM json_each(q.findings) AS f WHERE json_extract(f.value, '$.result') IN ('suspected','needs_review')
-		  AND COALESCE((SELECT r.decision FROM call_quality_reviews AS r WHERE r.call_id = c.call_id AND r.rule_id = json_extract(f.value, '$.rule_id') ORDER BY r.id DESC LIMIT 1), 'needs_review') = 'needs_review') AS needs_review`
+		(SELECT COUNT(*) FROM json_each(q.findings) AS f WHERE ` + pendingQualityCondition + `) AS needs_review`
 	err := query.Select(fields).Order("c.started_at DESC, c.id DESC").Limit(30).Offset((page - 1) * 30).Find(&rows).Error
 	if err != nil {
 		qualityError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"calls": rows, "total": total, "transcriber_available": s.callQuality.Whisper.Available()})
+	c.JSON(http.StatusOK, gin.H{"calls": rows, "total": total, "transcriber_available": s.callQuality.TranscriptionAvailable()})
 }
 
 func (s *Server) findQualityCall(c *gin.Context) (*gorm.DB, string, qualityCall, bool) {
@@ -157,6 +186,9 @@ func (s *Server) findQualityCall(c *gin.Context) (*gorm.DB, string, qualityCall,
 	if err != nil {
 		qualityError(c, err)
 		return nil, "", row, false
+	}
+	if row.Scope != "" {
+		scope = row.Scope
 	}
 	return database, scope, row, true
 }
@@ -175,13 +207,85 @@ func (s *Server) getQualityCall(c *gin.Context) {
 	reviews := make([]callquality.Review, 0)
 	if result.RowsAffected > 0 {
 		err := database.Table("call_quality_reviews AS r").Select("r.*, COALESCE(u.username, r.reviewer) AS reviewer").
-			Joins("LEFT JOIN users AS u ON u.id = r.reviewer").Where("r.call_id = ?", row.ID).Order("r.id DESC").Find(&reviews).Error
+			Joins("LEFT JOIN users AS u ON u.id = r.reviewer").Where("r.call_id = ? AND r.transcript_revision = ?", row.ID, job.TranscriptRevision).
+			Order("r.id DESC").Find(&reviews).Error
 		if err != nil {
 			qualityError(c, err)
 			return
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"call": row, "job": job, "reviews": reviews, "semantic_available": s.callQuality.DeepSeek.Available()})
+	c.JSON(http.StatusOK, gin.H{"call": row, "job": job, "reviews": reviews, "semantic_available": s.callQuality.DeepSeek.Available(),
+		"agent_roles_ready": callquality.CanAssessAgent(job.AudioMode, job.Segments)})
+}
+
+func (s *Server) saveQualityRoles(c *gin.Context) {
+	database, scope, row, ok := s.findQualityCall(c)
+	if !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
+	var input struct {
+		Revision *int           `json:"transcript_revision"`
+		Roles    map[int]string `json:"roles"`
+	}
+	if c.ShouldBindJSON(&input) != nil || input.Revision == nil || len(input.Roles) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请选择要标注的语句和说话人"})
+		return
+	}
+	var job callquality.Job
+	if err := database.Where("call_id = ? AND enterprise_id = ?", row.ID, scope).First(&job).Error; err != nil {
+		qualityError(c, err)
+		return
+	}
+	if job.Status != callquality.Ready || job.TranscriptRevision != *input.Revision {
+		qualityError(c, errQualityRolesVersion)
+		return
+	}
+	if job.AudioMode != "mixed" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "只有单声道转写需要手动标注说话人"})
+		return
+	}
+	changed, matched := false, 0
+	for i, segment := range job.Segments {
+		role, found := input.Roles[segment.ID]
+		if !found {
+			continue
+		}
+		if role != "agent" && role != "remote" {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "说话人只能选择我或客户"})
+			return
+		}
+		matched++
+		if segment.Role != role {
+			job.Segments[i].Role = role
+			job.Segments[i].Zh = ""
+			changed = true
+		}
+	}
+	if matched != len(input.Roles) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "所选语句不存在"})
+		return
+	}
+	if changed {
+		encoded, err := callquality.JSON(job.Segments)
+		if err != nil {
+			qualityError(c, err)
+			return
+		}
+		result := database.Model(&callquality.Job{}).
+			Where("call_id = ? AND enterprise_id = ? AND status = ? AND updated_at = ? AND transcript_revision = ?",
+				row.ID, scope, callquality.Ready, job.UpdatedAt, job.TranscriptRevision).
+			Updates(map[string]any{"segments": encoded, "findings": nil, "transcript_revision": job.TranscriptRevision + 1})
+		if result.Error != nil {
+			qualityError(c, result.Error)
+			return
+		}
+		if result.RowsAffected != 1 {
+			qualityError(c, errQualityRolesVersion)
+			return
+		}
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (s *Server) queueSemanticQuality(c *gin.Context) {
@@ -195,8 +299,9 @@ func (s *Server) queueSemanticQuality(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
 	var input struct {
-		Confirmed bool           `json:"confirmed"`
-		Rows      map[int]string `json:"rows"`
+		Confirmed          bool           `json:"confirmed"`
+		Rows               map[int]string `json:"rows"`
+		TranscriptRevision int            `json:"transcript_revision"`
 	}
 	if c.ShouldBindJSON(&input) != nil || !input.Confirmed || len(input.Rows) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请确认所有坐席片段已脱敏"})
@@ -205,6 +310,10 @@ func (s *Server) queueSemanticQuality(c *gin.Context) {
 	var job callquality.Job
 	if err := database.Where("call_id = ? AND enterprise_id = ? AND status = ?", row.ID, scope, callquality.Ready).Take(&job).Error; err != nil {
 		qualityError(c, err)
+		return
+	}
+	if input.TranscriptRevision != job.TranscriptRevision {
+		qualityError(c, errQualityRolesVersion)
 		return
 	}
 	approved := make([]callquality.Segment, 0, len(input.Rows))
@@ -220,8 +329,8 @@ func (s *Server) queueSemanticQuality(c *gin.Context) {
 		segment.Text, segment.Zh = text, ""
 		approved = append(approved, segment)
 	}
-	if job.AudioMode != "both" || len(approved) == 0 || len(input.Rows) != len(approved) {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "仅支持已确认角色的坐席片段"})
+	if !callquality.CanAssessAgent(job.AudioMode, job.Segments) || len(input.Rows) != len(approved) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请先确认说话人，仅可提交标为「我」的语句"})
 		return
 	}
 	encoded, err := callquality.JSON(approved)
@@ -256,8 +365,8 @@ func (s *Server) queueQualityCall(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !s.callQuality.Whisper.Available() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "本机语音转写服务尚未配置"})
+	if !s.callQuality.TranscriptionAvailable() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "语音转写服务尚未配置"})
 		return
 	}
 	err := database.Transaction(func(tx *gorm.DB) error {
@@ -289,9 +398,10 @@ func (s *Server) reviewQualityCall(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var input struct {
-		RuleID   string `json:"rule_id"`
-		Decision string `json:"decision"`
-		Note     string `json:"note"`
+		RuleID             string `json:"rule_id"`
+		Decision           string `json:"decision"`
+		Note               string `json:"note"`
+		TranscriptRevision int    `json:"transcript_revision"`
 	}
 	if c.ShouldBindJSON(&input) != nil || (input.Decision != "confirmed" && input.Decision != "dismissed" && input.Decision != "needs_review") ||
 		len([]rune(input.Note)) > 500 {
@@ -304,9 +414,12 @@ func (s *Server) reviewQualityCall(c *gin.Context) {
 		if err := tx.Where("call_id = ? AND enterprise_id = ? AND status = ?", row.ID, scope, callquality.Ready).First(&job).Error; err != nil {
 			return err
 		}
+		if input.TranscriptRevision != job.TranscriptRevision {
+			return errQualityRolesVersion
+		}
 		for _, finding := range job.Findings {
 			if finding.RuleID == input.RuleID && (finding.Result == "suspected" || finding.Result == "needs_review") {
-				return tx.Create(&callquality.Review{CallID: row.ID, RuleID: input.RuleID, Decision: input.Decision,
+				return tx.Create(&callquality.Review{CallID: row.ID, RuleID: input.RuleID, Decision: input.Decision, TranscriptRevision: job.TranscriptRevision,
 					Note: strings.TrimSpace(input.Note), Reviewer: principal.UserID}).Error
 			}
 		}
@@ -325,11 +438,35 @@ func (s *Server) listQualityRules(c *gin.Context) {
 		return
 	}
 	rows := make([]callquality.Rule, 0)
-	if err := database.Where("scope = ?", scope).Order("name, id").Find(&rows).Error; err != nil {
+	if err := database.Where("scope IN ?", qualityRuleScopes(scope)).Order("name, id").Find(&rows).Error; err != nil {
 		qualityError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"rules": rows, "semantic_available": s.callQuality.DeepSeek.Available()})
+	type userOption struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+	}
+	users := make([]userOption, 0)
+	if err := qualityRuleUsers(database, scope).Select("id", "username").Order("username, id").Find(&users).Error; err != nil {
+		qualityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"rules": rows, "users": users, "semantic_available": s.callQuality.DeepSeek.Available()})
+}
+
+func qualityRuleScopes(scope string) []string {
+	if strings.HasPrefix(scope, "user:") {
+		return []string{callquality.PlatformRuleScope, scope}
+	}
+	return []string{scope}
+}
+
+func qualityRuleUsers(database *gorm.DB, scope string) *gorm.DB {
+	query := database.Model(&identity.User{}).Where("disabled_at IS NULL")
+	if !strings.HasPrefix(scope, "user:") {
+		query = query.Where("enterprise_id = ?", scope)
+	}
+	return query
 }
 
 func (s *Server) saveQualityRule(c *gin.Context) {
@@ -339,16 +476,37 @@ func (s *Server) saveQualityRule(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 	var input callquality.Rule
-	if c.ShouldBindJSON(&input) != nil || input.Validate() != nil {
+	if c.ShouldBindJSON(&input) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": callquality.ErrRule.Error()})
 		return
 	}
-	input.Scope = scope
+	if err := input.Validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+	scopes := qualityRuleScopes(scope)
+	input.Scope = scopes[0]
 	limit := errors.New("最多配置 50 条规则，可停用或编辑已有规则")
 	err := database.Transaction(func(tx *gorm.DB) error {
+		var existing callquality.Rule
+		if input.ID != "" {
+			if err := tx.Where("id = ? AND scope IN ?", input.ID, scopes).First(&existing).Error; err != nil {
+				return err
+			}
+			if existing.Version != input.Version {
+				return errQualityRuleVersion
+			}
+		}
+		var eligible int64
+		if err := qualityRuleUsers(tx, scope).Where("id IN ?", input.UserIDs).Count(&eligible).Error; err != nil {
+			return err
+		}
+		if eligible != int64(len(input.UserIDs)) {
+			return callquality.ErrRuleUsers
+		}
 		if input.ID == "" {
 			var count int64
-			if err := tx.Model(&callquality.Rule{}).Where("scope = ?", scope).Count(&count).Error; err != nil {
+			if err := tx.Model(&callquality.Rule{}).Where("scope IN ?", scopes).Count(&count).Error; err != nil {
 				return err
 			}
 			if count >= 50 {
@@ -357,23 +515,16 @@ func (s *Server) saveQualityRule(c *gin.Context) {
 			input.ID, input.Version = uuid.NewString(), 1
 			return tx.Create(&input).Error
 		}
-		var existing callquality.Rule
-		if err := tx.Where("id = ? AND scope = ?", input.ID, scope).First(&existing).Error; err != nil {
-			return err
-		}
-		if existing.Version != input.Version {
-			return errQualityRuleVersion
-		}
 		input.Version++
-		result := tx.Model(&callquality.Rule{}).Where("id = ? AND scope = ? AND version = ?", input.ID, scope, existing.Version).
-			Select("name", "kind", "direction", "window", "phrases", "exclusions", "enabled", "semantic", "version").Updates(&input)
+		result := tx.Model(&callquality.Rule{}).Where("id = ? AND scope = ? AND version = ?", input.ID, existing.Scope, existing.Version).
+			Select("scope", "name", "kind", "direction", "window", "phrases", "exclusions", "user_ids", "enabled", "semantic", "version").Updates(&input)
 		if result.Error == nil && result.RowsAffected == 0 {
 			return errQualityRuleVersion
 		}
 		return result.Error
 	})
-	if errors.Is(err, limit) {
-		c.JSON(http.StatusBadRequest, gin.H{"message": limit.Error()})
+	if errors.Is(err, limit) || errors.Is(err, callquality.ErrRuleUsers) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
 	if err != nil {
@@ -432,13 +583,14 @@ func (s *Server) setQualityEnterpriseAccess(c *gin.Context) {
 }
 
 var errQualityRuleVersion = errors.New("规则已更新，请刷新后重试")
+var errQualityRolesVersion = errors.New("转写内容或处理状态已变化，请刷新后重试")
 
 func qualityError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"message": "质检通话或规则不存在"})
-	case errors.Is(err, errQualityRuleVersion):
-		c.JSON(http.StatusConflict, gin.H{"message": errQualityRuleVersion.Error()})
+	case errors.Is(err, errQualityRuleVersion), errors.Is(err, errQualityRolesVersion):
+		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	default:
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "质检数据暂时不可用"})
 	}
@@ -446,6 +598,7 @@ func qualityError(c *gin.Context, err error) {
 
 func StartLocalCallQuality(server *Server, directory string, whisper callquality.Whisper) {
 	if db.DB != nil {
-		server.StartCallQuality(callquality.Worker{DB: db.DB, Directory: directory, Whisper: whisper, DeepSeek: callquality.LocalDeepSeek()})
+		server.StartCallQuality(callquality.Worker{DB: db.DB, Directory: directory, Whisper: whisper, DeepSeek: callquality.LocalDeepSeek(),
+			TerminalTranscription: server.networkTerminals != nil, CenterOnly: server.terminalCenterOnly})
 	}
 }

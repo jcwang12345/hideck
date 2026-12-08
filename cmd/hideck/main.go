@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	proxyserver "github.com/yibaiba/hideck/internal/proxy/server"
 	"github.com/yibaiba/hideck/internal/proxy/traffic"
 	"github.com/yibaiba/hideck/internal/terminal"
+	"github.com/yibaiba/hideck/internal/terminalvoice"
 	"github.com/yibaiba/hideck/internal/upstreamproxy"
 	"github.com/yibaiba/hideck/internal/volte"
 	"github.com/yibaiba/hideck/internal/webdavarchive"
@@ -45,17 +47,23 @@ func main() {
 	const voiceRecordingDirectory = "data/recordings/voice"
 	// Parse flags
 	var configPath string
-	var backendOnly bool
+	var backendOnly, terminalCenterOnly bool
 	var checkMP3Encoder bool
 	var terminalRegistry, terminalID, terminalCenter, terminalTokenFile string
+	var terminalCenterCA string
 	flag.StringVar(&configPath, "c", "config/config.yaml", "config file path")
 	flag.BoolVar(&backendOnly, "backend-only", false, "run as backend-only (disable embedded web UI)")
 	flag.BoolVar(&checkMP3Encoder, "check-mp3-encoder", false, "verify the native MP3 recording encoder and exit")
 	flag.StringVar(&terminalRegistry, "terminal-registry", "", "enable network terminals with the local JSON registry")
+	flag.BoolVar(&terminalCenterOnly, "terminal-center-only", false, "manage remote SIM terminals without local modem support")
 	flag.StringVar(&terminalID, "terminal-id", "", "run as the named network terminal")
 	flag.StringVar(&terminalCenter, "terminal-center", "", "HTTPS origin of the central server")
 	flag.StringVar(&terminalTokenFile, "terminal-token-file", "", "file containing this terminal's access token")
+	flag.StringVar(&terminalCenterCA, "terminal-center-ca-file", "", "PEM CA certificate for private terminal center HTTPS")
 	flag.Parse()
+	if terminalCenterOnly && terminalRegistry == "" {
+		log.Fatal("-terminal-center-only requires -terminal-registry")
+	}
 	if checkMP3Encoder {
 		if err := audiotranscode.New().CheckMP3Encoder(); err != nil {
 			log.Fatalf("MP3 encoder check failed: %v", err)
@@ -66,11 +74,11 @@ func main() {
 
 	var terminalHub *terminal.Hub
 	var terminalAgent *terminal.Agent
-	if terminalID != "" || terminalCenter != "" || terminalTokenFile != "" {
+	if terminalID != "" || terminalCenter != "" || terminalTokenFile != "" || terminalCenterCA != "" {
 		if terminalRegistry != "" || terminalID == "" || terminalCenter == "" || terminalTokenFile == "" {
 			log.Fatal("terminal agent requires -terminal-id, -terminal-center and -terminal-token-file")
 		}
-		agent, err := terminal.NewAgent(terminalID, terminalCenter, terminalTokenFile)
+		agent, err := terminal.NewAgentWithCA(terminalID, terminalCenter, terminalTokenFile, terminalCenterCA)
 		if err != nil {
 			log.Fatalf("初始化插卡终端失败: %v", err)
 		}
@@ -186,7 +194,11 @@ func main() {
 		log.Fatalf("恢复 MBN 操作记录失败: %v", err)
 	}
 	pool.SetMBNService(mbnService)
-	outboundLimiter, err := outbound.New(db.NewOutboundUsageStore(db.DB), cfg.OutboundLimits, time.Now)
+	outboundPolicy := cfg.OutboundLimits
+	// The center evaluates US marketing by recipient. The transport limiter
+	// continues tracking usage independently of message purpose and timezone.
+	outboundPolicy.SMSQuietHours = nil
+	outboundLimiter, err := outbound.New(db.NewOutboundUsageStore(db.DB), outboundPolicy, time.Now)
 	if err != nil {
 		log.Fatalf("初始化外发限流失败: %v", err)
 	}
@@ -234,9 +246,11 @@ func main() {
 	}
 
 	// 5. 启动工作器 (代理, 短信, 健康检查)
-	_ = pool.StartAll()
+	if !terminalCenterOnly {
+		_ = pool.StartAll()
+	}
 	if terminalAgent != nil {
-		runNetworkTerminal(terminalAgent, cfg, pool, voiceGW, configPath)
+		runNetworkTerminal(terminalAgent, cfg, pool, voiceGW, proxyMgr, configPath)
 		return
 	}
 
@@ -274,18 +288,40 @@ func main() {
 	if notifyMgr != nil {
 		callResultNotifier = notifyMgr
 	}
+	apiServer := api.New(cfg, pool, staticFS, proxyMgr, voiceGW, notifyMgr, configPath, terminalHub)
+	apiServer.SetTerminalCenterOnly(terminalCenterOnly)
+	marketingSMSCtx, stopMarketingSMS := context.WithCancel(context.Background())
+	defer stopMarketingSMS()
+	go apiServer.RunMarketingSMS(marketingSMSCtx)
 	phoneGateway := &volte.Mux{
-		BeforeDial: pool.AuthorizeOutboundCall,
-		IMS:        voiceGW,
-		Native:     pool.NativeVoLTEController(),
-		IsNative:   pool.IsNativeVoLTE,
-		Modem:      pool.ModemVoiceController(),
-		IsModem:    pool.IsModemVoice,
+		BeforeDial:     pool.AuthorizeOutboundCall,
+		VoiceUsesProxy: apiServer.VoiceUsesProxy,
+		IMS:            voiceGW,
+		Native:         pool.NativeVoLTEController(),
+		IsNative:       pool.IsNativeVoLTE,
+		Modem:          pool.ModemVoiceController(),
+		IsModem:        pool.IsModemVoice,
+	}
+	if terminalHub != nil {
+		streamCtx, stopStream := context.WithCancel(context.Background())
+		defer stopStream()
+		go apiServer.RunNetworkTerminalSMS(streamCtx)
+		phoneGateway.Remote = terminalvoice.New(streamCtx, terminalHub, apiServer.AuthorizeNetworkTerminalCall)
+		phoneGateway.IsRemote = apiServer.NetworkTerminalDevice
+		if address := os.Getenv("SKY_CARD_TERMINAL_MEDIA_LISTEN"); address != "" {
+			addr, err := terminalHub.ListenMedia(address, os.Getenv("SKY_CARD_TERMINAL_MEDIA_PUBLIC_PORT"),
+				os.Getenv("SKY_CARD_TERMINAL_MEDIA_TLS_CERT"), os.Getenv("SKY_CARD_TERMINAL_MEDIA_TLS_KEY"))
+			if err != nil {
+				logger.Warn("插卡终端 UDP 媒体监听未启动，使用 WSS", "err", err)
+			} else {
+				logger.Info("插卡终端 UDP 媒体监听已启动", "address", addr.String())
+			}
+		}
 	}
 	qualityWhisper := callquality.LocalWhisper()
 	phoneService, err := phone.NewService(phone.ServiceOptions{
 		QualityScope: func(ctx context.Context, userID string) (string, bool) {
-			if !qualityWhisper.Available() {
+			if terminalHub == nil && !qualityWhisper.Available() {
 				return "", false
 			}
 			return callquality.AuthorizedCapture(db.DB, ctx, userID)
@@ -300,7 +336,17 @@ func main() {
 		NewRealtimeCodec: func(codec, fmtp string) (phone.RealtimeCodec, error) {
 			return audioTranscoder.NewRealtimeCodec(codec, fmtp)
 		},
-		ResolveICCID: pool.CurrentICCIDForDevice,
+		ResolveICCID:   apiServer.ResolveVoiceICCID,
+		SharedIncoming: apiServer.SharedIncomingEnabled,
+		// T-Mobile 310240 accepted AMR-WB in testing but delivered only
+		// comfort-noise frames to the caller. G.711 restored both directions.
+		PreferG711Inbound: func(deviceID string) bool {
+			if apiServer.NetworkTerminalDevice(deviceID) {
+				return apiServer.PreferNetworkTerminalG711(deviceID)
+			}
+			worker := pool.GetWorker(deviceID)
+			return worker != nil && pool.IsVoWiFiActive(deviceID) && strings.HasPrefix(worker.GetCachedIMSI(), "310240")
+		},
 		AutoAnswer: phone.AutoAnswerConfig{
 			AudioPath: cfg.System.AutoAnswer.AudioFile,
 			Devices:   phoneAutoAnswerDevices(cfg.System.AutoAnswer.Devices),
@@ -310,8 +356,6 @@ func main() {
 		log.Fatalf("初始化电话媒体服务失败: %v", err)
 	}
 
-	apiServer := api.New(cfg, pool, staticFS, proxyMgr, voiceGW, notifyMgr, configPath)
-	apiServer.SetNetworkTerminals(terminalHub)
 	archiveManager, err := webdavarchive.NewManager(webdavarchive.ManagerOptions{
 		Store: webdavarchive.NewDatabaseStore(db.DB), RecordingDir: voiceRecordingDirectory,
 		Config: archiveRuntimeConfig(cfg.Archive),
@@ -327,25 +371,28 @@ func main() {
 	apiServer.SetVoiceRecordingDirectory(voiceRecordingDirectory)
 	api.StartLocalCallQuality(apiServer, voiceRecordingDirectory, qualityWhisper)
 	apiServer.SetPhoneService(phoneService)
+	apiServer.StartScheduledProfileSwitches()
+	go apiServer.RunNumberLocationSync()
 	api.StartAIVoice(apiServer, voiceRecordingDirectory)
 	apiServer.SetRealtimeTraffic(realtimeTraffic)
 
-	syncProxyConfigs := func(reason, deviceID string) {
-		if err := apiServer.SyncProxyConfigs(); err != nil {
-			logger.Warn("同步代理配置失败", "reason", reason, "device_id", deviceID, "err", err)
-			return
+	if !terminalCenterOnly {
+		syncProxyConfigs := func(reason, deviceID string) {
+			if err := apiServer.SyncProxyConfigs(); err != nil {
+				logger.Warn("同步代理配置失败", "reason", reason, "device_id", deviceID, "err", err)
+				return
+			}
+			logger.Debug("代理配置已同步", "reason", reason, "device_id", deviceID)
 		}
-		logger.Debug("代理配置已同步", "reason", reason, "device_id", deviceID)
-	}
-	pool.OnDataConnected(func(deviceID string) {
-		syncProxyConfigs("qmi_data_connected", deviceID)
-	})
+		pool.OnDataConnected(func(deviceID string) {
+			syncProxyConfigs("qmi_data_connected", deviceID)
+		})
 
-	// 启动后同步代理配置到实例管理器
-	go func() {
-		time.Sleep(500 * time.Millisecond) // 等待 API 服务器初始化
-		syncProxyConfigs("startup", "")
-	}()
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			syncProxyConfigs("startup", "")
+		}()
+	}
 
 	apiErrCh := make(chan error, 1)
 	go func() {

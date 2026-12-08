@@ -899,6 +899,21 @@ func TestProfileOperationsRejectExpiredOwnershipBeforeOpeningAPDU(t *testing.T) 
 	}
 }
 
+func TestScheduledProfileSwitchRejectsBusyBeforeOpeningAPDU(t *testing.T) {
+	var opened atomic.Int32
+	manager := NewManagerWithChannelFactory("device", func([]byte) (*lpa.Client, error) {
+		opened.Add(1)
+		return nil, errors.New("unexpected APDU channel")
+	}, nil, nil, nil)
+	busy := errors.New("call is active")
+	_, err := manager.SwitchProfileWhileIdle(t.Context(), "8986001234567890123",
+		"a0000005591010ffffffff8900000100", "89010000000000000000000000000001",
+		func() (func(), error) { return nil, busy })
+	if !errors.Is(err, busy) || opened.Load() != 0 {
+		t.Fatalf("busy switch error=%v opened=%d", err, opened.Load())
+	}
+}
+
 func TestDisableProfileTreatsMBIMInvalidChannelAsExpected(t *testing.T) {
 	const aidHex = "A0000005591010FFFFFFFF8900000100"
 	const targetICCID = "8986001234567890123"

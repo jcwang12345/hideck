@@ -69,11 +69,13 @@ func (p Principal) HasPermission(permission Permission) bool {
 type User struct {
 	ID                 string         `gorm:"type:text;primaryKey" json:"id"`
 	Username           string         `gorm:"type:text;not null" json:"username"`
+	Nickname           string         `gorm:"not null;default:''" json:"nickname"`
 	UsernameNormalized string         `gorm:"type:text;not null;uniqueIndex:idx_users_username_normalized" json:"-"`
 	PasswordHash       string         `gorm:"type:text;not null" json:"-"`
 	Role               Role           `gorm:"type:text;not null;index" json:"role"`
 	EnterpriseID       string         `gorm:"not null;default:'';index" json:"enterprise_id"`
 	EnterpriseRole     EnterpriseRole `gorm:"not null;default:''" json:"enterprise_role"`
+	EnterpriseJoinedAt *time.Time     `json:"-"`
 	CountryRouting     bool           `gorm:"not null;default:false" json:"-"`
 	DisabledAt         *time.Time     `gorm:"index" json:"-"`
 	SessionVersion     uint64         `gorm:"not null;default:1" json:"session_version"`
@@ -102,6 +104,7 @@ func (WebSession) TableName() string { return "web_sessions" }
 type UserView struct {
 	ID             string         `json:"id"`
 	Username       string         `json:"username"`
+	Nickname       string         `json:"nickname"`
 	Role           Role           `json:"role"`
 	EnterpriseID   string         `json:"enterprise_id,omitempty"`
 	EnterpriseRole EnterpriseRole `json:"enterprise_role,omitempty"`
@@ -115,6 +118,7 @@ func ViewUser(user User) UserView {
 	return UserView{
 		ID:             user.ID,
 		Username:       user.Username,
+		Nickname:       user.Nickname,
 		Role:           user.Role,
 		EnterpriseID:   user.EnterpriseID,
 		EnterpriseRole: user.EnterpriseRole,

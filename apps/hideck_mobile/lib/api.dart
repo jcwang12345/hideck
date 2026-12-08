@@ -62,10 +62,13 @@ class PhoneCall {
     : id = textOf(data, 'call_id'),
       deviceId = textOf(data, 'device_id'),
       mediaId = textOf(data, 'media_id'),
+      taskItemID = textOf(data, 'call_task_item_id'),
       peer = textOf(data, 'peer'),
       sourceNumber = textOf(data, 'source_number'),
       direction = textOf(data, 'direction'),
       status = textOf(data, 'status'),
+      sharedGuest = data['shared_guest'] == true,
+      sharedJoined = data['shared_joined'] == true,
       endReason = textOf(data, 'end_reason'),
       outcomeKind = textOf(data, 'outcome_kind'),
       sipCode = (data['sip_code'] as num?)?.toInt(),
@@ -82,6 +85,7 @@ class PhoneCall {
   final String id;
   final String deviceId;
   final String mediaId;
+  final String taskItemID;
   final String peer;
   final String sourceNumber;
   final String direction;
@@ -96,11 +100,14 @@ class PhoneCall {
   final int? durationSeconds;
   final CallBilling? billing;
   final bool readOnly;
+  final bool sharedGuest;
+  final bool sharedJoined;
+  bool get canJoin => status == 'joinable';
 
   bool get isIncoming =>
       direction == 'inbound' &&
       mediaId.isEmpty &&
-      (status == 'ringing' || status == 'waiting');
+      (status == 'ringing' || status == 'waiting' || canJoin);
 
   bool get isActive => const {
     'calling',
@@ -173,10 +180,12 @@ class DialCountry {
 class PhoneContact {
   PhoneContact.fromJson(JsonObject data)
     : number = textOf(data, 'number'),
-      name = textOf(data, 'name');
+      name = textOf(data, 'name'),
+      note = textOf(data, 'note');
 
   final String number;
   final String name;
+  final String note;
 }
 
 class SmsSender {
@@ -188,9 +197,13 @@ class SmsSender {
   final bool available;
 }
 
-enum SmsSubmission { submitted, uncertain }
+enum SmsSubmission { submitted, uncertain, queued }
 
-typedef SmsSendResult = ({SmsSubmission status, String destination});
+typedef SmsSendResult = ({
+  SmsSubmission status,
+  String destination,
+  String notice,
+});
 
 class PhoneEvent {
   const PhoneEvent(this.id, this.call);
@@ -204,11 +217,16 @@ class HideckApi {
     : _client = client ?? http.Client(),
       _eventClient = eventClient ?? http.Client.new;
 
-  static const server = 'https://hd.frp.suilongkeji.com:4390';
+  static const server = 'https://vo.hisky.app';
   final http.Client _client;
   final http.Client Function() _eventClient;
   String token = '';
+  String? _rotatingSession;
   VoidCallback? onUnauthorized;
+
+  void _rejectSession(String session) {
+    if (session == token && session != _rotatingSession) onUnauthorized?.call();
+  }
 
   Uri _uri(String path, [Map<String, String>? query]) =>
       Uri.parse('$server/api$path').replace(queryParameters: query);
@@ -242,26 +260,28 @@ class HideckApi {
           .then(http.Response.fromStream)
           .timeout(timeout);
     } on TimeoutException {
-      throw const ApiTransportError('连接开发机超时');
+      throw const ApiTransportError('连接服务超时');
     } on http.ClientException {
-      throw const ApiTransportError('无法连接开发机，请检查网络');
+      throw const ApiTransportError('无法连接服务，请检查网络');
     }
     dynamic data;
     if (response.bodyBytes.isNotEmpty) {
       try {
         data = jsonDecode(utf8.decode(response.bodyBytes));
       } on FormatException {
-        if (response.statusCode < 300) rethrow;
+        if (response.statusCode < 300) {
+          throw const ApiTransportError('服务器返回的响应格式异常，请稍后重试');
+        }
       }
     }
     if (response.statusCode >= 200 && response.statusCode < 300) return data;
     final info = data is JsonObject ? data : <String, dynamic>{};
     final code = textOf(info, 'code');
     if (response.statusCode == 401 &&
-        session == token &&
+        (path != '/settings/password' || method != 'POST') &&
         path != '/auth/login' &&
         code != 'invalid_password') {
-      onUnauthorized?.call();
+      _rejectSession(session);
     }
     final message = textOf(info, 'message');
     throw ApiError(
@@ -284,20 +304,44 @@ class HideckApi {
   Future<JsonObject> currentUser() async =>
       object(object(await _request('GET', '/auth/me'))['user']);
 
-  Future<JsonObject> changePassword(
-    String oldPassword,
-    String password,
-  ) async => object(
-    await _request(
-      'POST',
-      '/settings/password',
-      body: {
-        'old_password': oldPassword,
-        'new_password': password,
-        'confirm_password': password,
-      },
-    ),
+  Future<JsonObject> updateNickname(String nickname) async => object(
+    object(
+      await _request('PATCH', '/auth/me', body: {'nickname': nickname}),
+    )['user'],
   );
+
+  Future<JsonObject> changePassword(String oldPassword, String password) async {
+    final session = token;
+    _rotatingSession = session;
+    try {
+      final response = object(
+        await _request(
+          'POST',
+          '/settings/password',
+          body: {
+            'old_password': oldPassword,
+            'new_password': password,
+            'confirm_password': password,
+          },
+        ),
+      );
+      final replacement = textOf(response, 'token');
+      if (token != session || replacement.isEmpty) {
+        throw StateError('请使用新密码重新登录');
+      }
+      token = replacement;
+      return response;
+    } on ApiError catch (error) {
+      if (error.status == 401 &&
+          error.code != 'invalid_password' &&
+          session == token) {
+        onUnauthorized?.call();
+      }
+      rethrow;
+    } finally {
+      _rotatingSession = null;
+    }
+  }
 
   Future<void> logout() async => _request('POST', '/auth/logout');
 
@@ -321,6 +365,7 @@ class HideckApi {
     String numberId = '',
     String destinationRegion = '',
     String taskItemID = '',
+    bool taskSequence = false,
   }) async {
     final data = object(
       await _request(
@@ -333,6 +378,7 @@ class HideckApi {
           if (destinationRegion.isNotEmpty)
             'destination_region': destinationRegion,
           if (taskItemID.isNotEmpty) 'call_task_item_id': taskItemID,
+          if (taskSequence) 'call_task_sequence': true,
         },
         lease: media.lease,
         timeout: const Duration(seconds: 50),
@@ -347,17 +393,19 @@ class HideckApi {
     object(await _request('GET', '/phone/calls/active', lease: lease))['calls'],
   ).map(PhoneCall.fromJson).toList(growable: false);
 
-  Future<PhoneCall> answer(PhoneCall call, MediaTicket media) async =>
-      PhoneCall.fromJson(
-        object(
-          await _request(
-            'POST',
-            '/phone/calls/${Uri.encodeComponent(call.id)}/answer',
-            body: {'media_id': media.id},
-            lease: media.lease,
-          ),
-        ),
-      );
+  Future<PhoneCall> answer(
+    PhoneCall call,
+    MediaTicket media,
+  ) async => PhoneCall.fromJson(
+    object(
+      await _request(
+        'POST',
+        '/phone/calls/${Uri.encodeComponent(call.id)}/${call.canJoin ? 'join' : 'answer'}',
+        body: {'media_id': media.id},
+        lease: media.lease,
+      ),
+    ),
+  );
 
   Future<void> reject(PhoneCall call) async => _request(
     'POST',
@@ -415,6 +463,12 @@ class HideckApi {
     );
   }
 
+  Future<void> updateCallTaskNote(String id, String note) async => _request(
+    'PATCH',
+    '/call-tasks/${Uri.encodeComponent(id)}/note',
+    body: {'note': note},
+  );
+
   Future<List<PhoneContact>> phoneContacts() async => objects(
     object(await _request('GET', '/phone/contacts'))['contacts'],
   ).map(PhoneContact.fromJson).toList(growable: false);
@@ -437,6 +491,7 @@ class HideckApi {
     required String name,
     required String number,
     String deviceId = '',
+    String? note,
   }) async => _request(
     'PUT',
     '/phone/contacts',
@@ -444,6 +499,7 @@ class HideckApi {
       'name': name,
       'number': number,
       if (deviceId.isNotEmpty) 'device_id': deviceId,
+      'note': ?note,
     },
   );
 
@@ -475,8 +531,8 @@ class HideckApi {
       final response = await _client.send(request).timeout(wait);
       if (response.statusCode != 200) {
         await response.stream.listen(null).cancel();
-        if (response.statusCode == 401 && session == token) {
-          onUnauthorized?.call();
+        if (response.statusCode == 401) {
+          _rejectSession(session);
         }
         final message = switch (response.statusCode) {
           401 => '登录已过期，请重新登录',
@@ -578,9 +634,15 @@ class HideckApi {
   Future<SmsSendResult> sendSms(
     SmsSender sender,
     String phone,
-    String message,
-  ) async {
-    const uncertain = (status: SmsSubmission.uncertain, destination: '');
+    String message, {
+    bool reply = false,
+    int? replyToId,
+  }) async {
+    const uncertain = (
+      status: SmsSubmission.uncertain,
+      destination: '',
+      notice: '',
+    );
     try {
       final result = object(
         await _request(
@@ -591,17 +653,30 @@ class HideckApi {
             'number_id': sender.id,
             'phone': phone,
             'message': message,
+            'purpose': reply ? 'reply' : 'marketing',
+            if (replyToId != null) 'reply_to_id': replyToId,
           },
           timeout: const Duration(seconds: 90),
         ),
       );
+      if (result['status'] == 'queued') {
+        return (
+          status: SmsSubmission.queued,
+          destination: phone,
+          notice: textOf(result, 'message'),
+        );
+      }
       final status =
           result['status'] == 'ok' &&
               (result['delivery_state'] == 'acked' ||
                   result['delivery_state'] == 'pending')
           ? SmsSubmission.submitted
           : SmsSubmission.uncertain;
-      return (status: status, destination: textOf(result, 'destination'));
+      return (
+        status: status,
+        destination: textOf(result, 'destination'),
+        notice: '',
+      );
     } on ApiTransportError {
       // A missing response does not establish that the modem did not submit it.
       return uncertain;
@@ -635,8 +710,8 @@ class HideckApi {
       final response = await client
           .send(request)
           .timeout(const Duration(seconds: 15));
-      if (response.statusCode == 401 && session == token) {
-        onUnauthorized?.call();
+      if (response.statusCode == 401) {
+        _rejectSession(session);
       }
       if (response.statusCode != 200) {
         throw ApiError(response.statusCode, 'phone_events', '电话状态连接失败');

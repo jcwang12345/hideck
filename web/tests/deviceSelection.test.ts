@@ -29,6 +29,18 @@ test('suggested add id prefers the network interface', () => {
   assert.equal(suggestedAddDeviceId(null), '')
 })
 
+test('suggested add id avoids all managed device ids when Linux reuses a WWAN interface name', () => {
+  const existingIds = Array.from({ length: 10 }, (_, index) => `wwan${index}`)
+  assert.equal(suggestedAddDeviceId({ net_interface: 'wwan7' }, existingIds), 'wwan10')
+  assert.equal(suggestedAddDeviceId({ net_interface: 'wwan3' }, ['wwan0', 'wwan1', 'wwan3']), 'wwan2')
+  assert.equal(suggestedAddDeviceId({ net_interface: 'wwan7' }, ['wwan0']), 'wwan7')
+})
+
+test('suggested add id suffixes other interface names and reader names on conflict', () => {
+  assert.equal(suggestedAddDeviceId({ net_interface: 'usb0' }, ['usb0', 'usb0-2']), 'usb0-3')
+  assert.equal(suggestedAddDeviceId({ reader_name: 'Example Reader' }, ['Example_Reader']), 'Example_Reader-2')
+})
+
 test('pcsc service-unavailable is not treated as a fatal discovery error', () => {
   assert.equal(
     isPCSCServiceUnavailable('pcsc: service is unavailable: pcsc: SCardEstablishContext failed with code 0x8010001D'),

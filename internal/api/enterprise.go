@@ -16,6 +16,7 @@ func (s *Server) registerEnterpriseRoutes(api *gin.RouterGroup) {
 	admin.DELETE("/:id", s.deleteEnterprise)
 	api.GET("/enterprise/users", s.listEnterpriseUsers)
 	api.GET("/enterprise/billing", s.enterpriseBilling)
+	api.GET("/enterprise/dashboard", s.enterpriseDashboard)
 }
 
 func (s *Server) listEnterprises(c *gin.Context) {
@@ -70,8 +71,8 @@ func (s *Server) deleteEnterprise(c *gin.Context) {
 
 func enterpriseManager(c *gin.Context) (identity.Principal, bool) {
 	principal, ok := CurrentPrincipal(c)
-	if !ok || principal.EnterpriseID == "" || principal.EnterpriseRole != identity.EnterpriseAdmin {
-		abortAuthorization(c, http.StatusForbidden, "forbidden", "只有企业管理员可以管理企业账单和员工任务")
+	if !ok || principal.Role != identity.RoleMember || principal.EnterpriseID == "" || principal.EnterpriseRole != identity.EnterpriseAdmin {
+		abortAuthorization(c, http.StatusForbidden, "forbidden", "只有企业管理员可以访问企业管理功能")
 		return principal, false
 	}
 	return principal, true

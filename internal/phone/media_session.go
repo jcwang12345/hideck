@@ -40,6 +40,10 @@ type MediaSession struct {
 	realtimeCodecs   []string
 	newRealtimeCodec RealtimeCodecFactory
 	mu               sync.RWMutex
+	relayMu          sync.Mutex
+	sharedAudio      *sharedAudio
+	uplinkHeader     rtp.Header
+	uplinkReclock    bool
 	remote           rtpEndpoint
 	realtimeCodec    RealtimeCodec
 	recorder         *mixedRecorder
@@ -180,8 +184,17 @@ func (s *MediaSession) initialOutboundSDP() string {
 }
 
 func (s *MediaSession) Attach(remoteSDP string) error {
+	return s.attach(remoteSDP, false)
+}
+
+func (s *MediaSession) attach(remoteSDP string, preferG711 bool) error {
 	supported := append([]string{"PCMU", "PCMA"}, s.realtimeCodecs...)
 	endpoint, err := parseRTPEndpoint(remoteSDP, supported...)
+	if preferG711 {
+		if g711Endpoint, g711Err := parseRTPEndpoint(remoteSDP, "PCMU", "PCMA"); g711Err == nil {
+			endpoint, err = g711Endpoint, nil
+		}
+	}
 	if err != nil {
 		return err
 	}

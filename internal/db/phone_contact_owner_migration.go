@@ -161,6 +161,7 @@ func rebuildPhoneContactsWithOwners(tx *gorm.DB, columns map[string]phoneContact
 		number TEXT NOT NULL,
 		contact_id TEXT,
 		name TEXT NOT NULL,
+		note TEXT NOT NULL DEFAULT '',
 		created_at DATETIME,
 		updated_at DATETIME,
 		PRIMARY KEY (owner_id, number)
@@ -175,6 +176,10 @@ func rebuildPhoneContactsWithOwners(tx *gorm.DB, columns map[string]phoneContact
 	if _, ok := columns["contact_id"]; ok {
 		contactIDExpression = "COALESCE(contact_id, '')"
 	}
+	noteExpression := "''"
+	if _, ok := columns["note"]; ok {
+		noteExpression = "COALESCE(note, '')"
+	}
 	createdAtExpression := "CURRENT_TIMESTAMP"
 	if _, ok := columns["created_at"]; ok {
 		createdAtExpression = "created_at"
@@ -184,10 +189,10 @@ func rebuildPhoneContactsWithOwners(tx *gorm.DB, columns map[string]phoneContact
 		updatedAtExpression = "updated_at"
 	}
 	statement := fmt.Sprintf(`INSERT INTO %s
-		(owner_id, number, contact_id, name, created_at, updated_at)
-		SELECT %s, number, %s, name, %s, %s FROM phone_contacts`,
+		(owner_id, number, contact_id, name, note, created_at, updated_at)
+		SELECT %s, number, %s, name, %s, %s, %s FROM phone_contacts`,
 		phoneContactOwnerMigrationTable, ownerExpression, contactIDExpression,
-		createdAtExpression, updatedAtExpression)
+		noteExpression, createdAtExpression, updatedAtExpression)
 	if err := tx.Exec(statement, ownerID).Error; err != nil {
 		return err
 	}

@@ -30,7 +30,7 @@ const form = defineModel<UpstreamProxy>('form', { required: true })
           <small>保存时会验证 SOCKS5、UDP Associate 和公共 DNS UDP 往返；实际可用性由 ePDG/IKE 建链确认。{{ upstreamProxyIPv6AddressHint }}。</small>
         </label>
         <div class="proxy-editor-toggle">
-          <div><strong>启用代理</strong><small>禁用后绑定国家会回退为直连</small></div>
+          <div><strong>启用代理</strong><small>禁用后，VoWiFi 重连时会尝试其他代理。</small></div>
           <el-switch v-model="form.enabled" aria-label="启用代理" />
         </div>
       </section>

@@ -3,6 +3,7 @@ package runtimecore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -65,11 +66,17 @@ func interruptionError(
 	case "session_down":
 		if session != nil && session.Session != nil {
 			if err := session.Session.TerminalError(); err != nil {
-				return err
+				if errors.Is(err, swu.ErrFreshRuntimeRequired) {
+					return err
+				}
+				return fmt.Errorf("%w: %w", errVoiceTunnelDown, err)
 			}
 		}
-		return errors.New(firstNonEmpty(outcome.Reason, "runtimecore: SWu session stopped"))
+		return fmt.Errorf("%w: %s", errVoiceTunnelDown, outcome.Reason)
 	case "ims_reconnect":
+		if outcome.Cause != nil {
+			return outcome.Cause
+		}
 		return errors.New(firstNonEmpty(outcome.Reason, "runtimecore: IMS reconnect requested"))
 	default:
 		return nil
@@ -101,7 +108,7 @@ func waitRuntimeInterruption(
 		if ok && err != nil {
 			reason = err.Error()
 		}
-		outcome := InterruptOutcome{Kind: "ims_reconnect", Reason: reason}
+		outcome := InterruptOutcome{Kind: "ims_reconnect", Reason: reason, Cause: err}
 		emitInterrupted(ctx, req, result, outcome)
 		return outcome
 	case outcome := <-outcomes:

@@ -10,6 +10,7 @@ import {
   dispatchPolicyError,
   e164Error,
   passwordError,
+  selectDeviceNumberSources,
   validatePoolMembers
 } from '../src/utils/resourceManagement'
 
@@ -20,6 +21,27 @@ test('E.164 validation accepts canonical international numbers only', () => {
   assert.match(e164Error('+0123'), /E\.164/)
   assert.match(e164Error('+1 415 555 0100'), /E\.164/)
   assert.match(e164Error('+1234567890123456'), /E\.164/)
+})
+
+test('number source selection shows each device and SIM once and preserves existing bindings', () => {
+  const primary = {
+    device_id: 'terminal-a~port-1', active_profile_id: 'primary',
+    iccid: '8901000000000000071f', detected_number: '+12025550171'
+  }
+  const euicc = { ...primary, active_profile_id: 'esim', iccid: '8901000000000000071', eid: '89049032000001000000113509931071' }
+  const differentDevice = { ...primary, device_id: 'terminal-b~port-1', active_profile_id: 'remote' }
+  const differentSIM = { ...primary, iccid: '8901000000000000072', active_profile_id: 'different-sim' }
+  const unknownPrimary = { ...primary, device_id: 'terminal-a~port-2', active_profile_id: 'unknown', detected_number: '' }
+  const unknownEUICC = { ...unknownPrimary, active_profile_id: 'unknown-esim', eid: euicc.eid }
+  const cards = [primary, euicc, differentDevice, differentSIM, unknownPrimary, unknownEUICC]
+
+  assert.deepEqual(selectDeviceNumberSources(cards, []), [euicc, differentDevice, differentSIM, unknownEUICC])
+  assert.deepEqual(selectDeviceNumberSources(cards, [
+    { id: 'number', e164: primary.detected_number, subscription_profile_id: 'primary', device_verified: true }
+  ]), [primary, differentDevice, differentSIM, unknownEUICC])
+  assert.deepEqual(selectDeviceNumberSources([unknownPrimary, { ...unknownEUICC, detected_number: primary.detected_number }], []), [
+    { ...unknownEUICC, detected_number: primary.detected_number }
+  ])
 })
 
 test('pool members reject duplicate or invalid replacements', () => {

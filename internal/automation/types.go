@@ -91,6 +91,9 @@ func NormalizeTask(input Task, now time.Time) (Task, error) {
 	task.ProfileAID = strings.TrimSpace(task.ProfileAID)
 	task.TaskType = strings.ToLower(strings.TrimSpace(task.TaskType))
 	task.Environment = strings.ToLower(strings.TrimSpace(task.Environment))
+	if task.TaskType == TaskTypeCall && task.Environment == EnvironmentCellular {
+		task.Environment = EnvironmentVoWiFi
+	}
 	task.Trigger = strings.TrimSpace(task.Trigger)
 	task.TriggerPoolID = strings.TrimSpace(task.TriggerPoolID)
 	task.StartDate = strings.TrimSpace(task.StartDate)

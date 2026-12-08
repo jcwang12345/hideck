@@ -23,22 +23,29 @@ export const useUpstreamProxyStore = defineStore('upstreamProxy', () => {
   const lastOkAt = ref<number | null>(null)
   const error = ref<AppError | null>(null)
   let activeFetch = 0
+  let probeTerminal: string | undefined
 
   const probeRunner = createUpstreamProbeRunner({
-    probe: id => upstreamProxyService.probe(id),
+    probe: id => upstreamProxyService.probe(id, probeTerminal),
     publish: snapshot => { probeStatusMap.value = snapshot }
   })
 
   // 同时拉取代理列表、国家列表和国家规则
-  async function fetchAll() {
+  async function fetchAll(terminalId?: string) {
     const fetchId = ++activeFetch
+    if (probeTerminal !== terminalId) {
+      proxies.value = []
+      countryRules.value = []
+      countries.value = []
+    }
     probeRunner.invalidate()
+    probeTerminal = terminalId
     loading.value = true
     error.value = null
     const [proxiesResult, countriesResult, rulesResult] = await Promise.all([
-      upstreamProxyService.list(),
-      upstreamProxyService.listCountries(),
-      upstreamProxyService.listCountryRules()
+      upstreamProxyService.list(terminalId),
+      upstreamProxyService.listCountries(terminalId),
+      upstreamProxyService.listCountryRules(terminalId)
     ])
     if (fetchId !== activeFetch) return proxiesResult
 
@@ -68,24 +75,24 @@ export const useUpstreamProxyStore = defineStore('upstreamProxy', () => {
     return proxiesResult
   }
 
-  async function createProxy(proxy: UpstreamProxy) {
-    return upstreamProxyService.create(proxy)
+  async function createProxy(proxy: UpstreamProxy, terminalId?: string) {
+    return upstreamProxyService.create(proxy, terminalId)
   }
 
-  async function updateProxy(id: string, proxy: Partial<UpstreamProxy>) {
-    return upstreamProxyService.update(id, proxy)
+  async function updateProxy(id: string, proxy: Partial<UpstreamProxy>, terminalId?: string) {
+    return upstreamProxyService.update(id, proxy, terminalId)
   }
 
-  async function deleteProxy(id: string) {
-    return upstreamProxyService.remove(id)
+  async function deleteProxy(id: string, terminalId?: string) {
+    return upstreamProxyService.remove(id, terminalId)
   }
 
-  async function upsertCountryRule(countryCode: string, payload: UpstreamProxyCountryRulePayload) {
-    return upstreamProxyService.upsertCountryRule(countryCode, payload)
+  async function upsertCountryRule(countryCode: string, payload: UpstreamProxyCountryRulePayload, terminalId?: string) {
+    return upstreamProxyService.upsertCountryRule(countryCode, payload, terminalId)
   }
 
-  async function deleteCountryRule(countryCode: string, proxyId = '') {
-    return upstreamProxyService.deleteCountryRule(countryCode, proxyId)
+  async function deleteCountryRule(countryCode: string, proxyId = '', terminalId?: string) {
+    return upstreamProxyService.deleteCountryRule(countryCode, proxyId, terminalId)
   }
 
   // 获取某个代理的国家规则列表

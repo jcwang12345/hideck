@@ -31,7 +31,7 @@ func (s *Service) cancelDisconnectTimer(mediaID string) {
 	defer s.mu.Unlock()
 	s.clearPendingMediaDropLocked(mediaID)
 	call := s.calls[s.mediaCalls[mediaID]]
-	if call != nil {
+	if call != nil && call.mediaID == mediaID {
 		call.cancelMediaDrop()
 	}
 }
@@ -49,6 +49,15 @@ func (s *Service) scheduleDisconnectHangup(mediaID string) {
 	mediaExists := s.media.Get(mediaID) != nil
 	callID := s.mediaCalls[mediaID]
 	call := s.calls[callID]
+	if call != nil && !call.terminal && call.sharedGuest != nil && call.sharedGuest.ID == mediaID {
+		if s.pendingMediaDrops[mediaID] == nil {
+			pending := &pendingMediaDrop{}
+			pending.timer = time.AfterFunc(s.recoveryGrace, func() { s.expireSharedGuest(call, mediaID, pending) })
+			s.pendingMediaDrops[mediaID] = pending
+		}
+		s.mu.Unlock()
+		return
+	}
 	if call == nil || call.terminal || call.mediaID != mediaID || call.disconnectPending != nil {
 		if callID == "" && mediaExists && s.pendingMediaDrops[mediaID] == nil {
 			pending := &pendingMediaDrop{}

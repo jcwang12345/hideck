@@ -27,6 +27,9 @@ func (a *Agent) cannotAddCallLocked() bool {
 }
 
 func (a *Agent) cannotAddCallLockedIgnoring(ignored *Call) bool {
+	if a.callsPaused {
+		return true
+	}
 	live := a.liveCallsLocked()
 	n := 0
 	connected := false
@@ -46,6 +49,21 @@ func (a *Agent) cannotAddCallLockedIgnoring(ignored *Call) bool {
 		return false
 	}
 	return !connected
+}
+
+// PauseCallsWhileIdle reserves the idle call slots until the release callback runs.
+func (a *Agent) PauseCallsWhileIdle() (func(), bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.callsPaused || len(a.liveCallsLocked()) != 0 {
+		return nil, false
+	}
+	a.callsPaused = true
+	return func() {
+		a.mu.Lock()
+		a.callsPaused = false
+		a.mu.Unlock()
+	}, true
 }
 
 func (a *Agent) registerLiveCallLocked(call *Call, waiting bool) {

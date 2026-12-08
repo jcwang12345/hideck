@@ -2707,6 +2707,18 @@ func (m *Manager) SwitchProfile(ctx context.Context, targetICCID string, aidHex 
 }
 
 func (m *Manager) SwitchProfileWithResult(ctx context.Context, targetICCID string, aidHex string) (SwitchProfileResult, error) {
+	return m.switchProfile(ctx, targetICCID, aidHex, "", nil)
+}
+
+var ErrSwitchCardChanged = errors.New("当前 eUICC 与计划指定的卡不一致")
+
+// SwitchProfileWhileIdle checks the physical eUICC and holds call admission
+// while submitting the profile change.
+func (m *Manager) SwitchProfileWhileIdle(ctx context.Context, iccid, aid, eid string, acquireIdle func() (func(), error)) (SwitchProfileResult, error) {
+	return m.switchProfile(ctx, iccid, aid, eid, acquireIdle)
+}
+
+func (m *Manager) switchProfile(ctx context.Context, targetICCID, aidHex, expectedEID string, acquireIdle func() (func(), error)) (SwitchProfileResult, error) {
 	const operation = SwitchOperationEnableProfile
 	if ctx == nil {
 		ctx = context.Background()
@@ -2746,6 +2758,16 @@ func (m *Manager) SwitchProfileWithResult(ctx context.Context, targetICCID strin
 		return result, err
 	}
 	defer releaseOwnership()
+	if acquireIdle != nil {
+		release, err := acquireIdle()
+		if err != nil {
+			return result, err
+		}
+		defer release()
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	m.drainSwitchSignals()
 
 	// 1. 查找 ICCID 所属的 eUICC
@@ -2784,6 +2806,15 @@ func (m *Manager) SwitchProfileWithResult(ctx context.Context, targetICCID strin
 			_ = m.closeLPAClientForOperation("switch_profile_deferred", client)
 		}
 	}()
+	if expectedEID != "" {
+		eid, err := client.EID()
+		if err != nil {
+			return result, fmt.Errorf("读取待切换 eUICC 身份: %w", err)
+		}
+		if !strings.EqualFold(hex.EncodeToString(eid), expectedEID) {
+			return result, ErrSwitchCardChanged
+		}
+	}
 
 	logger.Info("开始切换 eSIM profile",
 		"device", m.deviceID,

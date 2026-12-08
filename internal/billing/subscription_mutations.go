@@ -63,6 +63,22 @@ func (s *Service) UpdateSubscription(ctx context.Context, userID, id string, inp
 		if err := bindSubscriptionWindow(tx, &result, input.Lines); err != nil {
 			return err
 		}
+		numbers := input.IncomingNumberIDs
+		if numbers == nil {
+			// An older client may edit the package without sending its incoming settings.
+			previous := make(map[string]bool, len(current.Lines))
+			for _, line := range current.Lines {
+				previous[line.NumberID] = !line.OutboundOnly
+			}
+			for _, line := range result.Lines {
+				if previous[line.NumberID] {
+					numbers = append(numbers, line.NumberID)
+				}
+			}
+		}
+		if err := setIncomingNumbers(result.Lines, numbers); err != nil {
+			return err
+		}
 		if err := tx.Model(&current).Select("plan_id", "plan_version", "plan_name",
 			"monthly_basis", "monthly_cents", "minute_cents", "rounding", "prorate",
 			"starts_on", "ends_on", "planned_ends_on").Updates(result).Error; err != nil {
@@ -74,6 +90,48 @@ func (s *Service) UpdateSubscription(ctx context.Context, userID, id string, inp
 		return tx.Create(&result.Lines).Error
 	})
 	return result, err
+}
+
+// SetIncomingNumbers changes call access without rewriting subscription terms or usage.
+func (s *Service) SetIncomingNumbers(ctx context.Context, userID, id string, numbers []string) (Subscription, error) {
+	var sub Subscription
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE billing_subscriptions SET id = id WHERE id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
+		}
+		if err := subscriptionRecords(tx).First(&sub, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return notFound(err)
+		}
+		status := subscriptionStatus(sub, s.today())
+		if status != "active" && status != "pending" {
+			return fmt.Errorf("%w：只能修改生效中或待生效套餐的接听号码", ErrInvalid)
+		}
+		if err := setIncomingNumbers(sub.Lines, numbers); err != nil {
+			return err
+		}
+		var outboundOnly any = true
+		if len(numbers) != 0 {
+			outboundOnly = gorm.Expr("CASE WHEN number_id IN ? THEN ? ELSE ? END", numbers, false, true)
+		}
+		return tx.Model(&Line{}).Where("subscription_id = ?", id).UpdateColumn("outbound_only", outboundOnly).Error
+	})
+	return sub, err
+}
+
+func setIncomingNumbers(lines []Line, numbers []string) error {
+	bound := make(map[string]int, len(lines))
+	for i := range lines {
+		bound[lines[i].NumberID] = i
+		lines[i].OutboundOnly = true
+	}
+	for _, number := range numbers {
+		i, ok := bound[number]
+		if !ok || !lines[i].OutboundOnly {
+			return fmt.Errorf("%w：接听号码必须是已绑定的拨号号码且不能重复", ErrInvalid)
+		}
+		lines[i].OutboundOnly = false
+	}
+	return nil
 }
 
 func (s *Service) DeleteSubscription(ctx context.Context, userID, id string) (Subscription, error) {

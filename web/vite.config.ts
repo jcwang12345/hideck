@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => {
   const apiProxyTarget = env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:7575'
 
   return {
+    base: './',
     plugins: [
       vue(),
       AutoImport({
@@ -25,27 +26,7 @@ export default defineConfig(({ mode }) => {
         ]
       })
     ],
-    build: {
-      rollupOptions: {
-        output: {
-          manualChunks(id) {
-            if (id.includes('/src/views/Proxy.vue') || id.includes('/src/stores/proxy') || id.includes('/src/services/proxy')) return 'route-proxy'
-            if (id.includes('/src/views/Devices.vue') || id.includes('/src/stores/devices') || id.includes('/src/services/devices')) return 'route-devices'
-            if (id.includes('/src/views/Sms.vue') || id.includes('/src/stores/sms') || id.includes('/src/services/sms')) return 'route-sms'
-            if (id.includes('/src/views/Logs.vue') || id.includes('/src/stores/logs') || id.includes('/src/services/logs')) return 'route-logs'
-            if (id.includes('/src/views/Commands.vue') || id.includes('/src/components/commands') || id.includes('/src/services/commands')) return 'route-commands'
-            if (!id.includes('node_modules')) return
-            if (id.includes('echarts') || id.includes('zrender') || id.includes('vue-echarts')) return 'echarts'
-            if (id.includes('element-plus')) return 'element-plus'
-            if (id.includes('@element-plus/icons-vue')) return 'ep-icons'
-            if (id.includes('@vicons')) return 'vicons'
-            if (id.includes('vue-router') || id.includes('pinia') || id.includes('/vue/')) return 'vue-core'
-            if (id.includes('dayjs')) return 'dayjs'
-            return 'vendor'
-          }
-        }
-      }
-    },
+    // Keep Vite's default chunking so authenticated routes stay behind their dynamic imports.
     optimizeDeps: {
       exclude: ['@vicons/fluent', '@vicons/ionicons5'],
       include: [

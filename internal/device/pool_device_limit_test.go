@@ -9,15 +9,13 @@ import (
 	"github.com/yibaiba/hideck/internal/config"
 )
 
-// TestPoolAddWorkerFromConfigRejectsFourthWorkerBeforeHardwareInit 测试当设备数量达到限制时，添加新设备应该被限额策略拒绝
-func TestPoolAddWorkerFromConfigRejectsFourthWorkerBeforeHardwareInit(t *testing.T) {
+func TestPoolAddWorkerFromConfigRejectsDeviceAboveLimitBeforeHardwareInit(t *testing.T) {
 	p := NewPool(&config.Config{})
 	for i := 1; i <= DefaultFreeDeviceLimit; i++ {
 		id := fmt.Sprintf("dev%d", i)
 		p.workers[id] = &Worker{ID: id, Config: config.DeviceConfig{ID: id}}
 	}
 
-	// 使用超过限制的额外设备 ID（如 dev5），触发限额策略
 	extraID := fmt.Sprintf("dev%d", DefaultFreeDeviceLimit+1)
 	_, err := p.AddWorkerFromConfig(config.DeviceConfig{ID: extraID})
 	if err == nil {

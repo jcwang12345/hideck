@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 	"github.com/yibaiba/hideck/internal/notify"
+	"github.com/yibaiba/hideck/internal/volte"
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
@@ -50,7 +51,7 @@ func (s *Server) useDeviceVoWiFiCall(c businessContext) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_request", "message": errMessage})
 		return
 	}
-	if !s.voiceAgentReady(deviceID) {
+	if !s.NetworkTerminalDevice(deviceID) && !s.voiceAgentReady(deviceID) {
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "vowifi_voice_not_ready", "message": "VoWiFi 语音未就绪"})
 		return
 	}
@@ -61,9 +62,7 @@ func (s *Server) useDeviceVoWiFiCall(c businessContext) {
 	logger.Info("VoWiFi 外呼请求开始", "device", deviceID, "callee_suffix", maskedCallee(req.Callee), "hold_seconds", holdSeconds, "trace_id", traceID)
 	iccid := ""
 	if s.pool != nil {
-		if worker := s.pool.GetWorker(deviceID); worker != nil {
-			iccid = worker.CurrentICCID()
-		}
+		iccid = s.ResolveVoiceICCID(deviceID)
 	}
 	managed, err := s.RunManagedSimulatedCall(ctx, notify.ManagedCallRequest{
 		ActorID: scope.UserID, DeviceID: deviceID, ICCID: iccid,
@@ -132,12 +131,11 @@ func maskedCallee(callee string) string {
 	return "***" + callee[len(callee)-4:]
 }
 
-// simulateCall routes through pool.SimulateCallWithCellularData when available
-// (enables on_demand data hook for cellular mode), falling back to direct
-// voiceGW.SimulateCall for tests and setups without a pool.
+// simulateCall uses the device pool to verify proxy registration and prepare
+// on-demand data when needed.
 func (s *Server) simulateCall(ctx context.Context, deviceID string, req voicehost.SimulateCallRequest) (*voicehost.SimulateCallResult, error) {
-	if s.pool != nil {
-		return s.pool.SimulateCallWithCellularData(ctx, deviceID, req)
+	if s == nil || s.pool == nil {
+		return nil, volte.ErrVoiceProxyRequired
 	}
-	return s.voiceGW.SimulateCall(ctx, deviceID, req)
+	return s.pool.SimulateCallWithCellularData(ctx, deviceID, req)
 }

@@ -5,10 +5,20 @@ import 'api.dart';
 import 'dial_controller.dart' show visibleError;
 
 class CallTasksTab extends StatefulWidget {
-  const CallTasksTab({super.key, required this.api, required this.onDial});
+  const CallTasksTab({
+    super.key,
+    required this.api,
+    required this.onDial,
+    this.onStart,
+    this.onStop,
+    this.sequenceRunning = false,
+  });
 
   final HideckApi api;
   final Future<void> Function(String id, String phone) onDial;
+  final Future<void> Function(String date)? onStart;
+  final VoidCallback? onStop;
+  final bool sequenceRunning;
 
   @override
   State<CallTasksTab> createState() => _CallTasksTabState();
@@ -24,6 +34,8 @@ class _CallTasksTabState extends State<CallTasksTab> {
   bool _restored = false;
   late var _items = _load();
 
+  String get _dateText => _date.toIso8601String().substring(0, 10);
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -37,15 +49,12 @@ class _CallTasksTabState extends State<CallTasksTab> {
     _restored = true;
   }
 
-  void _saveFilters() => PageStorage.maybeOf(
-    context,
-  )?.writeState(context, (_date, _status, _page));
+  void _saveFilters() =>
+      PageStorage.maybeOf(context)
+          ?.writeState(context, (_date, _status, _page));
 
-  Future<({List<JsonObject> items, bool more})> _load() => widget.api.callTasks(
-    _date.toIso8601String().substring(0, 10),
-    _status,
-    _page * _limit,
-  );
+  Future<({List<JsonObject> items, bool more})> _load() =>
+      widget.api.callTasks(_dateText, _status, _page * _limit);
 
   Future<void> _refresh() async {
     final next = _load();
@@ -81,10 +90,78 @@ class _CallTasksTabState extends State<CallTasksTab> {
     _saveFilters();
   });
 
+  Future<void> _startSequence() async {
+    await widget.onStart?.call(_dateText);
+    if (mounted) await _refresh();
+  }
+
+  Future<void> _editNote(JsonObject task) async {
+    var note = textOf(task, 'note');
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('呼叫备注'),
+        content: TextFormField(
+          initialValue: note,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 5,
+          maxLength: 500,
+          decoration: const InputDecoration(labelText: '备注'),
+          onChanged: (value) => note = value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, note),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (value == null || !mounted) return;
+    try {
+      await widget.api.updateCallTaskNote(textOf(task, 'id'), value);
+      if (mounted) await _refresh();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(visibleError(error, '保存备注失败'))));
+      }
+    }
+  }
+
+  String _result(JsonObject task) => switch (textOf(task, 'result')) {
+    'answered' => '已接通',
+    'no_answer' => '无人接听',
+    'hung_up' => '已挂断',
+    'busy' => '对方忙线',
+    'dialing' => '呼叫中',
+    'failed' => '呼叫失败',
+    _ => textOf(task, 'attempted_at').isEmpty ? '待呼叫' : '已呼叫',
+  };
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (widget.onStart != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: FilledButton.icon(
+            onPressed: widget.sequenceRunning ? widget.onStop : _startSequence,
+            icon: Icon(
+              widget.sequenceRunning
+                  ? Icons.stop_circle_outlined
+                  : Icons.play_arrow_rounded,
+            ),
+            label: Text(widget.sequenceRunning ? '停止连续呼叫' : '一键呼叫'),
+          ),
+        ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         child: Wrap(
@@ -92,9 +169,9 @@ class _CallTasksTabState extends State<CallTasksTab> {
           spacing: 12,
           children: [
             OutlinedButton.icon(
-              onPressed: _pickDate,
+              onPressed: widget.sequenceRunning ? null : _pickDate,
               icon: const Icon(Icons.calendar_today_outlined, size: 17),
-              label: Text(_date.toIso8601String().substring(0, 10)),
+              label: Text(_dateText),
             ),
             DropdownButton<String>(
               value: _status,
@@ -154,6 +231,7 @@ class _CallTasksTabState extends State<CallTasksTab> {
                         final task = page.items[index];
                         final phone = textOf(task, 'phone');
                         final called = textOf(task, 'attempted_at').isNotEmpty;
+                        final note = textOf(task, 'note');
                         return ListTile(
                           leading: Icon(
                             called
@@ -162,13 +240,31 @@ class _CallTasksTabState extends State<CallTasksTab> {
                           ),
                           title: Text(phone),
                           subtitle: Text(
-                            '${textOf(task, 'external_id')} · ${called ? '已呼叫' : '待呼叫'}',
+                            [
+                              '${textOf(task, 'external_id')} · ${_result(task)}',
+                              if (note.isNotEmpty) note,
+                            ].join('\n'),
                           ),
-                          trailing: const Icon(Icons.call_outlined),
-                          onTap: () async {
-                            await widget.onDial(textOf(task, 'id'), phone);
-                            if (mounted) await _refresh();
-                          },
+                          trailing: IconButton(
+                            tooltip: '编辑备注',
+                            onPressed: widget.sequenceRunning
+                                ? null
+                                : () => _editNote(task),
+                            icon: Icon(
+                              note.isEmpty
+                                  ? Icons.note_add_outlined
+                                  : Icons.edit_note_outlined,
+                            ),
+                          ),
+                          onTap: widget.sequenceRunning
+                              ? null
+                              : () async {
+                                  await widget.onDial(
+                                    textOf(task, 'id'),
+                                    phone,
+                                  );
+                                  if (mounted) await _refresh();
+                                },
                         );
                       },
                     ),

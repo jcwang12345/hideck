@@ -1,12 +1,46 @@
 package device
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/yibaiba/hideck/internal/config"
 )
+
+func TestResolveManagedQMIAttachmentChecksIMEIOnReusedControlPath(t *testing.T) {
+	original := resolveDiscoveredQMIDeviceFn
+	t.Cleanup(func() { resolveDiscoveredQMIDeviceFn = original })
+	oldPath := QMIDevice{ControlPath: "/dev/cdc-wdm5", USBPath: "1-3.1"}
+	newPath := QMIDevice{ControlPath: "/dev/cdc-wdm8", USBPath: "1-3.4"}
+	const targetIMEI = "860000000000333"
+	resolveDiscoveredQMIDeviceFn = func(dev QMIDevice, _ time.Duration, _ bool) (QMIDevice, string) {
+		if dev.ControlPath == newPath.ControlPath {
+			return dev, targetIMEI
+		}
+		return dev, "860000000000343"
+	}
+	cfg := config.DeviceConfig{ModemIMEI: targetIMEI}
+	workers := BuildWorkerDiscoveryIndex(nil, false)
+	found, ok := resolveManagedQMIAttachment(cfg, oldPath, []QMIDevice{oldPath, newPath}, workers)
+	require.True(t, ok)
+	require.Equal(t, newPath, found)
+	_, ok = resolveManagedQMIAttachment(cfg, oldPath, []QMIDevice{oldPath}, workers)
+	require.False(t, ok)
+}
+
+func TestUSBDeviceNumberChangesAfterSamePortReinsert(t *testing.T) {
+	port := t.TempDir()
+	devnum := filepath.Join(port, "devnum")
+	require.NoError(t, os.WriteFile(devnum, []byte("29\n"), 0o600))
+	require.Equal(t, "29", usbDeviceNumber(port))
+	require.NoError(t, os.Remove(devnum))
+	require.Empty(t, usbDeviceNumber(port))
+	require.NoError(t, os.WriteFile(devnum, []byte("31\n"), 0o600))
+	require.Equal(t, "31", usbDeviceNumber(port))
+}
 
 func TestAddWorkerQMIManagedRebindsByIMEIWhenControlDeviceGone(t *testing.T) {
 	// QMI 托管设备：配置 control_device 指向不存在的旧节点，但保留正确 IMEI；

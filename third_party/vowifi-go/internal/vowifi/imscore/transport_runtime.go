@@ -173,6 +173,10 @@ func (s *Service) dispatchInboundSIPMessageWithPeer(
 		cseq := ""
 		if parsed.CSeq() != nil {
 			cseq = parsed.CSeq().Value()
+			if parsed.CSeq().MethodName == sip.INVITE && parsed.StatusCode >= 200 {
+				logging.Info("IMS 收到 INVITE 最终响应", "device", s.DeviceID(), "status", parsed.StatusCode,
+					"cseq", cseq, "call_hash", inviteTraceID(sipkit.FirstHeaderValue(parsed, "Call-ID", true)))
+			}
 		}
 		logging.Debug("IMS inbound SIP response",
 			"device", s.DeviceID(), "status", parsed.StatusCode, "reason", parsed.Reason, "cseq", cseq,
@@ -211,6 +215,11 @@ func (s *Service) logInboundSIPRequest(request *sip.Request) {
 		"cseq", cseq,
 		"content_type", sipkit.FirstHeaderValue(request, "Content-Type", true),
 		"body_bytes", len(request.Body()),
+	}
+	if request.Method == sip.UPDATE {
+		logging.Info("IMS 收到 UPDATE 请求", "device", s.DeviceID(), "cseq", cseq,
+			"call_hash", inviteTraceID(sipkit.FirstHeaderValue(request, "Call-ID", true)),
+			"has_body", len(request.Body()) > 0)
 	}
 	if s.smsProtocolTraceEnabled() {
 		logging.Info("IMS inbound SIP request", fields...)

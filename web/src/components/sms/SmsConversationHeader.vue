@@ -30,7 +30,8 @@ const emit = defineEmits<{
       </button>
       <div class="sms-conversation-copy">
         <strong :title="peer || undefined">{{ peer || '请选择会话' }}</strong>
-        <span>{{ context.deviceLabel }} · {{ context.operatorLabel }}</span>
+        <span v-if="peer" class="sms-conversation-number">本机号码 {{ context.localPhone || '未提供' }}</span>
+        <span v-if="peer" :title="`${context.deviceLabel} · ${context.operatorLabel}`">{{ context.deviceLabel }} · {{ context.operatorLabel }}</span>
       </div>
     </div>
 
@@ -82,6 +83,7 @@ const emit = defineEmits<{
 .sms-conversation-copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sms-conversation-copy strong { color: var(--ui-text); font-size: 14px; }
 .sms-conversation-copy span { margin-top: 3px; color: var(--ui-text-muted); font-size: var(--ui-font-body-sm); }
+.sms-conversation-copy .sms-conversation-number { color: var(--ui-text); font-weight: 600; }
 
 .sms-runtime-facts span {
   padding: 4px 7px;

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -135,6 +136,10 @@ func (s *Server) rollbackAutoAnswerDevice(deviceID string, previous phone.AutoAn
 }
 
 func (s *Server) hasAutoAnswerDevice(deviceID string) bool {
+	if s.NetworkTerminalDevice(deviceID) {
+		d, ok := s.terminalDeviceResource(context.Background(), deviceID)
+		return ok && d.Online && d.VoiceBridge
+	}
 	if s.pool != nil {
 		return s.pool.GetWorker(deviceID) != nil
 	}

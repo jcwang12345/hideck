@@ -7,7 +7,7 @@ import (
 	"github.com/yibaiba/hideck/internal/config"
 )
 
-const DefaultFreeDeviceLimit = 20
+const DefaultFreeDeviceLimit = 30
 
 func FreeDeviceLimitReached(count int) bool {
 	return count >= DefaultFreeDeviceLimit

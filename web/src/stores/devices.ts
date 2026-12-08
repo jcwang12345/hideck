@@ -71,8 +71,8 @@ export const useDevicesStore = defineStore('devices', () => {
     }
   }
 
-  async function fetchList(signal?: AbortSignal, terminalId?: string) {
-    const result = await devicesService.listManaged(signal, terminalId)
+  async function fetchList(signal?: AbortSignal, terminalId?: string, withRail = false) {
+    const result = await devicesService.listManaged(signal, terminalId, withRail ? '1' : undefined)
     if (signal?.aborted) return result
     if (result.ok) {
       list.value = result.data.devices

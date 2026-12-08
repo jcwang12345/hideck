@@ -5,6 +5,8 @@ import (
 
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/device"
+	"github.com/yibaiba/hideck/internal/identity"
+	"github.com/yibaiba/hideck/internal/terminal"
 	"github.com/yibaiba/hideck/internal/volte"
 
 	"github.com/gin-gonic/gin"
@@ -79,6 +81,17 @@ func (s *Server) useListDevices(c businessContext) {
 			item.Traffic = w.Proxy.GetFormattedStats()
 		}
 		list = append(list, item)
+	}
+	if rest, ok := c.(*gin.Context); ok {
+		if principal, authenticated := CurrentPrincipal(rest); authenticated && principal.Role == identity.RoleAdmin {
+			for id, d := range s.terminalResources.all(businessRequestContext(c)) {
+				node, _, _ := terminal.ParseDeviceKey(id)
+				list = append(list, DeviceStatus{ID: id, Name: node + " / " + d.Name, Healthy: d.Online, Operator: d.Operator,
+					Interface: d.Interface, PhoneMode: d.PhoneMode, VoWiFiActive: d.VoWiFiActive,
+					VoWiFiRuntime: d.Runtime, NetworkConnected: d.Network,
+				})
+			}
+		}
 	}
 	c.JSON(http.StatusOK, list)
 }

@@ -103,4 +103,7 @@ func TestStartAllReturnsBeforeQMIDiscoveryCompletes(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("background QMI discovery did not start")
 	}
+	if snap := p.LifecycleSnapshot("dev-qmi"); snap.Phase != LifecyclePhaseOffline {
+		t.Fatalf("configuration alone must not mark an undiscovered modem as starting: %+v", snap)
+	}
 }

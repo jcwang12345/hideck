@@ -38,32 +38,52 @@ func (s *MediaSession) forwardBrowserRTP(track *webrtc.TrackRemote) {
 				}
 			}
 		}
-		endpoint, codec, ok := s.endpoint()
-		if !ok {
-			continue
+		s.relayMu.Lock()
+		group := s.sharedAudio
+		if group == nil {
+			s.writeIMSAudio(packet)
+		} else if group.primary == s {
+			queueSharedFrame(group.primaryFrames, packet.Payload)
+		} else {
+			queueSharedFrame(group.guestFrames, packet.Payload)
 		}
-		s.recordMixedFrame(mixToIMS, packet.Payload)
-		payloadBytes := len(packet.Payload)
-		packet.Payload, err = browserPayloadForIMS(packet.Payload, endpoint, codec)
-		if err != nil {
-			if s.browserRejected.Add(1) == 1 {
-				logger.Warn("浏览器音频包未转发", "media_id", s.ID, "payload_bytes", payloadBytes, "err", err)
-			}
-			s.lost.Add(1)
-			continue
+		s.relayMu.Unlock()
+	}
+}
+
+// writeIMSAudio requires relayMu. The browser and the shared mix use one RTP
+// sequence on the SIM leg so joining or leaving does not reset its jitter buffer.
+func (s *MediaSession) writeIMSAudio(packet *rtp.Packet) {
+	endpoint, codec, ok := s.endpoint()
+	if !ok {
+		return
+	}
+	s.recordMixedFrame(mixToIMS, packet.Payload)
+	payloadBytes := len(packet.Payload)
+	payload, err := browserPayloadForIMS(packet.Payload, endpoint, codec)
+	if err != nil {
+		if s.browserRejected.Add(1) == 1 {
+			logger.Warn("浏览器音频包未转发", "media_id", s.ID, "payload_bytes", payloadBytes, "err", err)
 		}
-		packet.PayloadType = endpoint.PayloadType
-		packet.Timestamp = scaleTimestamp(packet.Timestamp, browserClockRate, endpoint.ClockRate)
-		// WebRTC header extensions belong to the browser leg.
-		packet.Extension = false
-		packet.ExtensionProfile = 0
-		packet.Extensions = nil
-		packet.Padding = false
-		packet.PaddingSize = 0
-		raw, err := packet.Marshal()
-		if err != nil {
-			continue
+		s.lost.Add(1)
+		return
+	}
+	header := rtp.Header{
+		Version: 2, PayloadType: endpoint.PayloadType, Marker: packet.Marker,
+		SSRC: packet.SSRC, SequenceNumber: packet.SequenceNumber, Timestamp: packet.Timestamp,
+	}
+	if s.uplinkReclock {
+		header.SequenceNumber = s.uplinkHeader.SequenceNumber + 1
+		header.Timestamp = s.uplinkHeader.Timestamp + browserSamplesPerFrame
+		header.SSRC = s.uplinkHeader.SSRC
+		if header.SSRC == 0 {
+			header.SSRC = 0x564f4849
 		}
+	}
+	s.uplinkHeader = header
+	header.Timestamp = scaleTimestamp(header.Timestamp, browserClockRate, endpoint.ClockRate)
+	raw, err := (&rtp.Packet{Header: header, Payload: payload}).Marshal()
+	if err == nil {
 		if _, err := s.rtpConn.WriteToUDP(raw, endpoint.Address); err == nil {
 			s.toIMS.Add(1)
 		}
@@ -94,7 +114,13 @@ func (s *MediaSession) forwardIMSRTP() {
 			}
 		case <-ticker.C:
 			packet, gap := buffer.pop()
+			s.relayMu.Lock()
 			switch {
+			case s.sharedAudio != nil && s.sharedAudio.primary == s:
+				if gap {
+					s.lost.Add(1)
+				}
+				s.writeSharedAudio(s.sharedAudio, packet, &clock)
 			case gap:
 				s.lost.Add(1)
 				clock.skip()
@@ -103,6 +129,7 @@ func (s *MediaSession) forwardIMSRTP() {
 			default:
 				s.writeBrowserRTP(packet, &clock)
 			}
+			s.relayMu.Unlock()
 		case <-s.closed:
 			return
 		}

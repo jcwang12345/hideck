@@ -162,6 +162,8 @@ func (a *Agent) newOutboundMediaRelay() (*media.RTPRelay, error) {
 }
 
 func (a *Agent) completeOutboundMedia(call *Call, response imscore.SIPResponse) error {
+	call.inboundDecisionMu.Lock()
+	defer call.inboundDecisionMu.Unlock()
 	response = finalOrEarlyMediaResponse(call, response)
 	if !isVoiceSDPContentType(voiceResponseHeader(response.Headers, "Content-Type")) {
 		return errors.New("voice: IMS INVITE response has no application/sdp media answer")

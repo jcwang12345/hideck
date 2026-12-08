@@ -44,15 +44,35 @@ func LocalEncryption(directory string) (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
+type privateCustomer struct {
+	Name, Condition string
+	HealthCondition string `json:",omitempty"`
+}
+
 func SealPrivate(key cipher.AEAD, item Customer, recipientID string) ([]byte, error) {
-	if item.Name == "" && item.Condition == "" {
+	if item.Name == "" && item.Condition == "" && item.HealthCondition == "" {
 		return nil, nil
 	}
-	private, err := json.Marshal(struct{ Name, Condition string }{item.Name, item.Condition})
+	private, err := json.Marshal(privateCustomer{item.Name, item.Condition, item.HealthCondition})
 	if err != nil {
 		return nil, err
 	}
 	return key.Seal(nil, nil, private, []byte(recipientID)), nil
+}
+
+func OpenHealthCondition(key cipher.AEAD, item Recipient) (string, error) {
+	if len(item.Private) == 0 {
+		return "", nil
+	}
+	data, err := key.Open(nil, nil, item.Private, []byte(item.ID))
+	if err != nil {
+		return "", err
+	}
+	var private privateCustomer
+	if err := json.Unmarshal(data, &private); err != nil {
+		return "", err
+	}
+	return private.HealthCondition, nil
 }
 
 func WriteAudio(directory, id string, pcm []byte) error {

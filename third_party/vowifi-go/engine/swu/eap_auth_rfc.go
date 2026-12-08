@@ -43,7 +43,10 @@ func (s *Session) handleEAP(data []byte) ([]ikev2.Payload, error) {
 		s.stage = stageFinal
 		return nil, nil
 	case eapaka.CodeFailure:
-		return nil, errors.New("swu: EAP authentication failed")
+		if len(s.eapKeys.MSK) == 0 {
+			return nil, errors.New("swu: EAP authentication failed before deriving session keys")
+		}
+		return nil, errors.New("swu: EAP authentication failed after deriving session keys")
 	default:
 		return nil, fmt.Errorf("swu: unexpected EAP code %d", packet.Code)
 	}

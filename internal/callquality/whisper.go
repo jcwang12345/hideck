@@ -18,8 +18,10 @@ import (
 const maxSeconds = 30 * 60
 
 type Whisper struct {
-	Executable string
-	Model      string
+	Executable  string
+	Model       string
+	TempDir     string
+	LowPriority bool
 }
 
 func LocalWhisper() Whisper {
@@ -43,34 +45,44 @@ func (w Whisper) Available() bool {
 
 func Sidecar(recording string) string { return strings.TrimSuffix(recording, ".mp3") + "_quality.wav" }
 
-func (w Whisper) Transcribe(ctx context.Context, dir, recording, audioMode string, callDuration int64) ([]Segment, string, int64, error) {
-	name := strings.TrimSuffix(recording, ".mp3") + ".wav"
+func openRecordingForTranscription(root *os.Root, recording, audioMode string) (*os.File, string, error) {
 	if audioMode == "both" || audioMode == "remote" {
-		name = Sidecar(recording)
+		file, err := root.Open(Sidecar(recording))
+		if !errors.Is(err, os.ErrNotExist) {
+			return file, "sidecar", err
+		}
 	}
+	file, err := root.Open(strings.TrimSuffix(recording, ".mp3") + ".wav")
+	if !errors.Is(err, os.ErrNotExist) {
+		return file, "wav", err
+	}
+	file, err = root.Open(recording)
+	return file, "mp3", err
+}
+
+func (w Whisper) Transcribe(ctx context.Context, dir, recording, audioMode string, callDuration int64) ([]Segment, string, int64, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, "", 0, err
 	}
 	defer root.Close()
-	temp, err := os.MkdirTemp("", "sky-card-quality-")
+	temp, err := os.MkdirTemp(w.TempDir, "sky-card-quality-")
 	if err != nil {
 		return nil, "", 0, err
 	}
 	defer os.RemoveAll(temp)
-	file, err := root.Open(name)
-	if errors.Is(err, os.ErrNotExist) && audioMode != "mixed" {
-		audioMode = "mixed"
-		file, err = root.Open(strings.TrimSuffix(recording, ".mp3") + ".wav")
-	}
-	if errors.Is(err, os.ErrNotExist) && audioMode == "mixed" {
-		rows, err := w.transcribeMP3(ctx, root, recording, temp, callDuration)
-		return rows, "mixed", callDuration * 1000, err
-	}
+	file, kind, err := openRecordingForTranscription(root, recording, audioMode)
 	if err != nil {
 		return nil, "", 0, err
 	}
 	defer file.Close()
+	if kind == "mp3" {
+		rows, err := w.transcribeMP3(ctx, file, temp, callDuration)
+		return rows, "mixed", callDuration * 1000, err
+	}
+	if kind == "wav" {
+		audioMode = "mixed"
+	}
 	wav, channels, rate, err := readPCM(file)
 	if err != nil {
 		return nil, "", 0, err
@@ -114,15 +126,10 @@ func (w Whisper) Transcribe(ctx context.Context, dir, recording, audioMode strin
 	return segments, audioMode, duration, nil
 }
 
-func (w Whisper) transcribeMP3(ctx context.Context, root *os.Root, recording, dir string, duration int64) ([]Segment, error) {
+func (w Whisper) transcribeMP3(ctx context.Context, source io.Reader, dir string, duration int64) ([]Segment, error) {
 	if duration > maxSeconds {
 		return nil, ErrAudioLong
 	}
-	source, err := root.Open(recording)
-	if err != nil {
-		return nil, err
-	}
-	defer source.Close()
 	base := filepath.Join(dir, "mixed")
 	destination, err := os.OpenFile(base+".mp3", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -144,8 +151,17 @@ func (w Whisper) transcribeMP3(ctx context.Context, root *os.Root, recording, di
 }
 
 func (w Whisper) run(ctx context.Context, base, input, role string, offset, duration int64) ([]Segment, error) {
-	cmd := exec.CommandContext(ctx, w.Executable, "-m", w.Model, "-f", input, "-l", "auto", "-t", "1",
-		"-p", "1", "-oj", "-of", base, "-np", "-ng", "-sow", "-ml", "90")
+	args := []string{"-m", w.Model, "-f", input, "-l", "auto", "-t", "1", "-p", "1",
+		"-oj", "-of", base, "-np", "-ng", "-sow", "-ml", "90"}
+	executable := w.Executable
+	if w.LowPriority {
+		args = append([]string{"-n", "10", executable}, args...)
+		executable = "nice"
+	}
+	cmd := exec.CommandContext(ctx, executable, args...)
+	if w.LowPriority {
+		cmd.Env = append(os.Environ(), "OPENBLAS_NUM_THREADS=1", "OPENBLAS_DEFAULT_NUM_THREADS=1", "OMP_NUM_THREADS=1")
+	}
 	if err := cmd.Run(); err != nil {
 		return nil, err
 	}

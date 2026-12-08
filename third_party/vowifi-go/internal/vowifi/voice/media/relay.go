@@ -77,14 +77,9 @@ func newRelayFromAddresses(
 	if err != nil {
 		return nil, err
 	}
-	imsRTP, err := listenIMSPacket(listener, &net.UDPAddr{IP: imsIP})
+	imsRTP, imsRTCP, err := listenIMSRTPPair(listener, imsIP)
 	if err != nil {
-		return nil, fmt.Errorf("media: bind IMS RTP: %w", err)
-	}
-	imsRTCP, err := listenIMSPacket(listener, &net.UDPAddr{IP: imsIP})
-	if err != nil {
-		_ = imsRTP.Close()
-		return nil, fmt.Errorf("media: bind IMS RTCP: %w", err)
+		return nil, err
 	}
 	lanRTP, lanRTCP, err := listenLANRTPPair(lanAddress, start, end)
 	if err != nil {

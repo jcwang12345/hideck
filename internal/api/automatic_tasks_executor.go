@@ -14,6 +14,7 @@ import (
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/dispatch"
+	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/pkg/smscodec"
 )
 
@@ -37,6 +38,29 @@ func (e *automaticTaskExecutor) Execute(
 		return "", errors.New("device pool is unavailable")
 	}
 	if task.TaskType == automation.TaskTypeSMS {
+		if phone := db.MarketingSMSPhone(task.Payload.Phone); phone != "" {
+			task.Payload.Phone = phone
+			job, err := e.server.queueMarketingSMS(ctx, identity.Principal{Role: identity.RoleAdmin}, phone, task.ProfileICCID, marketingSMSRequest{Task: &task})
+			if err != nil {
+				return "", automation.Permanent(err)
+			}
+			location, _ := db.MarketingSMSLocalTime(job.Timezone)
+			return fmt.Sprintf("营销短信已排队，预计收件人当地 %s 发送，queue_id=%s",
+				job.SendAt.In(location).Format("01-02 15:04"), job.ID), nil
+		}
+	}
+	return e.execute(ctx, task, progress, nil)
+}
+
+func (e *automaticTaskExecutor) execute(ctx context.Context, task automation.Task, progress func(string) error, job *db.MarketingSMSJob) (string, error) {
+	if e.server.NetworkTerminalDevice(task.DeviceID) {
+		return e.executeRemote(ctx, task, progress, job)
+	}
+	return e.executeLocal(ctx, task, progress, false, job)
+}
+
+func (e *automaticTaskExecutor) executeLocal(ctx context.Context, task automation.Task, progress func(string) error, terminalJob bool, job *db.MarketingSMSJob) (output string, executeErr error) {
+	if task.TaskType == automation.TaskTypeSMS {
 		if err := e.server.pool.CheckSMSWindow(); err != nil {
 			return "", automation.Permanent(err)
 		}
@@ -45,14 +69,12 @@ func (e *automaticTaskExecutor) Execute(
 	if worker == nil {
 		return "", fmt.Errorf("device %s is offline", task.DeviceID)
 	}
-	if task.TaskType == automation.TaskTypeCall && task.Environment == automation.EnvironmentCellular {
-		if err := worker.CheckPhoneModeSupported(device.PhoneModeVoLTE); err != nil {
-			return "", automation.Permanent(err)
-		}
+	if task.TaskType == automation.TaskTypeCall {
+		task.Environment = automation.EnvironmentVoWiFi
 	}
 	var outbound *managedOutboundLease
 	var err error
-	if task.TaskType == automation.TaskTypeCall {
+	if task.TaskType == automation.TaskTypeCall && !terminalJob {
 		outbound, err = e.server.reserveDirectOutbound(ctx, fmt.Sprintf("automatic-task:%d", task.ID), task.DeviceID, task.ProfileICCID, "", task.Payload.Phone)
 		if err != nil {
 			return "", automation.Permanent(fmt.Errorf("reserve call resource: %w", err))
@@ -129,9 +151,17 @@ func (e *automaticTaskExecutor) Execute(
 	actionStarted = true
 	switch task.TaskType {
 	case automation.TaskTypeSMS:
+		if job != nil {
+			if err := checkMarketingSMSJob(ctx, job, worker.CurrentICCID()); err != nil {
+				return "", err
+			}
+		}
 		return e.executeSMS(ctx, worker, task, progress)
 	case automation.TaskTypeCall:
-		return e.executeCall(ctx, worker, task, progress, outbound)
+		if terminalJob {
+			return e.executeTerminalCall(ctx, task)
+		}
+		return e.executeCall(ctx, task, progress, outbound)
 	case automation.TaskTypePublicIP:
 		return executePublicIP(worker, progress)
 	default:
@@ -308,7 +338,6 @@ func (e *automaticTaskExecutor) executeSMS(
 
 func (e *automaticTaskExecutor) executeCall(
 	ctx context.Context,
-	worker *device.Worker,
 	task automation.Task,
 	progress func(string) error,
 	outbound *managedOutboundLease,
@@ -330,58 +359,31 @@ func (e *automaticTaskExecutor) executeCall(
 	finish := func(kind dispatch.OutcomeKind, reason string) error {
 		return e.server.completeManagedOutbound(context.Background(), outbound, callID, kind, reason)
 	}
-	if task.Environment == automation.EnvironmentVoWiFi {
-		if e.server.voiceGW == nil {
-			return "", errors.New("VoWiFi voice gateway is unavailable")
-		}
-		result, err := e.server.simulateCall(ctx, task.DeviceID, voicehost.SimulateCallRequest{
-			Callee: destination, HoldSeconds: task.Payload.HoldSeconds,
-		})
-		if err != nil {
-			_ = finish(dispatch.OutcomeNetworkFailed, err.Error())
-			return "", automation.Permanent(fmt.Errorf("place VoWiFi call: %w", err))
-		}
-		if result == nil || !result.Success {
-			reason := "VoWiFi call did not complete successfully"
-			if result != nil && strings.TrimSpace(result.Reason) != "" {
-				reason = result.Reason
-			}
-			_ = finish(dispatch.OutcomeUnknownFailed, reason)
-			return "", automation.Permanent(errors.New("VoWiFi call did not complete successfully"))
-		}
-		if err := finish(dispatch.OutcomeCompleted, ""); err != nil {
-			return "", automation.Permanent(fmt.Errorf("record VoWiFi call outcome: %w", err))
-		}
-		return fmt.Sprintf(
-			"VoWiFi 通话已完成，duration_ms=%d，audio_path=%s",
-			result.DurationMs, result.AudioPath,
-		), nil
+	if e.server.voiceGW == nil {
+		return "", errors.New("VoWiFi voice gateway is unavailable")
 	}
-	if worker.Modem == nil {
-		_ = finish(dispatch.OutcomeNetworkFailed, "cellular calling requires an AT modem channel")
-		return "", errors.New("cellular calling requires an AT modem channel")
-	}
-	if err := e.server.pool.DialAuthorizedCellularCall(ctx, worker, destination); err != nil {
+	result, err := e.server.simulateCall(ctx, task.DeviceID, voicehost.SimulateCallRequest{
+		Callee: destination, HoldSeconds: task.Payload.HoldSeconds,
+	})
+	if err != nil {
 		_ = finish(dispatch.OutcomeNetworkFailed, err.Error())
-		return "", automation.Permanent(err)
+		return "", automation.Permanent(fmt.Errorf("place VoWiFi call: %w", err))
 	}
-	timer := time.NewTimer(time.Duration(task.Payload.HoldSeconds) * time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		_ = worker.Modem.HangupCall()
-		_ = finish(dispatch.OutcomeLocalCanceled, ctx.Err().Error())
-		return "", automation.Permanent(ctx.Err())
-	case <-timer.C:
-	}
-	if err := worker.Modem.HangupCall(); err != nil {
-		_ = finish(dispatch.OutcomeNetworkFailed, err.Error())
-		return "", automation.Permanent(err)
+	if result == nil || !result.Success {
+		reason := "VoWiFi call did not complete successfully"
+		if result != nil && strings.TrimSpace(result.Reason) != "" {
+			reason = result.Reason
+		}
+		_ = finish(dispatch.OutcomeUnknownFailed, reason)
+		return "", automation.Permanent(errors.New("VoWiFi call did not complete successfully"))
 	}
 	if err := finish(dispatch.OutcomeCompleted, ""); err != nil {
-		return "", automation.Permanent(fmt.Errorf("record cellular call outcome: %w", err))
+		return "", automation.Permanent(fmt.Errorf("record VoWiFi call outcome: %w", err))
 	}
-	return "蜂窝通话已拨号并按计划挂机", nil
+	return fmt.Sprintf(
+		"VoWiFi 通话已完成，duration_ms=%d，audio_path=%s",
+		result.DurationMs, result.AudioPath,
+	), nil
 }
 
 func executePublicIP(worker *device.Worker, progress func(string) error) (string, error) {

@@ -8,6 +8,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/imsendpoint"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/imsheaders"
+	"github.com/iniwex5/vowifi-go/internal/vowifi/logging"
 )
 
 // SIPDialogProfile is the registered signaling endpoint used by IMS dialogs.
@@ -255,6 +256,18 @@ func (s *Service) handleInboundVoice(dispatch inboundSIPDispatch) (inboundSIPRes
 		return inboundSIPResult{}, true, nil
 	}
 	dialogRead := s.readInboundVoiceDialog(dispatch.raw, dispatch.transaction)
+	if method := sipRequestMethod(dispatch.raw); method == "ACK" || (method == "BYE" && dialogRead.matched) {
+		confirmed := false
+		if dialogRead.handle != nil && dialogRead.handle.server != nil {
+			dialogRead.handle.mu.Lock()
+			confirmed = dialogRead.handle.confirmed
+			dialogRead.handle.mu.Unlock()
+		}
+		logging.Info("IMS 来电对话信令", "device", s.DeviceID(), "method", method,
+			"call_hash", inviteTraceID(rawSIPHeaderValue(dispatch.raw, "Call-ID")),
+			"cseq", rawSIPHeaderValue(dispatch.raw, "CSeq"), "matched", dialogRead.matched,
+			"invite_ack_confirmed", confirmed, "dialog_error", dialogRead.err != nil)
+	}
 	body, err := rawSIPBody(dispatch.raw)
 	if err != nil {
 		return inboundSIPResult{}, true, err

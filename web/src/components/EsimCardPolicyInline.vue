@@ -9,6 +9,7 @@ import { useCardPolicyFields } from '../composables/useCardPolicyFields'
 
 const props = defineProps<{
   deviceId: string
+  terminalId?: string
   iccid: string
   isActiveCard: boolean
   deviceOnline: boolean
@@ -48,7 +49,7 @@ const mirror = computed<PolicyMirror | null>(() =>
 async function loadPolicy() {
   loading.value = true
   loadFailed.value = false
-  const r = await cardsService.getPolicy(props.iccid)
+  const r = await cardsService.getPolicy(props.iccid, props.terminalId)
   loading.value = false
   if (r.ok) {
     policy.value = r.data
@@ -65,7 +66,7 @@ const {
   error: fieldError,
   errorField,
   saveLocalPhoneOverride
-} = useCardPolicyFields(policy, (patch) => cardsService.putPolicy(props.iccid, patch), () => {
+} = useCardPolicyFields(policy, (patch) => cardsService.putPolicy(props.iccid, patch, props.terminalId), () => {
   void loadPolicy()
   emit('policyChanged')
 })
@@ -83,7 +84,7 @@ async function putTriple(next: PolicyMirror): Promise<{ ok: boolean }> {
     airplane_enabled: next.airplane_enabled,
     phone_mode: next.phone_mode,
     data_strategy: next.data_strategy
-  })
+  }, props.terminalId)
   return { ok: r.ok }
 }
 

@@ -967,11 +967,14 @@ func TestPutCardPolicyMWIRedetectOnlyOnSwitchOrRedetect(t *testing.T) {
 		{name: "redetect alone reconnects", previous: "on", body: `{"redetect_mwi":true}`, vowifi: true, redetect: true, reconnect: true},
 		{name: "redetect alone while off does nothing", previous: "off", body: `{"redetect_mwi":true}`, vowifi: true},
 		{name: "turning off does nothing", previous: "on", body: `{"mwi_mode":"off"}`, vowifi: true},
-		{name: "a proxy change does the one reconnect", previous: "off", body: `{"mwi_mode":"on","vowifi_upstream_proxy_id":"direct"}`, vowifi: true, remembered: true, redetect: true, proxyRestart: true},
+		{name: "a proxy change does the one reconnect", previous: "off", body: `{"mwi_mode":"on","vowifi_upstream_proxy_id":""}`, vowifi: true, remembered: true, redetect: true, proxyRestart: true},
 	} {
 		store := &cardPolicyStoreStub{
 			policy:     db.CardPolicy{ICCID: "8986005", MWIMode: tc.previous, VoWiFiEnabled: tc.vowifi, Source: "user"},
 			remembered: tc.remembered,
+		}
+		if tc.proxyRestart {
+			store.policy.VowifiUpstreamProxyID = db.VoWiFiUpstreamProxyDirect
 		}
 		restarter := &cardPolicyRestartCounter{}
 		redetector := &cardPolicyMWIRedetectorStub{}
@@ -1041,7 +1044,7 @@ func TestPutCardPolicyProxyReconnectPrecedesMWIRedetect(t *testing.T) {
 		{restartErr: errors.New("restart unavailable"), code: http.StatusInternalServerError, calls: "restart"},
 	} {
 		store := &cardPolicyStoreStub{
-			policy:     db.CardPolicy{ICCID: "8986005", MWIMode: "off", VoWiFiEnabled: true, Source: "user"},
+			policy:     db.CardPolicy{ICCID: "8986005", MWIMode: "off", VoWiFiEnabled: true, Source: "user", VowifiUpstreamProxyID: db.VoWiFiUpstreamProxyDirect},
 			remembered: true,
 		}
 		order := &cardPolicyMWIOrderStub{restartErr: tc.restartErr}
@@ -1050,7 +1053,7 @@ func TestPutCardPolicyProxyReconnectPrecedesMWIRedetect(t *testing.T) {
 		r.PUT("/api/cards/:iccid/policy", s.handlePutCardPolicy)
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPut, "/api/cards/8986005/policy",
-			strings.NewReader(`{"mwi_mode":"on","vowifi_upstream_proxy_id":"direct"}`))
+			strings.NewReader(`{"mwi_mode":"on","vowifi_upstream_proxy_id":""}`))
 		req.Header.Set("Content-Type", "application/json")
 		r.ServeHTTP(w, req)
 		if w.Code != tc.code || strings.Join(order.calls, ",") != tc.calls {

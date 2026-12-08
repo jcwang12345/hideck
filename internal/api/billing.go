@@ -30,6 +30,7 @@ func (s *Server) registerBillingRoutes(api *gin.RouterGroup) {
 	admin.PATCH("/users/:id/routing", s.updateUserBillingRouting)
 	admin.POST("/users/:id", s.assignUserBilling)
 	admin.PATCH("/users/:id/subscriptions/:subscription", s.updateUserBilling)
+	admin.PUT("/users/:id/subscriptions/:subscription/incoming-numbers", s.setUserBillingIncomingNumbers)
 	admin.DELETE("/users/:id/subscriptions/:subscription", s.deleteUserBilling)
 	admin.POST("/users/:id/subscriptions/:subscription/end", s.endUserBilling)
 	admin.GET("/invoices", s.listBillingInvoices)
@@ -195,6 +196,26 @@ func (s *Server) deleteUserBilling(c *gin.Context) {
 	}
 	s.auditBilling(c, "billing.subscription_deleted", "billing_subscription", item.ID, item)
 	c.Status(http.StatusNoContent)
+}
+
+func (s *Server) setUserBillingIncomingNumbers(c *gin.Context) {
+	if !s.requireBilling(c) {
+		return
+	}
+	var input struct {
+		NumberIDs []string `json:"incoming_number_ids" binding:"required,max=200"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		respondBillingError(c, billing.ErrInvalid)
+		return
+	}
+	item, err := s.billing.SetIncomingNumbers(c.Request.Context(), c.Param("id"), c.Param("subscription"), input.NumberIDs)
+	if err != nil {
+		respondBillingError(c, err)
+		return
+	}
+	s.auditBilling(c, "billing.incoming_numbers_updated", "billing_subscription", item.ID, input)
+	c.JSON(http.StatusOK, gin.H{"subscription": item})
 }
 
 func (s *Server) endUserBilling(c *gin.Context) {

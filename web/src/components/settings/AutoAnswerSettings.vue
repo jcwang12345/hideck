@@ -57,7 +57,7 @@ async function load() {
   loadError.value = ''
   const [phoneResult, devicesResult] = await Promise.all([
     systemService.getPhoneSettings(),
-    devicesService.listManaged()
+    devicesService.listForBusiness()
   ])
   loading.value = false
   if (!phoneResult.ok) {

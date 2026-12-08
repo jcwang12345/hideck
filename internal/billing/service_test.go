@@ -29,6 +29,38 @@ type storedCall struct {
 
 func (storedCall) TableName() string { return "voice_call_records" }
 
+func TestBillingRetainsIncomingAccessOnExistingBindings(t *testing.T) {
+	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "billing.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Exec(`CREATE TABLE billing_lines (
+		subscription_id text, number_id text, card_id text, pool_id text, number text, label text,
+		PRIMARY KEY (subscription_id, number_id)
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Exec("INSERT INTO billing_lines (subscription_id, number_id, pool_id) VALUES ('legacy', 'line', 'pool')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(database, nil); err != nil {
+		t.Fatal(err)
+	}
+	var line Line
+	if err := database.First(&line, "subscription_id = ?", "legacy").Error; err != nil || line.OutboundOnly {
+		t.Fatalf("existing line lost incoming access: %+v, %v", line, err)
+	}
+	if err := database.Model(&line).UpdateColumn("outbound_only", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(database, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.First(&line, "subscription_id = ?", "legacy").Error; err != nil || !line.OutboundOnly {
+		t.Fatalf("restart restored revoked access: %+v, %v", line, err)
+	}
+}
+
 func TestBillingBackfillsActualStartFromMatchingCallRecord(t *testing.T) {
 	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "billing.db")), &gorm.Config{})
 	if err != nil {

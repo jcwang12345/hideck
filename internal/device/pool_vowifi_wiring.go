@@ -176,6 +176,9 @@ func (p *Pool) SimulateCallWithCellularData(
 		if err := p.EnsureCellularData(ctx, deviceID); err != nil {
 			return nil, err
 		}
+		if onDemand {
+			defer p.cleanupOnDemandCellularCall(w, checkOwner)
+		}
 		if !p.IsVoWiFiActive(deviceID) {
 			logger.Info("蜂窝模式：数据已连通，启动软件 IMS", "device", deviceID)
 			if err := p.EnableVoWiFi(deviceID); err != nil {
@@ -196,13 +199,10 @@ func (p *Pool) SimulateCallWithCellularData(
 	if err := checkOwner(); err != nil {
 		return nil, err
 	}
-	result, err := voiceGW.SimulateCall(ctx, deviceID, req)
-
-	if onDemand {
-		p.cleanupOnDemandCellularCall(w, checkOwner)
+	if !p.VoiceUsesProxy(deviceID) {
+		return nil, errors.New("没有通过代理注册的通话线路")
 	}
-
-	return result, err
+	return voiceGW.SimulateCall(ctx, deviceID, req)
 }
 
 func (p *Pool) cleanupOnDemandCellularCall(w *Worker, checkOwner func() error) {

@@ -63,6 +63,9 @@ func (m *Manager) handleCmdSendSMS(cmdCtx CommandContext, args []string) string 
 	deviceID := args[0]
 	phone := args[1]
 	message := strings.Join(args[2:], " ")
+	if db.MarketingSMSPhone(phone) != "" {
+		return commandFailureBlock("发送短信", deviceID, "请从短信中心发送美国号码短信，以核验用途和授权")
+	}
 
 	worker := m.pool.GetWorker(deviceID)
 	if worker == nil {

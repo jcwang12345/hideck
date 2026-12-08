@@ -74,7 +74,7 @@ func phoneContactInputs(contacts []phoneContactRequest, region string) []db.Phon
 	inputs := make([]db.PhoneContactInput, 0, len(contacts))
 	for _, item := range contacts {
 		inputs = append(inputs, db.PhoneContactInput{
-			Number: item.Number, Name: item.Name, Region: region,
+			Number: item.Number, Name: item.Name, Note: item.Note, Region: region,
 			ContactID: item.ContactID, GroupKey: item.GroupKey,
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
+	"github.com/yibaiba/hideck/internal/terminal"
 )
 
 func learnedProfileNumber(index db.SIMPhoneNumberIndex, iccid, imsi string) string {
@@ -29,9 +30,19 @@ func learnedProfileNumber(index db.SIMPhoneNumberIndex, iccid, imsi string) stri
 	return number
 }
 
-func (s *Server) currentDeviceNumber(index db.SIMPhoneNumberIndex, card resourcecatalog.CardContainerDTO, profile resourcecatalog.SubscriptionProfileDTO) string {
+func (s *Server) currentDeviceNumber(ctx context.Context, index db.SIMPhoneNumberIndex, card resourcecatalog.CardContainerDTO, profile resourcecatalog.SubscriptionProfileDTO) string {
 	if !profile.Present || !profile.Active || card.LastDeviceID == "" {
 		return ""
+	}
+	if _, _, remote := terminal.ParseDeviceKey(card.LastDeviceID); remote {
+		d, ok := s.terminalDeviceResource(ctx, card.LastDeviceID)
+		if !ok || !d.Online || d.Switching || !sameICCID(d.ICCID, profile.ICCID) {
+			return ""
+		}
+		if resourcecatalog.ValidE164(d.Number) {
+			return d.Number
+		}
+		return learnedProfileNumber(index, profile.ICCID, profile.IMSI)
 	}
 	if s.pool != nil {
 		worker := s.pool.GetWorker(card.LastDeviceID)
@@ -59,14 +70,14 @@ func (s *Server) syncDetectedNumberInventory(ctx context.Context, service *resou
 	detected := make(map[string]string)
 	for id, source := range profiles {
 		if source.profile.Present && source.profile.Active && source.number != "" &&
-			s.catalogNumberDeviceStatus(source) == "current" {
+			s.catalogNumberDeviceStatus(ctx, source) == "current" {
 			detected[id] = source.number
 		}
 	}
 	return service.SyncDetectedPhoneNumbers(ctx, detected)
 }
 
-func catalogNumberProfiles(ctx context.Context, service *resourcecatalog.Service) (map[string]catalogNumberProfile, error) {
+func (s *Server) catalogNumberProfiles(ctx context.Context, service *resourcecatalog.Service) (map[string]catalogNumberProfile, error) {
 	index, err := db.GetLearnedSIMPhoneNumberIndex()
 	if err != nil {
 		return nil, err
@@ -76,13 +87,20 @@ func catalogNumberProfiles(ctx context.Context, service *resourcecatalog.Service
 		return nil, err
 	}
 	profiles := make(map[string]catalogNumberProfile)
+	remoteDevices := s.terminalResources.all(ctx)
 	for i := range cards {
 		card := &cards[i]
 		for _, profile := range card.Profiles {
-			profiles[profile.ID] = catalogNumberProfile{
-				card: card, profile: profile,
-				number: learnedProfileNumber(index, profile.ICCID, profile.IMSI),
+			number := learnedProfileNumber(index, profile.ICCID, profile.IMSI)
+			if d, ok := remoteDevices[card.LastDeviceID]; ok && d.Online && !d.Switching {
+				if learned := d.ProfileNumbers[db.CanonicalICCID(profile.ICCID)]; resourcecatalog.ValidE164(learned) {
+					number = learned
+				}
+				if sameICCID(d.ICCID, profile.ICCID) && resourcecatalog.ValidE164(d.Number) {
+					number = d.Number
+				}
 			}
+			profiles[profile.ID] = catalogNumberProfile{card: card, profile: profile, number: number}
 		}
 	}
 	return profiles, nil
@@ -96,11 +114,32 @@ func verifiedCatalogNumber(profiles map[string]catalogNumberProfile, number reso
 	return source, found && source.number == number.E164
 }
 
-func (s *Server) catalogNumberDeviceStatus(source catalogNumberProfile) string {
+func (s *Server) catalogNumberDeviceStatus(ctx context.Context, source catalogNumberProfile) string {
 	if s.pool == nil || source.card.LastDeviceID == "" {
 		return "unknown"
 	}
 	deviceID := source.card.LastDeviceID
+	if _, _, remote := terminal.ParseDeviceKey(deviceID); remote {
+		d, ok := s.terminalDeviceResource(ctx, deviceID)
+		switch {
+		case !ok || !d.Online:
+			return "offline"
+		case d.Switching:
+			return "switching"
+		case sameICCID(d.ICCID, source.profile.ICCID):
+			return "current"
+		case !source.profile.Present:
+			return "not_present"
+		}
+		for _, card := range d.Cards {
+			for _, profile := range card.Profiles {
+				if sameICCID(profile.ICCID, source.profile.ICCID) {
+					return "inactive_profile"
+				}
+			}
+		}
+		return "not_present"
+	}
 	worker := s.pool.GetWorker(deviceID)
 	if worker == nil {
 		return "offline"
@@ -173,12 +212,12 @@ func (s *Server) importCurrentDeviceNumber(c *gin.Context, service *resourcecata
 			if profile.ID != request.SubscriptionProfileID {
 				continue
 			}
-			if number := s.currentDeviceNumber(index, card, profile); number != "" {
+			if number := s.currentDeviceNumber(ctx, index, card, profile); number != "" {
 				if (request.E164 != "" && request.E164 != number) || (request.DisplayNumber != "" && request.DisplayNumber != number) {
 					return resourcecatalog.PhoneNumber{}, errors.New("resource catalog: 号码与设备识别结果不一致，请刷新后重新选择")
 				}
 				return service.ImportDeviceNumber(ctx, actorID, resourcecatalog.PhoneNumberInput{
-					SubscriptionProfileID: profile.ID, E164: number, Label: label, Status: request.Status, AllowedCallingCodes: request.AllowedCallingCodes,
+					SubscriptionProfileID: profile.ID, E164: number, Label: label, Status: request.Status, AllowedCallingCodes: request.AllowedCallingCodes, SharedIncoming: request.SharedIncoming,
 				})
 			}
 		}
@@ -210,11 +249,11 @@ func updateNumberMetadata(ctx context.Context, service *resourcecatalog.Service,
 	}
 	return service.UpsertPhoneNumber(ctx, actorID, resourcecatalog.PhoneNumberInput{
 		ID: number.ID, E164: number.E164, SubscriptionProfileID: profileID,
-		DisplayNumber: number.DisplayNumber, Label: label, Status: status, AllowedCallingCodes: request.AllowedCallingCodes,
+		DisplayNumber: number.DisplayNumber, Label: label, Status: status, AllowedCallingCodes: request.AllowedCallingCodes, SharedIncoming: request.SharedIncoming,
 	})
 }
 
-func validateNewPoolNumbers(ctx context.Context, service *resourcecatalog.Service, poolID, actorID string, members []resourcecatalog.PoolMemberInput) error {
+func (s *Server) validateNewPoolNumbers(ctx context.Context, service *resourcecatalog.Service, poolID, actorID string, members []resourcecatalog.PoolMemberInput) error {
 	if len(members) == 0 {
 		return nil
 	}
@@ -228,7 +267,7 @@ func validateNewPoolNumbers(ctx context.Context, service *resourcecatalog.Servic
 	for _, member := range pool.Members {
 		existing[member.PhoneNumberID] = true
 	}
-	profiles, err := catalogNumberProfiles(ctx, service)
+	profiles, err := s.catalogNumberProfiles(ctx, service)
 	if err != nil {
 		return err
 	}

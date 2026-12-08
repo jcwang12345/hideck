@@ -20,6 +20,13 @@ internal class AppUpdateInstaller(private val activity: MainActivity) {
         try {
             when (call.method) {
                 "versionCode" -> result.success(versionCode(manager.getPackageInfo(packageName, 0)))
+                "versionName" -> result.success(manager.getPackageInfo(packageName, 0).versionName)
+                "openAppSettings" -> {
+                    activity.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    )
+                    result.success(null)
+                }
                 "canInstall" -> result.success(canInstall())
                 "openInstallSettings" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstall()) {

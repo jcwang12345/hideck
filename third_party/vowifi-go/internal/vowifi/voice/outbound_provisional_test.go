@@ -37,6 +37,9 @@ type reliableProvisionalRegistrar struct {
 	separateEarlyMedia  bool
 	updateSDP           string
 	updateDelay         time.Duration
+	rejectFirstUpdate   bool
+	offerEarlyUpdate    bool
+	earlyUpdateResponse chan string
 }
 
 type sipTestResponse struct {
@@ -55,6 +58,8 @@ type reliableRegistrarOptions struct {
 	separateEarlyMedia        bool
 	updateSDP                 string
 	updateDelay               time.Duration
+	rejectFirstUpdate         bool
+	offerEarlyUpdate          bool
 }
 
 type earlyMediaProbe struct {
@@ -100,6 +105,9 @@ func startReliableProvisionalRegistrarWithOptions(
 		separateEarlyMedia:  options.separateEarlyMedia,
 		updateSDP:           options.updateSDP,
 		updateDelay:         options.updateDelay,
+		rejectFirstUpdate:   options.rejectFirstUpdate,
+		offerEarlyUpdate:    options.offerEarlyUpdate,
+		earlyUpdateResponse: make(chan string, 2),
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	go registrar.serve()
@@ -110,6 +118,8 @@ func (r *reliableProvisionalRegistrar) serve() {
 	buffer := make([]byte, 64*1024)
 	var invite string
 	var inviteRemote *net.UDPAddr
+	var rejectedUpdateVia string
+	var pendingUpdate sipTestResponse
 	for {
 		n, remote, err := r.conn.ReadFromUDP(buffer)
 		if err != nil {
@@ -120,6 +130,7 @@ func (r *reliableProvisionalRegistrar) serve() {
 		case "INVITE":
 			invite, inviteRemote = request, remote
 			r.prackCount = 0
+			rejectedUpdateVia = ""
 			r.writeProvisional(request, remote)
 		case "PRACK":
 			r.prack <- request
@@ -128,14 +139,29 @@ func (r *reliableProvisionalRegistrar) serve() {
 				continue
 			}
 			r.writeResponse(sipTestResponse{request: request, remote: remote, status: 200})
-			r.writeFinalInvite(invite, inviteRemote)
+			if !r.rejectFirstUpdate && !r.offerEarlyUpdate {
+				r.writeFinalInvite(invite, inviteRemote)
+			}
 		case "ACK":
 			r.ack <- request
 		case "UPDATE":
 			r.update <- request
+			if r.rejectFirstUpdate {
+				via := voiceTestHeader(request, "Via")
+				if rejectedUpdateVia == "" || via == rejectedUpdateVia {
+					rejectedUpdateVia = via
+					r.writeResponse(sipTestResponse{request: request, remote: remote, status: 491})
+					continue
+				}
+			}
 			extra := ""
 			if r.updateSDP != "" {
 				extra = "Content-Type: application/sdp\r\n"
+			}
+			if r.offerEarlyUpdate {
+				pendingUpdate = sipTestResponse{request: request, remote: remote, status: 200, extra: extra, body: r.updateSDP}
+				r.writeEarlyUpdate(invite, inviteRemote, 1001)
+				continue
 			}
 			writeUpdate := func() {
 				r.writeResponse(sipTestResponse{
@@ -150,10 +176,40 @@ func (r *reliableProvisionalRegistrar) serve() {
 				continue
 			}
 			writeUpdate()
+			if r.rejectFirstUpdate {
+				r.writeFinalInvite(invite, inviteRemote)
+			}
+		case "SIP/2.0":
+			if !r.offerEarlyUpdate {
+				continue
+			}
+			switch voiceTestHeader(request, "CSeq") {
+			case "1001 UPDATE":
+				r.earlyUpdateResponse <- request
+				r.writeResponse(pendingUpdate)
+				pendingInvite, pendingPeer := invite, inviteRemote
+				time.AfterFunc(80*time.Millisecond, func() { r.writeEarlyUpdate(pendingInvite, pendingPeer, 1002) })
+			case "1002 UPDATE":
+				r.earlyUpdateResponse <- request
+				if strings.HasPrefix(request, "SIP/2.0 200 ") {
+					r.writeFinalInvite(invite, inviteRemote)
+				}
+			}
 		default:
 			r.writeResponse(sipTestResponse{request: request, remote: remote, status: 200})
 		}
 	}
+}
+
+func (r *reliableProvisionalRegistrar) writeEarlyUpdate(invite string, remote *net.UDPAddr, cseq int) {
+	contact := fmt.Sprintf("<sip:callee@127.0.0.1:%d>", r.conn.LocalAddr().(*net.UDPAddr).Port)
+	request := fmt.Sprintf(
+		"UPDATE %s SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK-early-%d\r\nFrom: <sip:callee@ims.example.com>;tag=early-dialog\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: %d UPDATE\r\nContact: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		voiceHeaderURI(voiceTestHeader(invite, "Contact")), r.conn.LocalAddr(), cseq,
+		voiceTestHeader(invite, "From"), voiceTestHeader(invite, "Call-ID"), cseq,
+		contact, len(r.updateSDP), r.updateSDP,
+	)
+	_, _ = r.conn.WriteToUDP([]byte(request), remote)
 }
 
 func (r *reliableProvisionalRegistrar) writeProvisional(request string, remote *net.UDPAddr) {
@@ -305,6 +361,96 @@ func TestAgentSendsPreconditionUpdateAfterReliableProvisional(t *testing.T) {
 	case duplicate := <-registrar.update:
 		t.Fatalf("duplicate precondition UPDATE: %q", duplicate)
 	default:
+	}
+}
+
+func TestAgentRetriesPreconditionUpdateAfter491BeforeInviteConnects(t *testing.T) {
+	registrar := startReliableProvisionalRegistrarWithOptions(t, reliableRegistrarOptions{
+		prackResponsesAfter: 1,
+		provisionalSDP:      reliablePreconditionSDP,
+		updateSDP:           reliablePreconditionSDP,
+		rejectFirstUpdate:   true,
+	})
+	agent := newVoiceTestAgent(t, registrar.conn)
+	if err := agent.StartCurrent(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Stop() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	started := time.Now()
+	call, err := agent.dialContext(ctx, "+447942985429", "")
+	if err != nil {
+		t.Fatalf("dialContext after UPDATE 491: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 2100*time.Millisecond {
+		t.Fatalf("retry did not wait for the originating dialog backoff: %s", elapsed)
+	}
+	if call.CallState() != callstate.StateConnected || !call.preconditionMetValue() {
+		t.Fatalf("state=%s, preconditions met=%v", call.CallState(), call.preconditionMetValue())
+	}
+	first, second := <-registrar.update, <-registrar.update
+	assertPreconditionStatusUpdate(t, second)
+	for _, header := range []string{"Call-ID", "From", "To"} {
+		if voiceTestHeader(first, header) != voiceTestHeader(second, header) {
+			t.Fatalf("retry changed the dialog %s", header)
+		}
+	}
+	for _, header := range []string{"CSeq", "Via"} {
+		if voiceTestHeader(first, header) == voiceTestHeader(second, header) {
+			t.Fatalf("retry reused the transaction %s", header)
+		}
+	}
+	select {
+	case <-registrar.ack:
+	case <-ctx.Done():
+		t.Fatal("accepted INVITE was not acknowledged")
+	}
+}
+
+func TestAgentAnswersEarlyUpdateAfterLocalOfferCompletes(t *testing.T) {
+	registrar := startReliableProvisionalRegistrarWithOptions(t, reliableRegistrarOptions{
+		prackResponsesAfter: 1,
+		provisionalSDP:      reliablePreconditionSDP,
+		updateSDP:           reliablePreconditionSDP,
+		offerEarlyUpdate:    true,
+	})
+	agent := newVoiceTestAgent(t, registrar.conn)
+	if err := agent.StartCurrent(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Stop() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	call, err := agent.dialContext(ctx, "+447942985429", "")
+	if err != nil {
+		t.Fatalf("dial after early UPDATE: %v", err)
+	}
+	for _, want := range []struct {
+		cseq, status string
+	}{{"1001 UPDATE", "491"}, {"1002 UPDATE", "200"}} {
+		select {
+		case response := <-registrar.earlyUpdateResponse:
+			if voiceTestHeader(response, "CSeq") != want.cseq || !strings.HasPrefix(response, "SIP/2.0 "+want.status+" ") {
+				t.Fatalf("UPDATE response for %s = %q", want.cseq, response)
+			}
+			if want.status == "200" && (!strings.Contains(response, "Content-Type: application/sdp") ||
+				!strings.Contains(response, "a=curr:qos remote sendrecv")) {
+				t.Fatalf("early UPDATE 200 has no negotiated SDP: %q", response)
+			}
+		case <-ctx.Done():
+			t.Fatalf("no response for %s", want.cseq)
+		}
+	}
+	if !call.IsConnected() {
+		t.Fatalf("state=%s", call.CallState())
+	}
+	select {
+	case <-registrar.ack:
+	case <-ctx.Done():
+		t.Fatal("accepted INVITE was not acknowledged")
 	}
 }
 

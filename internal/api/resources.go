@@ -14,9 +14,9 @@ import (
 	"github.com/yibaiba/hideck/internal/billing"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/dispatch"
-	"github.com/yibaiba/hideck/internal/esim"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
+	"github.com/yibaiba/hideck/internal/terminal"
 	"gorm.io/gorm"
 )
 
@@ -132,7 +132,7 @@ func (s *Server) handleResourceCards(c *gin.Context) {
 			numberByProfile[*number.SubscriptionProfileID] = number.E164
 		}
 	}
-	devices := s.cachedDeviceResources()
+	devices := s.cachedDeviceResources(c.Request.Context())
 	if s.dispatcher == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"status": "error", "code": "resource_unavailable", "message": "调度服务不可用", "request_id": requestID(c),
@@ -211,7 +211,7 @@ func (s *Server) handleResourceCards(c *gin.Context) {
 			response.ActiveProfileName = profile.Name
 			response.ICCID = profile.ICCID
 			response.ActiveNumber = numberByProfile[profile.ID]
-			response.DetectedNumber = s.currentDeviceNumber(learned, card, profile)
+			response.DetectedNumber = s.currentDeviceNumber(c.Request.Context(), learned, card, profile)
 			if response.DetectedNumber != "" {
 				response.ActiveNumber = response.DetectedNumber
 			}
@@ -330,70 +330,54 @@ func (s *Server) syncCachedCardResources(c *gin.Context, service *resourcecatalo
 	if s.pool == nil {
 		return nil
 	}
+	ctx := c.Request.Context()
+	if err := s.reconcileLiveNumberLocations(ctx); err != nil {
+		return err
+	}
 	observedAt := time.Now().UTC()
+	activeICCIDs := make(map[string]int)
 	for _, worker := range s.pool.GetAllWorkers() {
 		if worker == nil {
 			continue
 		}
-		status := worker.GetCachedDeviceStatus()
-		currentICCID := strings.TrimSpace(worker.CurrentICCID())
-		currentIMSI := strings.TrimSpace(worker.GetCachedIMSI())
-		var groups []esim.EUICCProfiles
-		physicalUICCConfirmed := false
-		if worker.EsimMgr != nil {
-			groups = worker.EsimMgr.CachedProfileGroups()
-			_, physicalUICCConfirmed = worker.EsimMgr.CachedCardTypeEvidence()
+		if iccid := db.CanonicalICCID(worker.CurrentICCID()); iccid != "" {
+			activeICCIDs[iccid]++
 		}
-		if len(groups) > 0 {
-			for _, group := range groups {
-				profiles := make([]resourcecatalog.ProfileObservation, 0, len(group.Profiles))
-				for _, profile := range group.Profiles {
-					imsi := ""
-					isCurrent := sameCardIdentity(profile.ICCID, currentICCID)
-					if isCurrent {
-						imsi = currentIMSI
-					}
-					active := profile.State == 1
-					if currentICCID != "" {
-						active = isCurrent
-					}
-					profiles = append(profiles, resourcecatalog.ProfileObservation{
-						ICCID: profile.ICCID, AID: group.AIDHex, IMSI: imsi,
-						Name: profile.Name, ServiceProviderName: profile.ServiceProviderName,
-						Active: active,
-					})
-				}
-				observation := resourcecatalog.CardObservation{
-					StableContainerKey: cachedCardLocator(worker.ID, group.AIDHex),
-					DeviceID:           worker.ID, SlotID: strings.TrimSpace(group.AIDHex),
-					CardPresent: true, EID: group.EID, ISDRAID: group.AIDHex,
-					Profiles: profiles, ProfilesComplete: true, ObservedAt: observedAt,
-				}
-				if _, err := service.SyncObservation(c.Request.Context(), observation); err != nil {
-					return err
-				}
+		for _, observation := range cachedCardObservations(worker, observedAt) {
+			if _, err := service.SyncObservation(ctx, observation); err != nil {
+				return err
 			}
-			continue
-		}
-		if !status.SimInserted && currentICCID == "" {
-			continue
-		}
-		profiles := []resourcecatalog.ProfileObservation(nil)
-		if currentICCID != "" || currentIMSI != "" {
-			profiles = []resourcecatalog.ProfileObservation{{ICCID: currentICCID, IMSI: currentIMSI, Active: true}}
-		}
-		_, err := service.SyncObservation(c.Request.Context(), resourcecatalog.CardObservation{
-			StableContainerKey: cachedCardLocator(worker.ID, "primary"),
-			DeviceID:           worker.ID, SlotID: "primary", CardPresent: true,
-			// A cached SIM-present bit is not proof of a physical UICC. Keep the
-			// type unknown until the card layer supplies explicit evidence.
-			PhysicalUICCConfirmed: physicalUICCConfirmed,
-			Profiles:              profiles, ProfilesComplete: profiles != nil, ObservedAt: observedAt,
-		})
-		if err != nil {
-			return err
 		}
 	}
+	remote := s.terminalResources.all(ctx)
+	for _, d := range remote {
+		if d.Online && !d.Switching && d.ICCID != "" {
+			activeICCIDs[d.ICCID]++
+		}
+	}
+	for _, d := range remote {
+		if !d.Online || d.Switching || d.ICCID == "" || activeICCIDs[d.ICCID] != 1 {
+			continue
+		}
+		for _, observation := range d.Cards {
+			// Apply only observations bound to this device's active identity.
+			// The authenticated connection assigns the device and locator.
+			verified := false
+			for _, profile := range observation.Profiles {
+				if profile.Active && sameCardIdentity(profile.ICCID, d.ICCID) {
+					verified = true
+				}
+			}
+			if !verified {
+				continue
+			}
+			observation.ObservedAt = observedAt
+			if _, err := service.SyncObservation(ctx, observation); err != nil {
+				return err
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -408,7 +392,7 @@ func sameCardIdentity(left, right string) bool {
 	return normalize(left) != "" && normalize(left) == normalize(right)
 }
 
-func (s *Server) cachedDeviceResources() map[string]cachedDeviceResource {
+func (s *Server) cachedDeviceResources(ctx context.Context) map[string]cachedDeviceResource {
 	result := map[string]cachedDeviceResource{}
 	if s.pool == nil {
 		return result
@@ -422,6 +406,10 @@ func (s *Server) cachedDeviceResources() map[string]cachedDeviceResource {
 			name = worker.ID
 		}
 		result[worker.ID] = cachedDeviceResource{name: name, online: true}
+	}
+	for id, d := range s.terminalResources.all(ctx) {
+		terminalID, _, _ := terminal.ParseDeviceKey(id)
+		result[id] = cachedDeviceResource{name: terminalID + " / " + d.Name, online: d.Online}
 	}
 	return result
 }
@@ -481,6 +469,10 @@ func (s *Server) handleListNumberPools(c *gin.Context) {
 	principal, ok := CurrentPrincipal(c)
 	if !ok {
 		abortAuthorization(c, http.StatusUnauthorized, "unauthorized", "未授权")
+		return
+	}
+	if err := s.reconcileLiveNumberLocations(c.Request.Context()); err != nil {
+		writeResourceError(c, err)
 		return
 	}
 	admin := principal.Role == identity.RoleAdmin
@@ -576,7 +568,7 @@ func (s *Server) handleReplaceNumberPoolMembers(c *gin.Context) {
 		return
 	}
 	principal, _ := CurrentPrincipal(c)
-	if err := validateNewPoolNumbers(c.Request.Context(), service, c.Param("id"), principal.UserID, request.Members); err != nil {
+	if err := s.validateNewPoolNumbers(c.Request.Context(), service, c.Param("id"), principal.UserID, request.Members); err != nil {
 		writeResourceError(c, err)
 		return
 	}
@@ -605,7 +597,7 @@ func (s *Server) handleListPhoneNumbers(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	profiles, err := catalogNumberProfiles(ctx, service)
+	profiles, err := s.catalogNumberProfiles(ctx, service)
 	if err != nil {
 		writeResourceError(c, err)
 		return
@@ -626,14 +618,14 @@ func (s *Server) handleListPhoneNumbers(c *gin.Context) {
 		DeviceID       string `json:"device_id,omitempty"`
 		DeviceName     string `json:"device_name,omitempty"`
 	}
-	devices := s.cachedDeviceResources()
+	devices := s.cachedDeviceResources(c.Request.Context())
 	result := make([]phoneNumberResponse, 0, len(numbers))
 	for _, number := range numbers {
 		source, verified := verifiedCatalogNumber(profiles, number)
 		row := phoneNumberResponse{PhoneNumber: number, DeviceVerified: verified, DeviceStatus: "unverified"}
 		if verified {
-			row.DeviceStatus = s.catalogNumberDeviceStatus(source)
-		} else if source.card != nil && source.number != "" && s.catalogNumberDeviceStatus(source) == "current" {
+			row.DeviceStatus = s.catalogNumberDeviceStatus(ctx, source)
+		} else if source.card != nil && source.number != "" && s.catalogNumberDeviceStatus(ctx, source) == "current" {
 			row.DeviceStatus = "number_changed"
 		}
 		if source.card != nil {
@@ -653,6 +645,7 @@ type upsertPhoneNumberRequest struct {
 	Label                 *string  `json:"label"`
 	Status                string   `json:"status"`
 	AllowedCallingCodes   []string `json:"allowed_calling_codes"`
+	SharedIncoming        *bool    `json:"shared_incoming"`
 }
 
 func (s *Server) handleUpsertPhoneNumber(c *gin.Context) {

@@ -71,7 +71,15 @@ func (a *Agent) HandleInboundVoiceRequest(request imscore.InboundVoiceRequest) (
 		call.MarkReliableProvisional(call.Timers.RSeq)
 		return voiceResult(200), nil
 	case "UPDATE":
-		return a.handleInboundUpdate(request, call)
+		state := "unmatched"
+		if call != nil {
+			state = call.CallState().String()
+		}
+		result, err := a.handleInboundUpdate(request, call)
+		logging.Info("IMS received UPDATE", "device", a.deviceID, "cseq", request.CSeq,
+			"state", state, "has_sdp", isVoiceSDPContentType(request.ContentType) && len(request.Body) > 0,
+			"handler_status", result.StatusCode, "handler_error", err != nil)
+		return result, err
 	case "REFER":
 		return a.handleInboundRefer(request, call)
 	case "NOTIFY":
@@ -255,14 +263,14 @@ func (a *Agent) handleInboundUpdate(request imscore.InboundVoiceRequest, call *C
 	if call == nil {
 		return voiceResult(481), nil
 	}
-	if len(request.Body) > 0 {
-		a.applyCallPreconditions(call, string(request.Body))
-		return a.handleReinvite(request, call)
-	}
 	call.inboundDecisionMu.Lock()
 	defer call.inboundDecisionMu.Unlock()
 	if call.CallState() != callstate.StateConnected {
-		return voiceResult(491), nil
+		return a.handleInboundEarlyUpdate(request, call)
+	}
+	if len(request.Body) > 0 {
+		a.applyCallPreconditions(call, string(request.Body))
+		return a.handleReinviteLocked(request, call)
 	}
 	call.applyVoiceSessionExpires(request.SessionExpires)
 	err := a.applyIMSUpdate(call)
@@ -274,6 +282,10 @@ func (a *Agent) handleInboundUpdate(request imscore.InboundVoiceRequest, call *C
 func (a *Agent) handleReinvite(request imscore.InboundVoiceRequest, call *Call) (imscore.InboundVoiceResult, error) {
 	call.inboundDecisionMu.Lock()
 	defer call.inboundDecisionMu.Unlock()
+	return a.handleReinviteLocked(request, call)
+}
+
+func (a *Agent) handleReinviteLocked(request imscore.InboundVoiceRequest, call *Call) (imscore.InboundVoiceResult, error) {
 	if call.CallState() != callstate.StateConnected {
 		return voiceResult(491), nil
 	}

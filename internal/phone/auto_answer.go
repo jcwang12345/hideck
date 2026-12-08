@@ -256,7 +256,7 @@ func (s *Service) autoAnswerCall(callID string) {
 	}
 	media, err := s.media.CreateHeadless(autoAnswerOwner)
 	if err == nil {
-		err = media.Attach(call.incomingSDP)
+		err = s.attachInboundMedia(media, call.view.DeviceID, call.incomingSDP)
 	}
 	if err == nil {
 		err = s.answerWithHeadlessMedia(call, media)
@@ -309,7 +309,7 @@ func (s *Service) answerWithHeadlessMedia(call *activeCall, media *MediaSession)
 		return err
 	}
 	if answer.OfferSDP != "" && answer.OfferSDP != incomingSDP {
-		if err := media.Attach(answer.OfferSDP); err != nil {
+		if err := s.attachInboundMedia(media, deviceID, answer.OfferSDP); err != nil {
 			hangupErr := s.gateway.HangupCall(ctx, deviceID, callID)
 			return errors.Join(err, hangupErr)
 		}

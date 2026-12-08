@@ -25,6 +25,7 @@ var (
 	ErrUserNotFound       = errors.New("user not found")
 	ErrUsernameTaken      = errors.New("username already exists")
 	ErrInvalidUsername    = errors.New("invalid username")
+	ErrInvalidNickname    = errors.New("invalid nickname")
 	ErrInvalidPassword    = errors.New("invalid password")
 	ErrInvalidRole        = errors.New("invalid role")
 	ErrLastAdmin          = errors.New("cannot disable or demote the last enabled administrator")
@@ -114,6 +115,31 @@ func ValidateUsername(username string) error {
 		}
 	}
 	return nil
+}
+
+func normalizedNickname(value string) (string, error) {
+	nickname := strings.TrimSpace(value)
+	if len([]rune(nickname)) > 32 || strings.ContainsFunc(nickname, unicode.IsControl) {
+		return "", ErrInvalidNickname
+	}
+	return nickname, nil
+}
+
+func (s *Service) UpdateOwnNickname(ctx context.Context, principal Principal, value string) (User, error) {
+	nickname, err := normalizedNickname(value)
+	if err != nil {
+		return User{}, err
+	}
+	update := s.db.WithContext(ctx).Model(&User{}).
+		Where("id = ? AND disabled_at IS NULL AND session_version = ?", principal.UserID, principal.SessionVersion).
+		Updates(map[string]any{"nickname": nickname, "updated_at": s.now().UTC()})
+	if update.Error != nil {
+		return User{}, update.Error
+	}
+	if update.RowsAffected == 0 {
+		return User{}, ErrUnauthorized
+	}
+	return s.GetUser(ctx, principal.UserID)
 }
 
 func validatePassword(password string) error {
@@ -434,6 +460,14 @@ func (s *Service) CreateUser(ctx context.Context, username, password string, rol
 }
 
 func (s *Service) CreateUserInEnterprise(ctx context.Context, username, password string, role Role, enterpriseID string, enterpriseRole EnterpriseRole) (User, error) {
+	return s.CreateUserWithNickname(ctx, username, "", password, role, enterpriseID, enterpriseRole)
+}
+
+func (s *Service) CreateUserWithNickname(ctx context.Context, username, nickname, password string, role Role, enterpriseID string, enterpriseRole EnterpriseRole) (User, error) {
+	nickname, err := normalizedNickname(nickname)
+	if err != nil {
+		return User{}, err
+	}
 	if err := ValidateUsername(username); err != nil {
 		return User{}, err
 	}
@@ -448,6 +482,7 @@ func (s *Service) CreateUserInEnterprise(ctx context.Context, username, password
 	user := User{
 		ID:                 uuid.NewString(),
 		Username:           strings.TrimSpace(username),
+		Nickname:           nickname,
 		UsernameNormalized: NormalizeUsername(username),
 		PasswordHash:       hash,
 		Role:               role,
@@ -470,6 +505,7 @@ func (s *Service) CreateUserInEnterprise(ctx context.Context, username, password
 
 type UserPatch struct {
 	Username       *string
+	Nickname       *string
 	Role           *Role
 	Disabled       *bool
 	EnterpriseID   *string
@@ -484,6 +520,14 @@ func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (U
 	}
 	if patch.Role != nil && !patch.Role.Valid() {
 		return User{}, ErrInvalidRole
+	}
+	var nickname string
+	if patch.Nickname != nil {
+		var err error
+		nickname, err = normalizedNickname(*patch.Nickname)
+		if err != nil {
+			return User{}, err
+		}
 	}
 	var result User
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -537,6 +581,15 @@ func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (U
 		if patch.Username != nil {
 			user.Username = strings.TrimSpace(*patch.Username)
 			user.UsernameNormalized = NormalizeUsername(*patch.Username)
+		}
+		if patch.Nickname != nil {
+			user.Nickname = nickname
+		}
+		// Keep a standalone account's history when it joins its first enterprise.
+		// An existing cutoff also survives leaving and later rejoining an enterprise.
+		if enterpriseID != user.EnterpriseID && (user.EnterpriseID != "" || user.EnterpriseJoinedAt != nil) {
+			now := s.now().UTC()
+			user.EnterpriseJoinedAt = &now
 		}
 		user.Role = willBeRole
 		user.EnterpriseID, user.EnterpriseRole = enterpriseID, enterpriseRole

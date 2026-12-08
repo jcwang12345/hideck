@@ -50,3 +50,17 @@ func TestIsSimInsertedUsesSnapshotWhenIMSIPresent(t *testing.T) {
 		t.Fatalf("simStatusCalls=%d want 0", src.simStatusCalls)
 	}
 }
+
+func TestIsSimInsertedLiveBypassesCachedCard(t *testing.T) {
+	inserted := true
+	snap := &qmimanager.DeviceSnapshot{}
+	snap.UpdateIdentities(qmimanager.DeviceIdentities{
+		ICCID: "8900100000000000001", SimInserted: &inserted,
+	})
+	absent := qmi.SIMAbsent
+	source := &qmiBackendSendSourceStub{snapshot: snap, simStatus: &absent}
+	present, err := (&QMIBackend{source: source}).IsSimInsertedLive(context.Background())
+	if err != nil || present || source.simStatusCalls != 1 {
+		t.Fatalf("live presence=%t err=%v status calls=%d", present, err, source.simStatusCalls)
+	}
+}

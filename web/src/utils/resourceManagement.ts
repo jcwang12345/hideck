@@ -1,6 +1,7 @@
 import type {
   CardResource,
-  NumberPoolMemberResource
+  NumberPoolMemberResource,
+  PhoneNumberResource
 } from '../types/admin-resources'
 
 export const E164_PATTERN = /^\+[1-9][0-9]{1,14}$/
@@ -13,6 +14,28 @@ export function e164Error(value: string): string {
   const normalized = String(value || '').trim()
   if (!normalized) return '请填写 E.164 号码'
   return E164_PATTERN.test(normalized) ? '' : '号码必须使用 E.164 格式，例如 +14155550100'
+}
+
+export function selectDeviceNumberSources(cards: CardResource[], numbers: PhoneNumberResource[]): CardResource[] {
+  const boundProfileByNumber = new Map(numbers.map(number => [number.e164, number.subscription_profile_id]))
+  const selected = new Map<string, { card: CardResource; priority: number }>()
+
+  for (const card of cards) {
+    if (!card.device_id || !card.active_profile_id) continue
+    const number = card.detected_number || ''
+    const hasNumber = !e164Error(number)
+    if (!hasNumber && card.status === 'offline') continue
+
+    const iccid = card.iccid?.replace(/[\s:-]/g, '').replace(/f+$/i, '').toUpperCase()
+    const key = JSON.stringify([card.device_id, iccid ? 'iccid' : 'profile', iccid || card.active_profile_id])
+    // Keep the existing number binding when the same SIM is visible through two catalog records.
+    const bound = hasNumber && boundProfileByNumber.get(number) === card.active_profile_id
+    const priority = (bound ? 4 : 0) + (hasNumber ? 2 : 0) + (card.eid ? 1 : 0)
+    const previous = selected.get(key)
+    if (!previous || priority > previous.priority) selected.set(key, { card, priority })
+  }
+
+  return [...selected.values()].map(({ card }) => card)
 }
 
 export function usernameError(value: string): string {

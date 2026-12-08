@@ -84,6 +84,9 @@ export type PhoneCall = {
   recording_error?: string
   read_only: boolean
   held?: boolean
+  shared_guest?: boolean
+  shared_joined?: boolean
+  shared_incoming?: boolean
   user_id?: string
   pool_id?: string
   pool_name?: string
@@ -205,8 +208,8 @@ export const phoneService = {
     }, { headers: leaseHeaders(lease) })).data
   },
 
-  async answer(callId: string, mediaId: string, lease: string) {
-    return (await api.post<PhoneCall>(`/phone/calls/${encodeURIComponent(callId)}/answer`, {
+  async answer(callId: string, mediaId: string, lease: string, join = false) {
+    return (await api.post<PhoneCall>(`/phone/calls/${encodeURIComponent(callId)}/${join ? 'join' : 'answer'}`, {
       media_id: mediaId
     }, { headers: leaseHeaders(lease) })).data
   },

@@ -72,6 +72,7 @@ type Line struct {
 	PoolID         string `gorm:"index" json:"pool_id"`
 	Number         string `json:"number"`
 	Label          string `json:"label,omitempty"`
+	OutboundOnly   bool   `gorm:"not null;default:false" json:"outbound_only"`
 }
 
 func (Line) TableName() string { return "billing_lines" }
@@ -102,12 +103,13 @@ type CallCharge struct {
 func (CallCharge) TableName() string { return "billing_call_charges" }
 
 type Assignment struct {
-	PlanID   string   `json:"plan_id"`
-	Name     string   `json:"name"`
-	Pricing  *Pricing `json:"pricing,omitempty"`
-	StartsOn string   `json:"starts_on"`
-	EndsOn   string   `json:"ends_on,omitempty"` // Exclusive in Asia/Shanghai.
-	Lines    []Line   `json:"lines"`
+	PlanID            string   `json:"plan_id"`
+	Name              string   `json:"name"`
+	Pricing           *Pricing `json:"pricing,omitempty"`
+	StartsOn          string   `json:"starts_on"`
+	EndsOn            string   `json:"ends_on,omitempty"` // Exclusive in Asia/Shanghai.
+	Lines             []Line   `json:"lines"`
+	IncomingNumberIDs []string `json:"incoming_number_ids"`
 }
 
 type Access struct {

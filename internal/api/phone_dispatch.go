@@ -31,6 +31,7 @@ type dispatchCallRequest struct {
 	MediaID           string `json:"media_id"`
 	DestinationRegion string `json:"destination_region"`
 	CallTaskItemID    string `json:"call_task_item_id"`
+	CallTaskSequence  bool   `json:"call_task_sequence"`
 }
 
 type dispatchAttemptError struct {
@@ -58,6 +59,10 @@ func (s *Server) handlePhoneDispatchStatus(c *gin.Context) {
 	}
 	admin := principal.Role == identity.RoleAdmin
 	if !admin && !s.requireBilling(c) {
+		return
+	}
+	if err := s.reconcileLiveNumberLocations(c.Request.Context()); err != nil {
+		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
 		return
 	}
 	access, pools, err := s.memberPoolViews(c.Request.Context(), principal.UserID)
@@ -139,15 +144,23 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	if request.CallTaskSequence && request.CallTaskItemID == "" {
+		respondCallTaskError(c, calltasks.ErrInvalid)
+		return
+	}
 	if request.CallTaskItemID != "" {
 		if db.DB == nil {
 			respondCallTaskError(c, gorm.ErrInvalidDB)
 			return
 		}
-		if err := calltasks.CheckDial(ctx, db.DB, principal.UserID, request.CallTaskItemID, request.Callee); err != nil {
+		if err := calltasks.CheckDial(ctx, db.DB, principal.UserID, request.CallTaskItemID, request.Callee, request.CallTaskSequence); err != nil {
 			respondCallTaskError(c, err)
 			return
 		}
+	}
+	if err := s.reconcileLiveNumberLocations(ctx); err != nil {
+		writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
+		return
 	}
 	automatic := !admin && request.NumberID == ""
 	var poolViews []resourcecatalog.NumberPoolView
@@ -328,8 +341,8 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			Owner: principal.UserID, DeviceID: lease.DeviceID, Callee: request.Callee, DialDestination: destination,
 			MediaID: request.MediaID, Lease: phoneLease(c), PoolID: lease.PoolID,
 			CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
-			SourceNumber: member.Number.E164, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
-			CallTaskItemID: request.CallTaskItemID,
+			SourceNumber: member.Number.E164, ExpectedICCID: member.Profile.ICCID, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
+			CallTaskItemID: request.CallTaskItemID, CallTaskSequence: request.CallTaskSequence,
 		})
 		if dialErr != nil && strings.TrimSpace(call.CallID) == "" {
 			if !admin {
@@ -423,34 +436,33 @@ func (s *Server) buildDispatchCandidates(ctx context.Context, rankByUsage bool, 
 			if member.Profile == nil || member.Card == nil {
 				continue
 			}
-			if learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI) != member.Number.E164 || member.Number.E164 == "" {
-				continue
-			}
 			deviceID := strings.TrimSpace(member.Card.LastDeviceID)
-			worker := s.pool.GetWorker(deviceID)
-			current := worker != nil && sameICCID(worker.CurrentICCID(), member.Profile.ICCID)
-			state, hasState := s.pool.GetVoWiFiRuntimeState(deviceID)
-			voiceReady := state.IMSReady
-			if s.pool.IsNativeVoLTE(deviceID) || s.pool.IsModemVoice(deviceID) {
-				voiceReady = true
+			route, exists := s.routingDevice(ctx, deviceID)
+			remote := s.NetworkTerminalDevice(deviceID)
+			current := exists && sameICCID(route.ICCID, member.Profile.ICCID)
+			detected := learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI)
+			if remote {
+				detected = route.ProfileNumbers[db.CanonicalICCID(member.Profile.ICCID)]
+				if current {
+					detected = route.Number
+				}
+			}
+			if detected != member.Number.E164 || member.Number.E164 == "" {
+				continue
 			}
 			status := strings.ToLower(strings.TrimSpace(member.Number.Status))
 			enabled := pool.Enabled && member.Enabled && status != "disabled" && status != "suspended"
 			if !current && member.Card.Type != resourcecatalog.CardContainerTypeEUICC {
 				enabled = false
 			}
-			busy := busyDevices[deviceID]
-			if !busy && s.voiceGW != nil && s.voiceGW.ActiveCall(deviceID) != nil {
-				busy = true
-			}
+			busy := busyDevices[deviceID] || route.Busy
 			result = append(result, dispatch.Candidate{
 				PoolID: pool.ID, DeviceID: deviceID, CardID: member.Card.ID,
 				ProfileID: member.Profile.ID, NumberID: member.Number.ID, Priority: member.Priority,
-				Online: worker != nil && worker.GetCachedHealthy(), Enabled: enabled,
-				Faulted: hasState && !voiceReady && strings.TrimSpace(state.LastError) != "" && (state.IMSState == "failed" || state.SessionState == "error"),
-				Busy:    busy, Switching: s.pool.IsESIMSwitching(deviceID),
-				Registering:   hasState && !voiceReady && (state.IMSState == "registering" || state.Phase == "registering"),
-				AlreadyActive: current, IMSReady: voiceReady, DailyUseCount: usage[member.Card.ID],
+				Online: exists && route.Online && route.VoiceBridge, Enabled: enabled,
+				Faulted: route.Faulted, Busy: busy, Switching: route.Switching,
+				Registering: route.Registering, AlreadyActive: current, IMSReady: route.VoiceReady,
+				DailyUseCount: usage[member.Card.ID],
 				LastUsedAt:    lastUsed[member.Number.ID],
 				VerifyCatalog: true,
 			})
@@ -463,11 +475,11 @@ func (s *Server) prepareDispatchLease(parent context.Context, lease dispatch.Res
 	ctx, cancel := context.WithTimeout(parent, dispatchPreparationTimeout)
 	defer cancel()
 	preparedLease = lease
-	worker := s.pool.GetWorker(lease.DeviceID)
-	if worker == nil || member.Profile == nil {
+	route, exists := s.routingDevice(ctx, lease.DeviceID)
+	if !exists || !route.VoiceBridge || member.Profile == nil {
 		return lease, dispatchAttemptError{code: "no_resource", err: errors.New("线路设备已离线")}
 	}
-	current := sameICCID(worker.CurrentICCID(), member.Profile.ICCID)
+	current := sameICCID(route.ICCID, member.Profile.ICCID)
 	originalICCID := ""
 	switched := false
 	defer func() {
@@ -480,7 +492,7 @@ func (s *Server) prepareDispatchLease(parent context.Context, lease dispatch.Res
 	}()
 	var err error
 	if !current {
-		originalICCID = strings.TrimSpace(worker.CurrentICCID())
+		originalICCID = strings.TrimSpace(route.ICCID)
 		lease, err = s.dispatcher.Transition(ctx, lease.ID, lease.Version, dispatch.LeaseSwitching)
 		if err != nil {
 			return lease, dispatchAttemptError{code: "profile_switch_failed", err: err}
@@ -521,6 +533,9 @@ func (s *Server) switchDispatchProfileAndWait(ctx context.Context, deviceID, icc
 	if s != nil && s.dispatchProfileSwitch != nil {
 		return s.dispatchProfileSwitch(ctx, deviceID, iccid, aid)
 	}
+	if s.NetworkTerminalDevice(deviceID) {
+		return s.terminalVoicePreparation(ctx, deviceID, terminalVoiceSwitch, iccid, aid)
+	}
 	return s.pool.SwitchESIMProfileAndWait(ctx, deviceID, iccid, aid)
 }
 
@@ -537,6 +552,9 @@ func (s *Server) ensureCallRegistrationReady(ctx context.Context, deviceID strin
 	}
 	if s == nil || s.pool == nil {
 		return errors.New("device pool is unavailable")
+	}
+	if s.NetworkTerminalDevice(deviceID) {
+		return s.terminalVoicePreparation(ctx, deviceID, terminalVoiceReady, "", "")
 	}
 	if err := s.pool.PrepareCellularCall(ctx, deviceID); err != nil {
 		return err
@@ -562,6 +580,9 @@ func (s *Server) restoreDispatchProfile(deviceID, iccid string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	if s.NetworkTerminalDevice(deviceID) {
+		return s.terminalVoicePreparation(ctx, deviceID, terminalVoiceRestore, iccid, "")
+	}
 	if err := s.pool.SwitchESIMProfileAndWait(ctx, deviceID, iccid, ""); err != nil {
 		return err
 	}

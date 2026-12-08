@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ElButton } from 'element-plus/es/components/button/index.mjs'
+import { ElDialog } from 'element-plus/es/components/dialog/index.mjs'
+import { ElInput } from 'element-plus/es/components/input/index.mjs'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { useAuthStore } from '../stores/auth'
 import { useRoute, useRouter } from 'vue-router'
 import { Person24Regular, LockClosed24Regular, ArrowRight24Regular } from '@vicons/fluent'
 import { systemService } from '../services/system'
 import { t } from '../i18n'
+import { isChunkLoadLikeError } from '../utils/chunkLoadError'
+import { postLoginDestination } from '../utils/loginNavigation'
 import type { PasswordCredentialStatus } from '../types/credentials'
 
 const auth = useAuthStore()
@@ -12,6 +18,8 @@ const router = useRouter()
 const route = useRoute()
 const form = ref({ username: '', password: '' })
 const loading = ref(false)
+const navigating = ref(false)
+const navigationError = ref('')
 const passwordChangeOpen = ref(false)
 const changingPassword = ref(false)
 const passwordChangeError = ref('')
@@ -19,30 +27,35 @@ const newPasswordInput = ref<{ focus: () => void } | null>(null)
 const passwordChangeForm = ref({ old_password: '', new_password: '', confirm_password: '' })
 
 async function handleLogin() {
-  const { ElMessage } = await import('element-plus')
+  if (loading.value || navigating.value || passwordChangeOpen.value) return
+  if (auth.isAuthenticated && navigationError.value) {
+    await completeLogin(t('login.welcome'))
+    return
+  }
   if (!form.value.username || !form.value.password) {
     ElMessage.warning(t('login.needCredentials'))
     return
   }
 
+  navigationError.value = ''
   loading.value = true
-  const result = await auth.login(form.value.username, form.value.password)
-  loading.value = false
-  if (!result.ok) {
-    ElMessage.error(t('login.failed'))
-    return
+  try {
+    const result = await auth.login(form.value.username, form.value.password)
+    if (!result.ok) {
+      ElMessage.error(t('login.failed'))
+      return
+    }
+    if (await startPasswordRemediation(result.credential)) return
+    await completeLogin(t('login.welcome'))
+  } finally {
+    loading.value = false
   }
-
-  if (await startPasswordRemediation(result.credential)) {
-    return
-  }
-  await completeLogin(t('login.welcome'))
 }
 
 async function startPasswordRemediation(status: PasswordCredentialStatus): Promise<boolean> {
   if (!status.change_required) return false
-  const { ElMessageBox } = await import('element-plus')
   if (status.management === 'environment') {
+    const { ElMessageBox } = await import('element-plus/es/components/message-box/index.mjs')
     const variable = status.environment_variable || 'PROXY_WEB_PASSWORD'
     await ElMessageBox.alert(
       t('login.weakPasswordEnv', { variable }),
@@ -88,35 +101,40 @@ function validatePasswordChange(): string {
 }
 
 async function completeLogin(message: string) {
-  const { ElMessage } = await import('element-plus')
+  if (navigating.value) return
+  navigating.value = true
+  navigationError.value = ''
   passwordChangeOpen.value = false
   passwordChangeForm.value = { old_password: '', new_password: '', confirm_password: '' }
   passwordChangeError.value = ''
   form.value.password = ''
-  ElMessage.success(message)
-  await redirectAfterLogin()
-}
 
-async function redirectAfterLogin() {
-  const queryRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-  let redirect = queryRedirect
-  if (!redirect) {
-    try {
-      redirect = sessionStorage.getItem('post_login_redirect') || ''
-    } catch {
-      // Storage can be unavailable in hardened browser contexts.
-    }
+  let requested = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+  try {
+    requested ||= sessionStorage.getItem('post_login_redirect') || ''
+    sessionStorage.removeItem('post_login_redirect')
+  } catch {
+    // The route's redirect still works in browsers without session storage.
   }
-  if (redirect) {
-    try {
-      sessionStorage.removeItem('post_login_redirect')
-    } catch {
-      // Storage can be unavailable in hardened browser contexts.
+  const destination = postLoginDestination(router, auth.user, requested)
+  try {
+    await router.replace(destination)
+    if (auth.isAuthenticated && router.currentRoute.value.meta.requiresAuth) {
+      ElMessage.success(message)
+      return
     }
-    await router.push(redirect)
-    return
+  } catch (error) {
+    if (auth.isAuthenticated && isChunkLoadLikeError(error)) {
+      // A stale or failed dynamic import stays rejected in the current
+      // document. Enter the workspace with the existing session on reload.
+      window.history.replaceState(window.history.state, '', router.resolve(destination).href)
+      window.location.reload()
+      return
+    }
+  } finally {
+    navigating.value = false
   }
-  await router.push('/')
+  navigationError.value = auth.isAuthenticated ? t('login.navigationFailed') : t('login.failed')
 }
 </script>
 
@@ -198,10 +216,11 @@ async function redirectAfterLogin() {
             />
           </div>
 
-          <button type="submit" :disabled="loading">
-            <span v-if="loading" class="login-spinner" aria-hidden="true" />
-            <span>{{ loading ? t('login.verifying') : t('login.submit') }}</span>
-            <ArrowRight24Regular v-if="!loading" aria-hidden="true" />
+          <p v-if="navigationError" class="password-change-error" role="alert">{{ navigationError }}</p>
+          <button type="submit" :disabled="loading || navigating">
+            <span v-if="loading || navigating" class="login-spinner" aria-hidden="true" />
+            <span>{{ loading || navigating ? t('login.verifying') : auth.isAuthenticated && navigationError ? t('login.enterWorkspace') : t('login.submit') }}</span>
+            <ArrowRight24Regular v-if="!loading && !navigating" aria-hidden="true" />
           </button>
         </form>
 

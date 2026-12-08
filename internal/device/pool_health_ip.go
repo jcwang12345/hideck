@@ -120,6 +120,10 @@ func (p *Pool) runHealthCheckTick() bool {
 	for _, w := range workers {
 		p.refreshIPs(w, false)
 		w.cleanupFragmentCache(30 * time.Minute)
+		if w.usbDeviceNumber != "" && usbDeviceNumber(w.Config.USBPath) != w.usbDeviceNumber {
+			needRescan = true
+			continue
+		}
 		healthy, healthErr := w.ProbeDeviceHealth()
 		w.setCachedHealthy(healthy)
 		if healthy {
@@ -341,6 +345,7 @@ func (p *Pool) healthCheckLoop() {
 						}
 						_ = worker.RefreshRuntime(nil, "health_sync")
 						p.PersistRuntimeState(worker)
+						p.reconcilePolledSIM(worker)
 						close(done)
 					}()
 

@@ -3,8 +3,10 @@ import type { DeviceLifecyclePhase, DeviceMgmtListItem, DeviceOverviewItem } fro
 
 type DeviceLike = Pick<
   DeviceMgmtListItem | DeviceOverviewItem,
-  'running' | 'healthy' | 'control_online' | 'lifecycle_phase' | 'modem'
+  'running' | 'healthy' | 'control_online' | 'lifecycle_phase' | 'modem' | 'physical_present'
 >
+
+export type DeviceStatusFilter = 'present' | 'all' | 'online' | 'offline' | 'missing'
 
 export function isRecoveryPhase(phase?: DeviceLifecyclePhase) {
   return phase === 'rebooting' ||
@@ -13,6 +15,10 @@ export function isRecoveryPhase(phase?: DeviceLifecyclePhase) {
     phase === 'qmi_starting' ||
     phase === 'recovering' ||
     phase === 'evicting'
+}
+
+export function isDeviceMissing(device: Pick<DeviceLike, 'running' | 'physical_present' | 'lifecycle_phase'> | null | undefined) {
+  return device?.physical_present === false && !device.running && !isRecoveryPhase(device.lifecycle_phase)
 }
 
 export function isControlOnline(device: DeviceLike | null | undefined) {
@@ -53,6 +59,9 @@ export function lifecycleStatusLabel(phase?: DeviceLifecyclePhase) {
 
 export function primaryLifecycleStatus(device: DeviceLike | null | undefined) {
   const phase = device?.lifecycle_phase
+  if (isDeviceMissing(device)) {
+    return { label: t('devices.missing'), tag: 'danger' as const, tone: 'danger' as const, animated: false }
+  }
   if (isRecoveryPhase(phase)) {
     return { label: lifecycleStatusLabel(phase) || t('lifecycle.recoveringShort'), tag: 'warning' as const, tone: 'warning' as const, animated: true }
   }

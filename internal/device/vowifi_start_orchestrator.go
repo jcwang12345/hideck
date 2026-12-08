@@ -9,14 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iniwex5/vowifi-go/engine/ipsec"
 	"github.com/iniwex5/vowifi-go/engine/swu"
 	"github.com/iniwex5/vowifi-go/runtimehost"
 	"github.com/iniwex5/vowifi-go/runtimehost/carrier"
 	"github.com/iniwex5/vowifi-go/runtimehost/identity"
 	"github.com/yibaiba/hideck/internal/backend"
 	"github.com/yibaiba/hideck/internal/db"
-	"github.com/yibaiba/hideck/internal/netprobe"
 	innersim "github.com/yibaiba/hideck/internal/sim"
 	"github.com/yibaiba/hideck/internal/upstreamproxy"
 	"github.com/yibaiba/hideck/internal/vowifihost"
@@ -315,17 +313,13 @@ func (p *Pool) prepareVoWiFiStartContext(ctx context.Context, deviceID, traceID,
 		"aka_app_preference", prepared.IMSIdentity.AKAAppPreference,
 		"applied", prepared.IMSIdentity.Applied)
 
-	proxy, errProxy := resolveVoWiFiCountryProxy(voWiFiProxyResolveRequest{
-		Ctx:      p.Context(),
-		HomeMCC:  startProfile.MCC,
-		TraceID:  traceID,
-		DeviceID: deviceID,
-		ICCID:    w.CurrentICCID(),
+	proxies, err := resolveRequiredVoiceProxies(voWiFiProxyResolveRequest{
+		Ctx: ctx, HomeMCC: startProfile.MCC, TraceID: traceID, DeviceID: deviceID, ICCID: w.CurrentICCID(),
 	})
-	if errProxy != nil {
-		return startCtx, errProxy
+	if err != nil {
+		return startCtx, err
 	}
-	startCtx.Proxy = proxy
+	startCtx.ProxyCandidates = proxies
 
 	if nc := w.NetworkController(); nc != nil {
 		logger.Info("VoWiFi 启用中，停止网络功能", "trace_id", traceID, "device", deviceID)
@@ -345,8 +339,7 @@ func (p *Pool) prepareVoWiFiStartContext(ctx context.Context, deviceID, traceID,
 
 // prepareCellularStartContext prepares the VoWiFi start context for cellular
 // mode: keeps radio on, keeps data connected (always) or defers (on_demand),
-// suppresses native IMS via QMI, and sets a TunnelFactory that binds the SWu
-// tunnel socket to the cellular interface via SO_BINDTODEVICE.
+// suppresses native IMS via QMI, and uses the same proxy policy as WiFi mode.
 func (p *Pool) prepareCellularStartContext(
 	ctx context.Context,
 	startCtx voWiFiStartContext,
@@ -375,19 +368,6 @@ func (p *Pool) prepareCellularStartContext(
 		} else {
 			logger.Info("蜂窝模式已抑制原生 IMS", "trace_id", traceID, "device", deviceID)
 		}
-	}
-
-	ifaceName := strings.TrimSpace(w.Config.Interface)
-	hasInternet := false
-	if ifaceName != "" {
-		probeCtx, cancel := context.WithTimeout(p.Context(), 3*time.Second)
-		hasInternet = netprobe.HasDirectIPConnectivity(probeCtx, ifaceName, 3*time.Second)
-		cancel()
-	}
-	if hasInternet {
-		logger.Info("蜂窝模式外网探测成功，SWu 绑定蜂窝接口", "trace_id", traceID, "device", deviceID, "interface", ifaceName)
-	} else {
-		logger.Warn("蜂窝模式外网探测失败", "trace_id", traceID, "device", deviceID, "interface", ifaceName)
 	}
 
 	// Reuse the common identity/modem preparation from the WiFi calling path.
@@ -444,72 +424,24 @@ func (p *Pool) prepareCellularStartContext(
 	}
 	startCtx.SIM = runtimehost.NewReaderSIMAdapter(akaProvider)
 
-	countryProxy, errProxy := resolveCellularIMSCountryProxy(hasInternet, ifaceName, voWiFiProxyResolveRequest{
-		Ctx:      p.Context(),
-		HomeMCC:  startProfile.MCC,
-		TraceID:  traceID,
-		DeviceID: deviceID,
-		ICCID:    w.CurrentICCID(),
+	proxies, err := resolveRequiredVoiceProxies(voWiFiProxyResolveRequest{
+		Ctx: ctx, HomeMCC: startProfile.MCC, TraceID: traceID, DeviceID: deviceID, ICCID: w.CurrentICCID(),
 	})
-	if errProxy != nil {
-		return startCtx, errProxy
+	if err != nil {
+		return startCtx, err
 	}
-	transport, errTransport := selectCellularIMSTransport(hasInternet, ifaceName, countryProxy)
-	if errTransport != nil {
-		return startCtx, errTransport
-	}
-	if transport.ViaProxy {
-		startCtx.Proxy = transport.Proxy
-		startCtx.TunnelFactory = nil
-		logger.Warn("蜂窝数据无外网，改走国家前置代理建立 IMS",
-			"trace_id", traceID,
-			"device", deviceID,
-			"interface", ifaceName,
-			"proxy_id", transport.Proxy.ID,
-			"proxy_addr", transport.Proxy.Addr)
-		if w.Config.DataStrategy != "always" {
-			if nc := w.NetworkController(); nc != nil && nc.IsConnected() {
-				if err := w.StopNetwork(); err != nil {
-					logger.Warn("蜂窝 on_demand 回退代理后关闭数据失败", "trace_id", traceID, "device", deviceID, "err", err)
-				} else {
-					logger.Info("蜂窝 on_demand 已关闭无外网数据连接", "trace_id", traceID, "device", deviceID)
-				}
-			}
-		}
-	} else if transport.BindInterface != "" {
-		startCtx.Proxy = nil
-		startCtx.TunnelFactory = buildCellularTunnelFactory(deviceID, transport.BindInterface)
-		logger.Info("蜂窝模式隧道绑定接口", "trace_id", traceID, "device", deviceID, "interface", transport.BindInterface)
-	} else {
-		startCtx.Proxy = countryProxy
-	}
+	startCtx.ProxyCandidates = proxies
 	startCtx.NetworkMode = modemIface.GetNetworkMode()
 	startCtx.StartupState = newVoWiFiSIMReadyStartupState(deviceID, swu.DataplaneModeUserspace, startCtx.NetworkMode, time.Now())
 	return startCtx, nil
 }
 
-// buildCellularTunnelFactory returns a TunnelFactory that wraps the default
-// SWu tunnel adapter after injecting a TransportFactory that binds the UDP
-// socket to a specific network interface (SO_BINDTODEVICE).
 func isQMIServiceUnsupported(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not supported")
-}
-
-func buildCellularTunnelFactory(deviceID, interfaceName string) runtimehost.TunnelFactory {
-	return func(cfg *swu.Config) (runtimehost.Tunnel, error) {
-		if cfg.TransportFactory == nil {
-			cfg.TransportFactory = func(local, remote string) (ipsec.Transport, error) {
-				return ipsec.NewSocketManagerWithOptions(deviceID, local, remote, "", ipsec.SocketOptions{
-					BindToDevice: interfaceName,
-				})
-			}
-		}
-		return runtimehost.NewDefaultTunnel(deviceID, cfg)
-	}
 }
 
 func enterVoWiFiRFOff(ctx context.Context, w *Worker, traceID string) error {
@@ -636,13 +568,6 @@ func resolveVoWiFiCountryProxy(req voWiFiProxyResolveRequest) (*runtimehost.Prox
 		"proxy_pick_tier", pick.Tier,
 		"skipped_proxies", formatCountryPoolSkips(pick.Skipped))
 	return proxyConfigFromDB(pick.Proxy), nil
-}
-
-func resolveCellularIMSCountryProxy(hasInternet bool, iface string, req voWiFiProxyResolveRequest) (*runtimehost.ProxyConfig, error) {
-	if cellularIMSUsesBoundInterface(hasInternet, iface) {
-		return nil, nil
-	}
-	return resolveVoWiFiCountryProxy(req)
 }
 
 func resolveCardVoWiFiUpstreamProxy(iccid, traceID, deviceID string) (*runtimehost.ProxyConfig, bool, error) {
@@ -889,7 +814,7 @@ func formatCountryPoolSkips(skips []countryPoolSkip) []string {
 	return out
 }
 
-func (p *Pool) beforeVoWiFiStart(deviceID string, modemIface runtimehost.Modem, proxyCfg *runtimehost.ProxyConfig) func(context.Context, runtimehost.SessionConfig) error {
+func (p *Pool) beforeVoWiFiStart(deviceID string, modemIface runtimehost.Modem, defaultProxy *runtimehost.ProxyConfig) func(context.Context, runtimehost.SessionConfig) error {
 	epoch := p.voWiFiHost().CurrentEpoch(deviceID)
 	record := func(state runtimehost.State) {
 		p.voWiFiHost().RecordStartupStateForEpoch(deviceID, epoch, state)
@@ -901,6 +826,10 @@ func (p *Pool) beforeVoWiFiStart(deviceID string, modemIface runtimehost.Modem, 
 		startupState := newVoWiFiSIMReadyStartupState(deviceID, cfg.DataplaneMode, modemIface.GetNetworkMode(), time.Now())
 		startupState.RegStatus, startupState.RegStatusText = modemIface.GetRegStatus()
 		record(startupState)
+		proxyCfg := cfg.Proxy
+		if proxyCfg == nil {
+			proxyCfg = defaultProxy
+		}
 		if proxyCfg != nil && proxyCfg.Enabled && strings.TrimSpace(proxyCfg.Addr) != "" {
 			probeRes, probeErr := upstreamproxy.ProbeSOCKS5(startCtx, upstreamproxy.ProbeConfig{
 				ProxyAddr: proxyCfg.Addr,
@@ -925,7 +854,7 @@ func (p *Pool) beforeVoWiFiStart(deviceID string, modemIface runtimehost.Modem, 
 				startupState.LastError = probeErr.Error()
 				startupState.LastReason = probeRes.FailureSummary()
 				record(startupState)
-				return fmt.Errorf("前置代理自检失败: %w", probeErr)
+				return fmt.Errorf("%w: 前置代理自检失败: %w", runtimehost.ErrProxyUnavailable, probeErr)
 			}
 		}
 		return nil

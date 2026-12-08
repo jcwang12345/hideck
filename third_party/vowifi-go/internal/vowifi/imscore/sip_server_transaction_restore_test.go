@@ -196,7 +196,7 @@ func TestCancelNotifiesMatchingInviteTransaction(t *testing.T) {
 	}
 }
 
-func TestAcceptedInviteUsesLegacyAPIAndOnlyReplaysOnRequest(t *testing.T) {
+func TestAcceptedInviteRetransmitsUntilDialogACK(t *testing.T) {
 	service := newServerTransactionTestService(t)
 	var invite InboundVoiceRequest
 	handler := &serverTransactionVoiceHandler{handle: func(request InboundVoiceRequest) (InboundVoiceResult, error) {
@@ -207,12 +207,14 @@ func TestAcceptedInviteUsesLegacyAPIAndOnlyReplaysOnRequest(t *testing.T) {
 	}}
 	service.SetVoiceRequestHandler(handler)
 	recorder := &serverResponseRecorder{}
-	raw := serverTestRequest("INVITE", "answer-call", "answer-branch")
+	// Even when the local hop is TCP, a downstream hop can lose a 2xx.
+	raw := strings.Replace(serverTestRequest("INVITE", "answer-call", "answer-branch"), "SIP/2.0/UDP", "SIP/2.0/TCP", 1)
 	if err := service.dispatchInboundSIP(raw, recorder.reply); err != nil {
 		t.Fatal(err)
 	}
 	request := mustServerTestRequest(t, raw)
 	response := buildInboundResponseFromRequest(request, 200, "OK", nil, nil)
+	response.To().Params.Add("tag", "local-answer-tag")
 	var contactURI sip.Uri
 	if err := sip.ParseUri("sip:user@192.0.2.10:5060", &contactURI); err != nil {
 		t.Fatal(err)
@@ -230,24 +232,74 @@ func TestAcceptedInviteUsesLegacyAPIAndOnlyReplaysOnRequest(t *testing.T) {
 	if dialog.DialogID() != wantDialogID {
 		t.Fatalf("dialog ID=%q", dialog.DialogID())
 	}
-	waitForServerCondition(t, func() bool { return len(recorder.snapshot()) == 1 })
-	time.Sleep(3 * service.serverTimers.t1)
-	if len(recorder.snapshot()) != 1 {
-		t.Fatal("2xx response was retransmitted without a duplicate INVITE")
+	waitForServerCondition(t, func() bool { return len(recorder.snapshot()) >= 2 })
+	if responses := recorder.snapshot(); responses[0] != responses[1] {
+		t.Fatal("2xx retransmission changed the SIP response")
+	}
+	ack := serverTestRequest("ACK", "answer-call", "different-ack-branch")
+	ack = strings.Replace(ack, "To: <sip:user@ims.example>", "To: <sip:user@ims.example>;tag=local-answer-tag", 1)
+	if err := service.dispatchInboundSIP(ack, recorder.reply); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-dialog.(*imscoreDialogHandle).confirmedCh:
+	default:
+		t.Fatal("ACK with matching dialog tags and CSeq did not confirm the INVITE")
+	}
+	time.Sleep(service.serverTimers.t2)
+	beforeDuplicate := len(recorder.snapshot())
+	time.Sleep(2 * service.serverTimers.t2)
+	if len(recorder.snapshot()) != beforeDuplicate {
+		t.Fatal("2xx kept retransmitting after the matching ACK")
 	}
 	if err := service.dispatchInboundSIP(raw, recorder.reply); err != nil {
 		t.Fatal(err)
 	}
-	if len(recorder.snapshot()) != 2 || len(handler.snapshot()) != 1 {
-		t.Fatalf("duplicate INVITE responses=%d handler calls=%d", len(recorder.snapshot()), len(handler.snapshot()))
+	if len(recorder.snapshot()) != beforeDuplicate+1 {
+		t.Fatal("accepted INVITE transaction stopped replaying duplicate requests")
 	}
-	ack := serverTestRequest("ACK", "answer-call", "answer-branch")
-	if err := service.dispatchInboundSIP(ack, recorder.reply); err != nil {
+	if requests := handler.snapshot(); len(requests) != 2 || requests[1].Method != "ACK" {
+		t.Fatalf("2xx ACK was not routed to voice handler: %+v", requests)
+	}
+}
+
+func TestAcceptedInviteCanMatchACKBeforeAnswerWriteReturns(t *testing.T) {
+	service := newServerTransactionTestService(t)
+	var invite InboundVoiceRequest
+	handler := &serverTransactionVoiceHandler{handle: func(request InboundVoiceRequest) (InboundVoiceResult, error) {
+		if request.Method == "INVITE" {
+			invite = request
+		}
+		return InboundVoiceResult{Handled: true}, nil
+	}}
+	service.SetVoiceRequestHandler(handler)
+	raw := serverTestRequest("INVITE", "quick-ack", "quick-branch")
+	ack := serverTestRequest("ACK", "quick-ack", "quick-ack-branch")
+	ack = strings.Replace(ack, "To: <sip:user@ims.example>", "To: <sip:user@ims.example>;tag=quick-tag", 1)
+	if err := service.dispatchInboundSIP(raw, func(wire string) error {
+		if strings.HasPrefix(wire, "SIP/2.0 200") {
+			return service.dispatchInboundSIP(ack, func(string) error { return nil })
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	requests := handler.snapshot()
-	if len(requests) != 2 || requests[1].Method != "ACK" {
-		t.Fatalf("2xx ACK was not routed to voice handler: %+v", requests)
+	response := buildInboundResponseFromRequest(mustServerTestRequest(t, raw), 200, "OK", nil, nil)
+	response.To().Params.Add("tag", "quick-tag")
+	var contact sip.Uri
+	if err := sip.ParseUri("sip:user@192.0.2.10:5060", &contact); err != nil {
+		t.Fatal(err)
+	}
+	dialog, err := service.AnswerServerInvite(t.Context(), service.DeviceID(), invite.ServerInvite, imsendpoint.ServerInviteAnswerOptions{
+		Response: response, Contact: &sip.ContactHeader{Address: contact},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-dialog.(*imscoreDialogHandle).confirmedCh:
+	default:
+		t.Fatal("ACK received while writing 200 OK was lost")
 	}
 }
 

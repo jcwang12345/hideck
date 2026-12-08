@@ -35,7 +35,7 @@ type httpDoer interface {
 // change the DNS/UDP result used by the existing ePDG recovery selection.
 func ProbeDiagnostics(ctx context.Context, cfg ProbeConfig) (ProbeResult, error) {
 	egressDone := make(chan EgressProbe, 1)
-	go func() { egressDone <- probeSOCKS5Egress(ctx, cfg) }()
+	go func() { egressDone <- ProbeSOCKS5Egress(ctx, cfg) }()
 	result, err := ProbeSOCKS5(ctx, cfg)
 	egress := <-egressDone
 	result.Egress = &egress
@@ -44,7 +44,7 @@ func ProbeDiagnostics(ctx context.Context, cfg ProbeConfig) (ProbeResult, error)
 
 // The client is constructed at this network boundary. No environment proxy or
 // direct fallback is allowed, including when SOCKS5 authentication fails.
-func probeSOCKS5Egress(ctx context.Context, cfg ProbeConfig) EgressProbe {
+func ProbeSOCKS5Egress(ctx context.Context, cfg ProbeConfig) EgressProbe {
 	transport, err := egressTransport(cfg)
 	if err != nil {
 		return failedEgress(err)

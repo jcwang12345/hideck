@@ -562,6 +562,18 @@ func (m *Manager) GetSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
 	})
 }
 
+// GetLiveSIMStatus prefers the UIM card status for physical hotplug checks.
+// Older modems may only expose the status through DMS.
+func (m *Manager) GetLiveSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
+	status, err := withUIMRecoveryValue(m, "GetLiveSIMStatus", func(uim *qmi.UIMService) (qmi.SIMStatus, error) {
+		return uim.GetCardStatus(ctx)
+	})
+	if err == nil {
+		return status, nil
+	}
+	return m.GetSIMStatus(ctx)
+}
+
 // GetServingSystem 获取当前网络服务系统信息
 func (m *Manager) GetServingSystem(ctx context.Context) (*qmi.ServingSystem, error) {
 	return withNASRecoveryValue(m, "GetServingSystem", func(nas *qmi.NASService) (*qmi.ServingSystem, error) {

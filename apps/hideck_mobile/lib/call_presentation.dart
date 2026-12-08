@@ -31,6 +31,7 @@ String callResultLabel(PhoneCall call) {
   if (call.isActive) return callStatus(call.status);
 
   final reason = call.endReason.trim().toLowerCase();
+  if (call.answeredAt == null && call.outcomeKind == 'no_answer') return '无人接听';
   if (reason == 'local_hangup') return '已挂断';
   if (call.answeredAt != null && call.status == 'failed') return '通话中断';
   if (call.status == 'missed') return '未接听';

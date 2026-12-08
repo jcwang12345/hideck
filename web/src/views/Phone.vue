@@ -92,8 +92,8 @@ const callEnding = computed(() => call.value ? phone.isCallEnding(call.value.cal
 const connected = computed(() => call.value?.status === 'connected')
 const modemCall = computed(() => call.value?.call_id.startsWith('modemvoice-') === true)
 const incoming = computed(() => call.value?.direction === 'inbound'
-  && (call.value.status === 'ringing' || call.value.status === 'waiting')
-  && !call.value.read_only)
+  && (call.value.status === 'joinable' || ((call.value.status === 'ringing' || call.value.status === 'waiting')
+  && !call.value.read_only)))
 const waitingCall = computed(() => phone.calls.find((item) =>
   item.status === 'waiting'
   && item.call_id !== call.value?.call_id
@@ -832,9 +832,10 @@ async function sendDTMF(digit: string) {
 
           <div v-if="incoming" class="incoming-actions">
             <button type="button" class="round-action is-reject" :disabled="!!action" @click="rejectCall(call)">
-              <el-icon><CallDismiss24Regular /></el-icon><span>拒接</span>
+              <el-icon><CallDismiss24Regular /></el-icon><span>{{ call.status === 'joinable' ? '暂不加入' : '拒接' }}</span>
             </button>
             <button
+              v-if="call.status !== 'joinable' && !call.shared_incoming"
               type="button"
               class="round-action is-listen"
               :disabled="!!action"
@@ -850,7 +851,7 @@ async function sendDTMF(digit: string) {
               title="需要受信任的 HTTPS 和麦克风权限"
               @click="answerCall(call)"
             >
-              <el-icon><Call24Regular /></el-icon><span>麦克风接听</span>
+              <el-icon><Call24Regular /></el-icon><span>{{ call.status === 'joinable' ? '加入通话' : '麦克风接听' }}</span>
             </button>
           </div>
 
@@ -870,6 +871,7 @@ async function sendDTMF(digit: string) {
           <template v-else>
             <div v-if="!phone.mediaReady" class="restore-actions">
               <button
+                v-if="!call.shared_incoming && !call.shared_guest"
                 type="button"
                 class="restore-button"
                 :disabled="!!action || callEnding"
@@ -925,7 +927,7 @@ async function sendDTMF(digit: string) {
               <button
                 type="button"
                 class="control-button"
-                :disabled="!!action || callEnding || !connected || call.read_only || modemCall"
+                :disabled="!!action || callEnding || !connected || call.read_only || modemCall || call.shared_joined"
                 :aria-pressed="!!call.held"
                 @click="toggleHold"
               >
@@ -945,7 +947,7 @@ async function sendDTMF(digit: string) {
                 <el-icon><Dialpad24Regular /></el-icon><span>键盘</span>
               </button>
               <button type="button" class="control-button is-hangup" :disabled="!!action || callEnding" @click="hangup(call)">
-                <el-icon><CallEnd24Regular /></el-icon><span>{{ action === '挂断' || callEnding ? '挂断中…' : '挂断' }}</span>
+                <el-icon><CallEnd24Regular /></el-icon><span>{{ action === '挂断' || callEnding ? '挂断中…' : call.shared_guest ? '离开通话' : '挂断' }}</span>
               </button>
             </div>
           </template>

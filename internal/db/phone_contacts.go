@@ -29,6 +29,7 @@ type PhoneContact struct {
 	Number    string    `gorm:"column:number;primaryKey;type:text;not null" json:"number"`
 	ContactID string    `gorm:"column:contact_id;index:idx_phone_contacts_owner_contact,priority:2" json:"contact_id"`
 	Name      string    `gorm:"column:name;not null" json:"name"`
+	Note      string    `gorm:"column:note;not null;default:''" json:"note,omitempty"`
 	CreatedAt time.Time `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt time.Time `gorm:"column:updated_at" json:"updated_at"`
 }
@@ -36,6 +37,7 @@ type PhoneContact struct {
 type PhoneContactInput struct {
 	Number    string
 	Name      string
+	Note      *string
 	Region    string
 	ContactID string
 	GroupKey  string
@@ -149,9 +151,14 @@ func upsertPhoneContactWithDB(ctx context.Context, database *gorm.DB, ownerID st
 		return PhoneContact{}, err
 	}
 	row := PhoneContact{OwnerID: ownerID, Number: number, ContactID: contactID, Name: name, UpdatedAt: time.Now()}
+	updates := []string{"contact_id", "name", "updated_at"}
+	if input.Note != nil {
+		row.Note = strings.TrimSpace(*input.Note)
+		updates = append(updates, "note")
+	}
 	err = database.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "owner_id"}, {Name: "number"}},
-		DoUpdates: clause.AssignmentColumns([]string{"contact_id", "name", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns(updates),
 	}).Create(&row).Error
 	if err != nil {
 		return PhoneContact{}, err
@@ -267,20 +274,29 @@ func LookupPhoneIdentityForOwner(ctx context.Context, ownerID, raw string) phone
 }
 
 func LookupPhoneIdentityForOwnerWithRegion(ctx context.Context, ownerID, raw, region string) phonelookup.Result {
+	return LookupPhoneContactForOwnerWithRegion(ctx, ownerID, raw, region).Result
+}
+
+type PhoneContactDetails struct {
+	phonelookup.Result
+	Note string `json:"note,omitempty"`
+}
+
+func LookupPhoneContactForOwnerWithRegion(ctx context.Context, ownerID, raw, region string) PhoneContactDetails {
 	result := phonelookup.LookupWithRegion(raw, region)
 	canonical := phonelookup.CanonicalWithRegion(raw, region)
 	if result.Number == "" && canonical == "" {
-		return result
+		return PhoneContactDetails{Result: result}
 	}
 	row, err := GetPhoneContactForOwner(ctx, ownerID, canonical)
 	if err != nil || strings.TrimSpace(row.Name) == "" {
-		return result
+		return PhoneContactDetails{Result: result}
 	}
-	return result.WithContact(row.ContactID, row.Name)
+	return PhoneContactDetails{Result: result.WithContact(row.ContactID, row.Name), Note: row.Note}
 }
 
-func PhoneContactIdentity(row PhoneContact) phonelookup.Result {
-	return phonelookup.Lookup(row.Number).WithContact(row.ContactID, row.Name)
+func PhoneContactIdentity(row PhoneContact) PhoneContactDetails {
+	return PhoneContactDetails{Result: phonelookup.Lookup(row.Number).WithContact(row.ContactID, row.Name), Note: row.Note}
 }
 
 func resolvePhoneContactID(ctx context.Context, request phoneContactIDRequest) (string, error) {

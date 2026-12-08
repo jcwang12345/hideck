@@ -69,6 +69,9 @@ func TestOriginalMediaCallForms(t *testing.T) {
 	if relay.IMSPort() == 0 || relay.LANPort() == 0 {
 		t.Fatal("original constructor did not bind RTP ports")
 	}
+	if relay.IMSPort()%2 != 0 || relay.IMSRTCPPort() != relay.IMSPort()+1 {
+		t.Fatalf("IMS RTP/RTCP ports are not an even/odd pair: %d, %d", relay.IMSPort(), relay.IMSRTCPPort())
+	}
 
 	manager := NewMediaSessionManager("device-30", "trace-30")
 	managed, err := manager.CreateRelay("127.0.0.1", "127.0.0.1", int64(time.Second))

@@ -156,6 +156,7 @@ func abortAuthorization(c *gin.Context, status int, code, message string) {
 
 func (s *Server) registerIdentityRoutes(api *gin.RouterGroup) {
 	api.GET("/auth/me", s.handleAuthMe)
+	api.PATCH("/auth/me", s.handleUpdateOwnNickname)
 	api.POST("/auth/logout", s.handleAuthLogout)
 }
 
@@ -274,6 +275,31 @@ func (s *Server) handleAdminListUsers(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "users": views})
 }
 
+func (s *Server) handleUpdateOwnNickname(c *gin.Context) {
+	service, ok := s.requireIdentityService(c)
+	if !ok {
+		return
+	}
+	principal, ok := CurrentPrincipal(c)
+	if !ok {
+		abortAuthorization(c, http.StatusUnauthorized, "unauthorized", "未授权")
+		return
+	}
+	var request struct {
+		Nickname *string `json:"nickname"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil || request.Nickname == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_request", "message": "请输入昵称，清空时请提交空字符串"})
+		return
+	}
+	user, err := service.UpdateOwnNickname(c.Request.Context(), principal, *request.Nickname)
+	if err != nil {
+		writeIdentityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "user": identity.ViewUser(user)})
+}
+
 func (s *Server) handleAdminGetUser(c *gin.Context) {
 	service, ok := s.requireIdentityService(c)
 	if !ok {
@@ -294,6 +320,7 @@ func (s *Server) handleAdminCreateUser(c *gin.Context) {
 	}
 	var request struct {
 		Username       string                  `json:"username"`
+		Nickname       string                  `json:"nickname"`
 		Password       string                  `json:"password"`
 		Role           identity.Role           `json:"role"`
 		EnterpriseID   string                  `json:"enterprise_id"`
@@ -310,7 +337,7 @@ func (s *Server) handleAdminCreateUser(c *gin.Context) {
 		writeWeakPassword(c)
 		return
 	}
-	user, err := service.CreateUserInEnterprise(c.Request.Context(), request.Username, request.Password, request.Role, request.EnterpriseID, request.EnterpriseRole)
+	user, err := service.CreateUserWithNickname(c.Request.Context(), request.Username, request.Nickname, request.Password, request.Role, request.EnterpriseID, request.EnterpriseRole)
 	if err != nil {
 		writeIdentityError(c, err)
 		return
@@ -325,6 +352,7 @@ func (s *Server) handleAdminUpdateUser(c *gin.Context) {
 	}
 	var request struct {
 		Username       *string                  `json:"username"`
+		Nickname       *string                  `json:"nickname"`
 		Role           *identity.Role           `json:"role"`
 		Disabled       *bool                    `json:"disabled"`
 		EnterpriseID   *string                  `json:"enterprise_id"`
@@ -336,6 +364,7 @@ func (s *Server) handleAdminUpdateUser(c *gin.Context) {
 	}
 	user, err := service.UpdateUser(c.Request.Context(), c.Param("id"), identity.UserPatch{
 		Username:       request.Username,
+		Nickname:       request.Nickname,
 		Role:           request.Role,
 		Disabled:       request.Disabled,
 		EnterpriseID:   request.EnterpriseID,
@@ -460,6 +489,8 @@ func writeIdentityError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "delete_self", "message": "不能删除当前登录账号"})
 	case errors.Is(err, identity.ErrUserInCall):
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "code": "user_in_call", "message": "该用户有正在进行的通话，请稍后再删除"})
+	case errors.Is(err, identity.ErrInvalidNickname):
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_nickname", "message": "昵称最多 32 个字符，不能包含控制字符"})
 	case errors.Is(err, identity.ErrInvalidUsername), errors.Is(err, identity.ErrInvalidRole), errors.Is(err, identity.ErrInvalidPassword):
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_user", "message": "用户参数无效"})
 	default:

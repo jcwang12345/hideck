@@ -67,6 +67,7 @@ type StartRequest struct {
 	// SubscriptionRetries carries SUBSCRIBE failure backoff across runtimes;
 	// the host keeps one per process. Nil starts this runtime from scratch.
 	SubscriptionRetries *SubscriptionRetries
+	ProxyCandidates     []ProxyConfig
 }
 
 // SubscriptionRetries is the SUBSCRIBE failure backoff of every IMS identity
@@ -93,6 +94,9 @@ func Start(ctx context.Context, req StartRequest) (*Instance, error) {
 	}
 	if err := validateCommonStartRequest(req); err != nil {
 		return nil, err
+	}
+	if req.ProxyCandidates != nil && (req.TunnelFactory != nil || req.IMSFactory != nil) {
+		return nil, errors.New("runtimehost: proxy-only sessions require the standard tunnel")
 	}
 	if req.TunnelFactory != nil || req.IMSFactory != nil {
 		return startCurrent(ctx, req)

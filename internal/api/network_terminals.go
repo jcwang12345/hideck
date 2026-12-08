@@ -15,12 +15,21 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
 	"github.com/yibaiba/hideck/internal/config"
+	"github.com/yibaiba/hideck/internal/data/repo"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/identity"
+	"github.com/yibaiba/hideck/internal/proxy/server"
 	"github.com/yibaiba/hideck/internal/terminal"
+	"github.com/yibaiba/hideck/pkg/logger"
 )
 
 const maxTerminalBody = 256 << 10
+const localCardsDisabledMessage = "中心服务器仅管理插卡终端，请选择远端终端"
+
+func operationRequiresTerminal(path, method string) bool {
+	return (path == "/devices" && method != http.MethodGet) ||
+		strings.HasPrefix(path, "/devices/") || strings.HasPrefix(path, "/proxy-instances/")
+}
 
 type terminalRoute struct {
 	method  string
@@ -31,6 +40,25 @@ type terminalRoute struct {
 // Only device operations that can complete as a JSON request are forwarded.
 // Keep the terminal's in-process router restricted to the same operations.
 var terminalDeviceRoutes = []terminalRoute{
+	{http.MethodGet, "/devices/:device_id/ut/simservs", (*Server).handleUtGet},
+	{http.MethodPut, "/devices/:device_id/ut/simservs", (*Server).handleUtPut},
+	{http.MethodGet, "/cards/:iccid/policy", (*Server).handleGetCardPolicy},
+	{http.MethodPut, "/cards/:iccid/policy", (*Server).handlePutCardPolicy},
+	{http.MethodGet, "/upstream-proxies", (*Server).handleListUpstreamProxies},
+	{http.MethodPost, "/upstream-proxies", (*Server).handleCreateUpstreamProxy},
+	{http.MethodPut, "/upstream-proxies/:proxy_id", (*Server).handleUpdateUpstreamProxy},
+	{http.MethodDelete, "/upstream-proxies/:proxy_id", (*Server).handleDeleteUpstreamProxy},
+	{http.MethodPost, "/upstream-proxies/:proxy_id/actions/probe", (*Server).handleProbeUpstreamProxy},
+	{http.MethodGet, "/upstream-proxy-countries", (*Server).handleListUpstreamProxyCountries},
+	{http.MethodGet, "/upstream-proxy-country-rules", (*Server).handleListUpstreamProxyCountryRules},
+	{http.MethodPut, "/upstream-proxy-country-rules/:country_code", (*Server).handleUpsertUpstreamProxyCountryRule},
+	{http.MethodDelete, "/upstream-proxy-country-rules/:country_code", (*Server).handleDeleteUpstreamProxyCountryRule},
+	{http.MethodGet, "/proxy-instances/overview", (*Server).handleProxyOverview},
+	{http.MethodPut, "/proxy-instances/config", (*Server).handleProxyUpdateConfig},
+	{http.MethodGet, "/proxy-instances/:instance_id", (*Server).handleProxyInstanceGet},
+	{http.MethodPost, "/proxy-instances/:instance_id/actions/start", (*Server).handleProxyInstanceStart},
+	{http.MethodPost, "/proxy-instances/:instance_id/actions/stop", (*Server).handleProxyInstanceStop},
+	{http.MethodPost, "/proxy-instances/:instance_id/actions/restart", (*Server).handleProxyInstanceRestart},
 	{http.MethodGet, "/devices", (*Server).handleDeviceMgmtList},
 	{http.MethodPost, "/devices", (*Server).handleDeviceMgmtAddDevice},
 	{http.MethodGet, "/devices/discovered", (*Server).handleDeviceMgmtDiscovered},
@@ -78,14 +106,30 @@ var terminalRouteByOperation = func() map[string]terminalRoute {
 
 func (s *Server) SetNetworkTerminals(hub *terminal.Hub) {
 	s.networkTerminals = hub
+	if s.notifyMgr != nil {
+		if hub == nil {
+			s.notifyMgr.CommandService().SetTerminalHandler(nil)
+		} else {
+			s.notifyMgr.CommandService().SetTerminalHandler(s.runTerminalCommand)
+		}
+	}
+	if hub != nil {
+		s.terminalResources = newTerminalResourceCache(hub)
+	} else {
+		s.terminalResources = nil
+	}
+}
+
+func (s *Server) SetTerminalCenterOnly(enabled bool) {
+	s.terminalCenterOnly = enabled
 }
 
 func (s *Server) listNetworkTerminals(c *gin.Context) {
-	if s.networkTerminals == nil {
-		c.JSON(http.StatusOK, gin.H{"terminals": []terminal.Status{}})
-		return
+	terminals := []terminal.Status{}
+	if s.networkTerminals != nil {
+		terminals = s.networkTerminals.List()
 	}
-	c.JSON(http.StatusOK, gin.H{"terminals": s.networkTerminals.List()})
+	c.JSON(http.StatusOK, gin.H{"terminals": terminals, "local_cards_enabled": !s.terminalCenterOnly})
 }
 
 func (s *Server) networkTerminalMiddleware(c *gin.Context) {
@@ -93,22 +137,26 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 	// Only a device collection uses a terminal selection from the query.
 	var terminalID, localID string
 	switch path {
-	case "/devices", "/devices/discovered", "/devices/actions/rescan":
+	case "/devices", "/devices/discovered", "/devices/actions/rescan", "/cards/:iccid/policy":
 		terminalID = c.Query("terminal_id")
-		if terminalID == "local" {
-			terminalID = ""
-		}
 	default:
+		if strings.HasPrefix(path, "/proxy-instances/") || strings.HasPrefix(path, "/upstream-prox") {
+			terminalID = strings.TrimSpace(c.Query("terminal_id"))
+		}
 		if strings.HasPrefix(path, "/devices/:device_id") {
 			id := c.Param("device_id")
 			if candidate, local, ok := terminal.ParseDeviceKey(id); ok {
-				if existing, _ := config.GetDeviceByID(id); existing == nil {
+				if existing, _ := config.GetDeviceByID(id); s.terminalCenterOnly || existing == nil {
 					terminalID, localID = candidate, local
 				}
 			}
 		}
 	}
-	if terminalID == "" {
+	if terminalID == "" || terminalID == "local" {
+		if s.terminalCenterOnly && operationRequiresTerminal(path, c.Request.Method) {
+			abortAuthorization(c, http.StatusForbidden, "local_cards_disabled", localCardsDisabledMessage)
+			return
+		}
 		c.Next()
 		return
 	}
@@ -117,11 +165,23 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 		abortAuthorization(c, http.StatusForbidden, "forbidden", "只有管理员可以管理网络终端")
 		return
 	}
-	c.Abort()
 	if s.networkTerminals == nil {
+		c.Abort()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "terminals_disabled", "message": "网络终端接入尚未启用"})
 		return
 	}
+	switch path {
+	case "/devices/:device_id/esim/actions/download":
+		s.forwardTerminalProgress(c, terminalID, localID, terminalESIMDownload)
+		return
+	case "/devices/:device_id/operator_selection/scan/stream":
+		s.forwardTerminalProgress(c, terminalID, localID, terminalOperatorScan)
+		return
+	case "/devices/:device_id/esim/actions/decode-activation", "/devices/:device_id/vowifi/calls", "/devices/:device_id/balance-queries", "/devices/:device_id/manual-balance":
+		c.Next()
+		return
+	}
+	c.Abort()
 	operation := c.Request.Method + " " + path
 	if _, supported := terminalRouteByOperation[operation]; !supported {
 		c.JSON(http.StatusNotImplemented, gin.H{"code": "terminal_operation_unavailable", "message": "此操作暂未接入网络终端"})
@@ -138,6 +198,11 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 	}
 	query := c.Request.URL.Query()
 	query.Del("terminal_id")
+	rail := ""
+	if operation == "GET /devices" {
+		rail = query.Get("rail")
+		query.Del("rail")
+	}
 	request.Query = query.Encode()
 	if c.Request.Body != nil {
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxTerminalBody))
@@ -192,6 +257,9 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 				c.JSON(http.StatusBadGateway, gin.H{"message": "无法读取终端设备状态"})
 				return
 			}
+			if rail == railWithPhone || rail == railIMEIOnly {
+				body = s.addTerminalRailIdentities(ctx, terminalID, body, rail == railWithPhone)
+			}
 			reply.Body = body
 		}
 	}
@@ -236,12 +304,21 @@ func mapTerminalDeviceIDs(body []byte, terminalID string, single bool) ([]byte, 
 	return json.Marshal(payload)
 }
 
-func NewTerminalDeviceHandler(cfg *config.Config, pool *device.Pool, voice *voicehost.Gateway, configPath string) terminal.Handler {
+func NewTerminalDeviceHandler(cfg *config.Config, pool *device.Pool, voice *voicehost.Gateway, proxyMgr *server.Manager, configPath string) terminal.Handler {
 	s := &Server{
 		cfg: cfg.Server, fullCfg: cfg, pool: pool, voiceGW: voice, configPath: configPath,
-		cardPolicies: databaseCardPolicyStore{},
+		cardPolicies: databaseCardPolicyStore{}, proxyRepo: repo.NewDBRepo(), proxyMgr: proxyMgr,
 	}
 	s.backendSwitch = newDeviceBackendSwitchService(pool, configPath)
+	if proxyMgr != nil {
+		syncConfig := func() {
+			if err := s.SyncProxyConfigs(); err != nil {
+				logger.Warn("插卡终端代理配置同步失败", "err", err)
+			}
+		}
+		pool.OnDataConnected(func(string) { syncConfig() })
+		syncConfig()
+	}
 	return s.terminalDeviceHandler()
 }
 
@@ -258,6 +335,29 @@ func (s *Server) terminalDeviceHandler() terminal.Handler {
 		router.Handle(route.method, route.path, func(c *gin.Context) { route.handler(s, c) })
 	}
 	return func(ctx context.Context, request terminal.Request) terminal.Reply {
+		if request.Operation == terminalResourceInventoryOperation {
+			return s.terminalResourceInventory(request)
+		}
+		switch request.Operation {
+		case terminalESIMDownload, terminalOperatorScan:
+			return s.terminalProgress(ctx, request)
+		case terminalRotateOperation:
+			return s.handleTerminalRotate(ctx, request)
+		case terminalBalanceTransport:
+			return s.handleTerminalBalance(ctx, request)
+		case terminalVoiceTimedCall:
+			return s.handleTerminalTimedCall(ctx, request)
+		case terminalAutomationRun:
+			return s.handleTerminalAutomation(ctx, request)
+		case terminalSMSSubmit:
+			return s.handleTerminalSMSSubmit(ctx, request)
+		case terminalSMSInbox:
+			return s.handleTerminalSMSInbox(ctx, request)
+		case terminalVoiceSwitch, terminalVoiceReady, terminalVoiceRestore:
+			return s.handleTerminalVoicePreparation(ctx, request)
+		case terminalScheduledProfileSwitch:
+			return s.handleTerminalScheduledProfileSwitch(ctx, request)
+		}
 		badRequest := terminal.Reply{Status: http.StatusBadRequest, Body: []byte(`{"message":"无效的终端设备请求"}`)}
 		route, ok := terminalRouteByOperation[request.Operation]
 		if !ok || len(request.Body) > maxTerminalBody {

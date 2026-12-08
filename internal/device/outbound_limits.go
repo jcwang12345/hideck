@@ -65,30 +65,6 @@ func (p *Pool) AuthorizeOutboundCall(ctx context.Context, id, number string) err
 	return p.consumeOutbound(ctx, p.GetWorker(id), outbound.Request{Kind: outbound.Call, Units: 1}, nil)
 }
 
-// DialAuthorizedCellularCall keeps the SIM owner stable from quota charging
-// through the modem dial command.
-func (p *Pool) DialAuthorizedCellularCall(ctx context.Context, worker *Worker, number string) error {
-	if p == nil || worker == nil || worker.Modem == nil {
-		return errors.New("cellular calling requires an AT modem channel")
-	}
-	if err := worker.CheckPhoneModeSupported(PhoneModeVoLTE); err != nil {
-		return err
-	}
-	release, err := p.acquireOutboundOperation(worker)
-	if err != nil {
-		return err
-	}
-	defer release()
-	checkOwner := p.outboundOwnerCheck(worker)
-	if err := p.AuthorizeOutboundCall(ctx, worker.ID, number); err != nil {
-		return err
-	}
-	if err := checkOwner(); err != nil {
-		return err
-	}
-	return worker.Modem.DialCall(number)
-}
-
 func (p *Pool) acquireOutboundOperation(worker *Worker) (func(), error) {
 	if p == nil || worker == nil {
 		return nil, errors.New("outbound operation requires an active device")
@@ -187,4 +163,39 @@ func (p *Pool) CheckSMSWindow() error {
 		return window.CheckSMSWindow()
 	}
 	return nil
+}
+
+// AuthorizeTerminalCall applies the center's shared quota using the verified
+// identity of the SIM in a connected terminal.
+func (p *Pool) AuthorizeTerminalCall(ctx context.Context, destination, iccid, source string) error {
+	if !outboundNumber.MatchString(strings.TrimSpace(destination)) || db.CanonicalICCID(iccid) == "" || source == "" {
+		return errors.New("远端线路缺少有效的外呼号码或 SIM 标识")
+	}
+	p.outboundMu.RLock()
+	defer p.outboundMu.RUnlock()
+	if p.outboundLimiter == nil {
+		return ErrOutboundLimiterUnavailable
+	}
+	return p.outboundLimiter.Consume(ctx, outbound.Request{Kind: outbound.Call, Units: 1, ICCID: db.CanonicalICCID(iccid), SourceNumber: source})
+}
+
+func (p *Pool) GuardTerminalDial(ctx context.Context, deviceID, iccid string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	worker := p.GetWorker(deviceID)
+	release, err := p.acquireOutboundOperation(worker)
+	if err != nil {
+		return nil, err
+	}
+	if owner := db.CanonicalICCID(iccid); owner == "" || owner != db.CanonicalICCID(worker.CurrentICCID()) ||
+		!worker.GetCachedHealthy() || p.IsESIMSwitching(deviceID) || p.GetWorker(deviceID) != worker {
+		release()
+		return nil, errors.New("远端设备 SIM 已变更")
+	}
+	if err := p.CheckMBNIdle(deviceID); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }

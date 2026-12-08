@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { Sim24Regular } from '@vicons/fluent'
 import { Loading } from '@element-plus/icons-vue'
-import type { CardPolicy } from '../types/api'
+import type { CardPolicy, UpstreamProxy } from '../types/api'
 import { devicesService } from '../services/devices'
 import { useCardPolicyToggles, type PolicyMirror } from '../composables/useCardPolicyToggles'
 import { CARD_POLICY_SAVED_RESTART_FAILED, useCardPolicyFields } from '../composables/useCardPolicyFields'
 import { cardsService } from '../services/cards'
 import { phoneModeLabel } from '../utils/phoneMode'
-import { useUpstreamProxyStore } from '../stores/upstream-proxy'
+import { upstreamProxyService } from '../services/upstream-proxy'
 
 const props = defineProps<{
   deviceId: string | undefined
+  terminalId?: string
   iccid: string | undefined
   policy: CardPolicy | null
   deviceOnline: boolean
@@ -42,15 +43,18 @@ const mirror = computed<PolicyMirror | null>(() =>
 const { ipVersion, apn, vowifiUpstreamProxyID, localPhoneOverride, mwiMode, pending: fieldPending, error: fieldError, errorCode: fieldErrorCode, errorField, saveIPVersion, saveAPN, saveVowifiUpstreamProxy, saveLocalPhoneOverride, saveMWIMode, redetectMWI } =
   useCardPolicyFields(toRef(props, 'policy'), async (patch) => {
     if (!props.iccid) return { ok: false, error: { message: 'SIM 身份未就绪' } }
-    return cardsService.putPolicy(props.iccid, patch)
+    return cardsService.putPolicy(props.iccid, patch, props.terminalId)
   }, () => emit('policyChanged'))
 
-const upstreamStore = useUpstreamProxyStore()
-const upstreamOptions = computed(() => upstreamStore.proxies.filter((proxy) => proxy.enabled))
+const upstreamOptions = ref<UpstreamProxy[]>([])
 
-onMounted(() => {
-  void upstreamStore.fetchAll().catch(() => {})
-})
+watch(() => props.terminalId, async (terminalId, _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
+  upstreamOptions.value = []
+  const result = await upstreamProxyService.list(terminalId)
+  if (active && result.ok) upstreamOptions.value = result.data.filter((proxy) => proxy.enabled)
+}, { immediate: true })
 
 function onAPNEnter(event: KeyboardEvent) {
   const target = event.target as HTMLInputElement | null
@@ -254,7 +258,7 @@ const airplaneHint = computed(() => {
         <div class="policy-setting-row">
           <span>
             <strong>前置代理</strong>
-            <small>指定这张卡走哪条。不指定就按国家，多条时优先选 UDP 正常的；改完会自动重连</small>
+            <small>优先使用 SIM 本国代理，链路失败时切换备用代理。更改后会自动重连</small>
           </span>
           <div class="policy-field-control">
             <el-select
@@ -263,8 +267,7 @@ const airplaneHint = computed(() => {
               :disabled="!canEditPolicy || fieldPending !== null"
               @change="saveVowifiUpstreamProxy"
             >
-              <el-option label="按国家规则" value="" />
-              <el-option label="直连" value="direct" />
+              <el-option label="按 SIM 国家规则" value="" />
               <el-option
                 v-for="proxy in upstreamOptions"
                 :key="proxy.id"

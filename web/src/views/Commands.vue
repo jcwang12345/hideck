@@ -65,7 +65,7 @@ let rulesRequestID = 0
 const manualBalanceRequestScope = createDeviceRequestScope('')
 
 const runtimeStatus = useCommandRuntimeStatus({
-  fetchDevices: () => devicesService.listManaged(),
+  fetchDevices: () => devicesService.listForBusiness(),
   fetchBalances: () => commandService.balances({ limit: 50 }),
   onForegroundError: (message) => ElMessage.error(message)
 })

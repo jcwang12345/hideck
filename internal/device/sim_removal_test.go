@@ -7,12 +7,63 @@ import (
 	"time"
 
 	"github.com/iniwex5/vowifi-go/runtimehost"
+	"github.com/yibaiba/hideck/internal/backend"
 	"github.com/yibaiba/hideck/internal/cardpolicy"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/modem"
 	"github.com/yibaiba/hideck/internal/vowifihost"
 )
+
+func TestSIMPollingRecoversMissedRemovalAndMove(t *testing.T) {
+	initDevicePhoneNumberTestDB(t)
+	p := NewPool(&config.Config{})
+	t.Cleanup(func() { _ = p.Shutdown() })
+
+	addSlot := func(id, imei string) (*Worker, *workerStartupIdentityBackendStub) {
+		source := &workerStartupIdentityBackendStub{}
+		source.mode = backend.BackendQMI
+		w := &Worker{ID: id, Pool: p, Backend: source, Config: config.DeviceConfig{ModemIMEI: imei}}
+		w.state.Identity.IMEI = imei
+		p.AttachWorkerForTest(w)
+		return w, source
+	}
+	first, source := addSlot("first", "860000000000333")
+	second, target := addSlot("second", "860000000000334")
+	source.liveICCID, source.liveIMSI, source.simInserted = "card-a", "imsi-a", true
+	p.reconcilePolledSIM(first)
+	if got := db.CurrentICCIDForDevice(first.ID); got != "card-a" {
+		t.Fatalf("first insertion binding=%q want card-a", got)
+	}
+
+	source.liveICCID, source.liveIMSI, source.simInserted = "", "", false
+	p.reconcilePolledSIM(first)
+	if first.CurrentICCID() != "" || db.CurrentICCIDForDevice(first.ID) != "" {
+		t.Fatal("missed removal left the previous SIM on the original device")
+	}
+
+	source.liveICCID, source.liveIMSI, source.simInserted = "card-a", "imsi-a", true
+	p.reconcilePolledSIM(first)
+	if got := first.CurrentICCID(); got != "card-a" {
+		t.Fatalf("same-slot reinsertion=%q want card-a", got)
+	}
+
+	source.liveICCID, source.liveIMSI = "card-b", ""
+	p.reconcilePolledSIM(first)
+	if first.CurrentICCID() != "" || db.CurrentICCIDForDevice(first.ID) != "" {
+		t.Fatal("replacement ICCID with pending IMSI left the old SIM bound")
+	}
+	source.liveIMSI = "imsi-b"
+	target.liveICCID, target.liveIMSI, target.simInserted = "card-a", "imsi-a", true
+	p.reconcilePolledSIM(second)
+	p.reconcilePolledSIM(first)
+	if got := db.CurrentICCIDForDevice(first.ID); got != "card-b" {
+		t.Fatalf("first slot binding=%q want card-b", got)
+	}
+	if got := db.CurrentICCIDForDevice(second.ID); got != "card-a" {
+		t.Fatalf("second slot binding=%q want card-a", got)
+	}
+}
 
 func TestPhysicalSIMInsertEventRefreshesIdentity(t *testing.T) {
 	p := NewPool(&config.Config{})

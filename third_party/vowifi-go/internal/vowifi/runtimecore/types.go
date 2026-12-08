@@ -36,6 +36,7 @@ type InterruptOutcome struct {
 	Reason       string
 	RedirectEPDG string
 	RetryDelay   int64
+	Cause        error
 }
 
 type ProxyConfig struct {
@@ -168,6 +169,7 @@ type RuntimeStartRequest struct {
 	Access              access.Adapter
 	Dataplane           RuntimeDataplanePolicy
 	Proxy               *ProxyConfig
+	ProxyCandidates     []ProxyConfig
 	DNSServer           string
 	DeliveryStore       smsdelivery.Store
 	SubscriptionStore   imscore.SubscriptionRejectionPersistence

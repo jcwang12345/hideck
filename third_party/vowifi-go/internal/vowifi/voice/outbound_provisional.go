@@ -53,6 +53,7 @@ func (a *Agent) handleIMS1xxResponse(
 	toTag := voiceHeaderTag(voiceResponseHeader(response.Headers, "To"))
 	separateEarlySession := isEarlySessionDisposition(voiceResponseHeader(response.Headers, "Content-Disposition"))
 	hasSDP := isVoiceSDPContentType(voiceResponseHeader(response.Headers, "Content-Type")) && len(response.Body) > 0
+	reliable := sipHeaderHasToken(voiceResponseHeader(response.Headers, "Require"), "100rel")
 	if hasSDP && !separateEarlySession &&
 		sipHeaderHasToken(voiceResponseHeader(response.Headers, "Require"), "precondition") {
 		call.noteDialogPrecondition(toTag, true)
@@ -63,6 +64,12 @@ func (a *Agent) handleIMS1xxResponse(
 		if err := a.updateRemoteMedia(call, response); err != nil {
 			logging.WarnRate("ims-invite-provisional-sdp", "IMS INVITE 临时响应 SDP 处理失败",
 				"status", response.StatusCode, "err", err)
+		} else if !confirmed && reliable {
+			if _, err := reliableProvisionalRSeq(response); err == nil {
+				call.mu.Lock()
+				call.earlyAnswerTag = toTag
+				call.mu.Unlock()
+			}
 		}
 		if !confirmed {
 			remoteSDP := string(response.Body)
@@ -72,7 +79,7 @@ func (a *Agent) handleIMS1xxResponse(
 			}
 		}
 	}
-	if !sipHeaderHasToken(voiceResponseHeader(response.Headers, "Require"), "100rel") {
+	if !reliable {
 		a.queuePreconditionStatusUpdate(call, preconditionSDP)
 		return nil
 	}

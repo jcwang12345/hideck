@@ -13,6 +13,28 @@ export type EnterpriseInvoice = {
   billed_seconds: number
   call_times?: Array<{ started_at?: string; connected_seconds: number }>
 }
+export type EnterpriseCallDirection = '' | 'outbound' | 'inbound'
+export type EnterpriseActivity = {
+  tasks: number
+  tasks_dialed: number
+  calls: number
+  answered: number
+  unanswered: number
+  connected_seconds: number
+  quality_calls: number
+  quality_ready: number
+  quality_pending: number
+  quality_confirmed: number
+}
+export type EnterpriseDashboard = {
+  quality_enabled: boolean
+  employees: Array<EnterpriseActivity & {
+    user_id: string
+    username: string
+    enterprise_role: 'admin' | 'employee'
+    disabled: boolean
+  }>
+}
 export type CallTask = {
   id: string
   external_id: string
@@ -21,6 +43,9 @@ export type CallTask = {
 }
 
 export const enterpriseService = {
+  async dashboard(params: { from: string; to: string; direction: EnterpriseCallDirection }) {
+    return (await api.get<EnterpriseDashboard>('/enterprise/dashboard', { params })).data
+  },
   async list() {
     return (await api.get<{ enterprises: Enterprise[] }>('/admin/enterprises')).data.enterprises
   },

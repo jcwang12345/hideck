@@ -159,8 +159,10 @@ func (s *Service) scopedMonthlyLedger(ctx context.Context, month, userID, enterp
 		if enterpriseID != "" {
 			members := tx.Table("users").Select("id").Where("enterprise_id = ? AND role = 'member'", enterpriseID).
 				Where("EXISTS (SELECT 1 FROM users AS manager WHERE manager.id = ? AND manager.enterprise_id = ? AND manager.enterprise_role = 'admin' AND manager.disabled_at IS NULL)", managerID, enterpriseID)
-			subs = subs.Where("user_id IN (?)", members)
-			calls = calls.Where("user_id IN (?)", members)
+			subs = subs.Where("user_id IN (?)", members.Session(&gorm.Session{}).
+				Where("users.enterprise_joined_at IS NULL OR billing_subscriptions.created_at >= users.enterprise_joined_at"))
+			calls = calls.Where("user_id IN (?)", members.Session(&gorm.Session{}).
+				Where("users.enterprise_joined_at IS NULL OR COALESCE(billing_call_charges.started_at, billing_call_charges.created_at) >= users.enterprise_joined_at"))
 		}
 		if err := subs.Order("starts_on ASC, id ASC").Find(&ledger.contracts).Error; err != nil {
 			return err

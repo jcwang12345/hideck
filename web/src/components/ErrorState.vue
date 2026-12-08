@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElButton } from 'element-plus/es/components/button/index.mjs'
 import { computed } from 'vue'
 import { formatDeviceDateTime } from '../utils/deviceTime'
 

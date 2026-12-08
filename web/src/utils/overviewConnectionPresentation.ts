@@ -74,8 +74,7 @@ function createVoLTEPresentation(device: DeviceOverviewItem): OverviewConnection
       metric('PLMN', status?.plmn),
       metric('MBN', status?.mbn_name),
       metric('IMS PDN', status ? (status.ims_pdn_active ? t('overview.imsPdnOn') : t('overview.imsPdnOff')) : t('common.unavailable')),
-      metric(t('devices.protocol'), device.backend_mode?.toUpperCase()),
-      metric(t('devices.iface'), device.interface)
+      metric(t('devices.protocol'), device.backend_mode?.toUpperCase())
     ])
   })
 }
@@ -96,7 +95,6 @@ function createVoWiFiOrCellularPresentation(
     || runtime?.last_reason
     || ''
   const protocol = metric(t('devices.protocol'), device?.backend_mode?.toUpperCase())
-  const deviceInterface = metric(t('devices.iface'), device?.interface)
 
   if (!device?.vowifi_enabled) {
     if (!phoneModeCampsOnCell(device?.phone_mode)) {
@@ -110,8 +108,7 @@ function createVoWiFiOrCellularPresentation(
         stages,
         metrics: Object.freeze([
           metric(t('overview.access'), 'Wi-Fi Calling', 'Wi-Fi Calling'),
-          protocol,
-          deviceInterface
+          protocol
         ])
       })
     }
@@ -131,8 +128,7 @@ function createVoWiFiOrCellularPresentation(
           hint: hasDashboardSignal(signal) ? signalQuality(signal) : ''
         },
         metric(t('dashboard.publicV4'), device?.public_ip, t('common.unassigned')),
-        metric(t('dashboard.publicV6'), device?.public_ipv6, t('common.unassigned')),
-        deviceInterface
+        metric(t('dashboard.publicV6'), device?.public_ipv6, t('common.unassigned'))
       ])
     })
   }
@@ -174,7 +170,6 @@ function createVoWiFiOrCellularPresentation(
       metric(t('overview.access'), 'Wi-Fi Calling', 'Wi-Fi Calling'),
       metric(t('overview.dataplane'), runtime?.dataplane_mode),
       protocol,
-      deviceInterface,
       metric(t('overview.lastReason'), runtimeReason, t('common.none')),
       metric(t('overview.errorClass'), runtime?.last_error_class, t('common.none'))
     ])

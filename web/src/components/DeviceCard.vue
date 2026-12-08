@@ -18,7 +18,6 @@ import {
 } from '../utils/wifiCallingHealth'
 
 type DashboardDeviceRuntime = DashboardDevice & {
-  interface?: string
 }
 
 const props = withDefaults(defineProps<{
@@ -30,7 +29,6 @@ const props = withDefaults(defineProps<{
 
 const presentation = computed(() => createDashboardDevicePresentation(props.device))
 const runtimeDevice = computed(() => props.device as DashboardDeviceRuntime)
-const interfaceLabel = computed(() => String(runtimeDevice.value.interface || '').trim() || '--')
 const signalBars = computed(() => {
   const dbm = props.device.signal_dbm
   if (!hasDashboardSignal(dbm)) return 0
@@ -84,7 +82,7 @@ const latestEvent = computed(() => {
       <span class="device-state-dot" :class="device.healthy ? 'is-online' : 'is-offline'" aria-hidden="true" />
       <span class="device-identity-copy">
         <strong>{{ presentation.displayName }}</strong>
-        <small>{{ interfaceLabel }} · {{ presentation.connectionType }}</small>
+        <small>{{ presentation.connectionType }}</small>
       </span>
     </span>
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'api.dart';
 import 'call_media.dart';
 import 'call_presentation.dart';
+import 'phone_audio.dart';
 
 enum DialPhase { idle, preparing, submitting, uncertain, active, ending }
 
@@ -38,10 +39,12 @@ class DialController extends ChangeNotifier {
   String? _nextNumberID;
   bool otherCall = false;
   bool muted = false;
-  bool loudspeaker = false;
+  CallAudioState audio = (available: const [], current: null);
+  bool switchingAudio = false;
   String message = '';
   PhoneCall? call;
   PhoneCall? incoming;
+  String? _dismissedSharedCall;
   bool incomingAction = false;
   MediaPackets packetCounts = const MediaPackets();
 
@@ -52,6 +55,9 @@ class DialController extends ChangeNotifier {
   DateTime? _submissionAt;
   DateTime? _unknownUntil;
   String? _attemptPeer;
+  String? _attemptTaskID;
+  Completer<({bool answered, PhoneCall? terminal})>? _taskAttempt;
+  bool _taskAnswered = false;
   String? _answeringId;
   int _cursor = 0;
   int _missingSnapshots = 0;
@@ -119,10 +125,10 @@ class DialController extends ChangeNotifier {
               (error is ApiError && error.status >= 500))) {
         phase = DialPhase.uncertain;
         _unknownUntil = DateTime.now().add(const Duration(seconds: 25));
-        message = '正在确认接听结果';
+        message = pending.canJoin ? '正在确认加入结果' : '正在确认接听结果';
       } else if (phase == DialPhase.preparing ||
           phase == DialPhase.submitting) {
-        await _finish(visibleError(error, '接听失败'));
+        await _finish(visibleError(error, pending.canJoin ? '加入通话失败' : '接听失败'));
       }
       await sync();
     } finally {
@@ -133,6 +139,12 @@ class DialController extends ChangeNotifier {
 
   Future<void> reject(PhoneCall pending) async {
     if (incomingAction || incoming?.id != pending.id) return;
+    if (pending.canJoin) {
+      _dismissedSharedCall = pending.id;
+      incoming = null;
+      _notify();
+      return;
+    }
     incomingAction = true;
     _notify();
     try {
@@ -192,6 +204,7 @@ class DialController extends ChangeNotifier {
     String value, {
     String taskItemID = '',
     String? taskRegion,
+    bool taskSequence = false,
   }) async {
     if (!canDial) return;
     final number = validatedCallee(value);
@@ -204,6 +217,7 @@ class DialController extends ChangeNotifier {
     selectedNumberID = '';
     phase = DialPhase.preparing;
     _attemptPeer = number;
+    _attemptTaskID = taskSequence ? taskItemID : null;
     message = '';
     call = null;
     packetCounts = const MediaPackets();
@@ -224,6 +238,7 @@ class DialController extends ChangeNotifier {
         numberId: source,
         destinationRegion: taskRegion ?? destinationRegion,
         taskItemID: taskItemID,
+        taskSequence: taskSequence,
       );
       if (_disposed || _ticket != ticket) return;
       if (phase == DialPhase.submitting || call == null) {
@@ -247,15 +262,32 @@ class DialController extends ChangeNotifier {
     }
   }
 
+  Future<({bool answered, PhoneCall? terminal})> dialTaskAndWait(
+    String id,
+    String number,
+    String region,
+  ) async {
+    if (!canDial || validatedCallee(number) == null || _disposed) {
+      return (answered: false, terminal: null);
+    }
+    final completion = Completer<({bool answered, PhoneCall? terminal})>();
+    _taskAttempt = completion;
+    _taskAnswered = false;
+    await dial(number, taskItemID: id, taskRegion: region, taskSequence: true);
+    return completion.future;
+  }
+
   Future<void> hangup() async {
     final active = call;
     final ticket = _ticket;
     if (active == null || ticket == null || phase != DialPhase.active) return;
+    if (active.sharedGuest) _dismissedSharedCall = active.id;
     phase = DialPhase.ending;
     _notify();
     try {
       await api.hangup(active, ticket);
-      if (_ticket == ticket) await _finish('已挂断');
+      if (_ticket == ticket)
+        await _finish(active.sharedGuest ? '已离开通话' : '已挂断');
     } catch (error) {
       if (_ticket != ticket) return;
       phase = DialPhase.active;
@@ -268,24 +300,52 @@ class DialController extends ChangeNotifier {
   Future<void> sendDtmf(String digit) async {
     final active = call;
     final ticket = _ticket;
-    if (active?.status != 'connected' || ticket == null) return;
+    if (active == null ||
+        active.status != 'connected' ||
+        ticket == null ||
+        active.sharedGuest) {
+      return;
+    }
     try {
-      await api.dtmf(active!, ticket, digit);
+      await api.dtmf(active, ticket, digit);
     } catch (error) {
       message = visibleError(error, '按键发送失败');
       _notify();
     }
   }
 
-  Future<void> toggleSpeaker() async {
-    if (phase != DialPhase.active) return;
+  Future<void> refreshAudioOutputs() async {
+    final ticket = _ticket;
+    if (ticket == null || phase != DialPhase.active) return;
     try {
-      await media.speaker(!loudspeaker);
-      loudspeaker = !loudspeaker;
+      final outputs = await media.audioOutputs();
+      if (_ticket != ticket || phase != DialPhase.active) return;
+      audio = outputs;
+      _notify();
     } catch (_) {
-      message = '无法切换当前音频输出';
+      // Device enumeration can fail during teardown or when USB/Bluetooth disconnects.
     }
+  }
+
+  Future<String?> selectAudioOutput(CallAudioOutput output) async {
+    final ticket = _ticket;
+    if (ticket == null || phase != DialPhase.active || switchingAudio) {
+      return null;
+    }
+    switchingAudio = true;
     _notify();
+    try {
+      await media.selectOutput(output);
+      return null;
+    } catch (error) {
+      return _ticket == ticket ? visibleError(error, '无法切换当前音频输出') : null;
+    } finally {
+      if (_ticket == ticket) {
+        switchingAudio = false;
+        await refreshAudioOutputs();
+        _notify();
+      }
+    }
   }
 
   void toggleMute() {
@@ -312,7 +372,11 @@ class DialController extends ChangeNotifier {
           break;
         }
       }
-      final incomingCalls = calls.where((item) => item.isIncoming);
+      final incomingCalls = calls.where(
+        (item) =>
+            item.isIncoming &&
+            !(item.canJoin && item.id == _dismissedSharedCall),
+      );
       incoming =
           incomingCalls.where((item) => item.id == incoming?.id).firstOrNull ??
           incomingCalls.firstOrNull;
@@ -320,6 +384,7 @@ class DialController extends ChangeNotifier {
       if (owned != null) {
         _missingSnapshots = 0;
         await _applyCall(owned);
+        if (!switchingAudio) unawaited(refreshAudioOutputs());
         if (owned.status == 'connected') {
           try {
             final counts = await media.packets();
@@ -355,6 +420,7 @@ class DialController extends ChangeNotifier {
           _answeringId == null &&
           record.direction == 'outbound' &&
           record.peer == _attemptPeer &&
+          (_attemptTaskID == null || record.taskItemID == _attemptTaskID) &&
           started != null &&
           _submissionAt != null &&
           !started.isBefore(
@@ -388,6 +454,7 @@ class DialController extends ChangeNotifier {
             _cursor = event.id;
             final ticket = _ticket;
             if (ticket != null &&
+                !event.call.canJoin &&
                 (event.call.id == call?.id ||
                     event.call.mediaId == ticket.id)) {
               unawaited(_applyCall(event.call));
@@ -413,8 +480,17 @@ class DialController extends ChangeNotifier {
   Future<void> _applyCall(PhoneCall update) async {
     if (_ticket == null) return;
     call = update;
+    if (_taskAttempt != null &&
+        (update.answeredAt != null ||
+            update.status == 'connected' ||
+            update.status == 'completed')) {
+      _taskAnswered = true;
+    }
     if (update.isActive) {
+      final enteringActive =
+          phase != DialPhase.active && phase != DialPhase.ending;
       if (phase != DialPhase.ending) phase = DialPhase.active;
+      if (enteringActive) unawaited(refreshAudioOutputs());
       message = '';
       _notify();
     } else {
@@ -427,6 +503,7 @@ class DialController extends ChangeNotifier {
     _ticket = null;
     _answeringId = null;
     _submissionAt = null;
+    _attemptTaskID = null;
     _missingSnapshots = 0;
     phase = DialPhase.ending;
     message = description;
@@ -435,8 +512,15 @@ class DialController extends ChangeNotifier {
     _attemptPeer = null;
     phase = DialPhase.idle;
     muted = false;
-    loudspeaker = false;
+    audio = (available: const [], current: null);
+    switchingAudio = false;
     _notify();
+    final completion = _taskAttempt;
+    _taskAttempt = null;
+    completion?.complete((
+      answered: _taskAnswered,
+      terminal: call?.isActive == false ? call : null,
+    ));
     if (outgoing && !_disposed) unawaited(refreshAvailability());
   }
 
@@ -447,6 +531,8 @@ class DialController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _taskAttempt?.complete((answered: _taskAnswered, terminal: null));
+    _taskAttempt = null;
     _poller?.cancel();
     _reconnect?.cancel();
     unawaited(_subscription?.cancel());

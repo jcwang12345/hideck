@@ -41,6 +41,11 @@ func (scope AccessScope) filterIncomingEvents(userID string, backlog []Event, st
 	visible := make(map[string]struct{})
 	filter := func(event Event) (Event, bool) {
 		view := event.Call
+		if event.guest != nil && event.guest.UserID == userID {
+			delete(visible, view.CallID)
+			event.Call = *event.guest
+			return event, true
+		}
 		if view.UserID == userID {
 			delete(visible, view.CallID)
 			return event, true
@@ -49,7 +54,15 @@ func (scope AccessScope) filterIncomingEvents(userID string, backlog []Event, st
 			visible[view.CallID] = struct{}{}
 			return event, true
 		}
+		if event.joinable && scope.allowsIncoming(event.incoming) {
+			visible[view.CallID] = struct{}{}
+			event.Type, event.Call = "call_joinable", joinInvitation(view)
+			return event, true
+		}
 		_, seen := visible[view.CallID]
+		if event.awaitingSharedOwner {
+			return Event{}, false
+		}
 		changed := event.Type == "call_answered" || event.Type == "call_claimed" || event.Type == "call_ended"
 		if seen || (changed && scope.allowsIncoming(event.incoming)) {
 			delete(visible, view.CallID)

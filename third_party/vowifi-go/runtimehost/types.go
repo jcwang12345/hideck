@@ -48,6 +48,7 @@ type State struct {
 	SMSHealthReady bool
 	SMSRXPending   bool
 	SMSMOReady     bool
+	ProxyID        string
 }
 
 // Event retains the recovered runtime event payload before additive fields.

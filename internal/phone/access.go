@@ -67,10 +67,18 @@ func (s *Service) ActiveScoped(scope AccessScope, lease string) ([]CallView, err
 		if call.terminal {
 			continue
 		}
-		if scope.Administrator || call.view.UserID == userID {
+		if call.sharedGuest != nil && call.sharedGuest.Owner == userID {
+			result = append(result, call.guestView(lease))
+		} else if scope.Administrator || call.view.UserID == userID {
 			result = append(result, call.snapshot(lease))
 		} else if scope.AllowIncoming != nil && isUnclaimedIncoming(call.view) {
 			pending = append(pending, candidate{call.snapshot(lease), call.incomingTarget})
+		} else if scope.AllowIncoming != nil && s.canJoinLocked(call) {
+			pending = append(pending, candidate{joinInvitation(call.view), call.incomingTarget})
+		} else if scope.AllowIncoming != nil && call.awaitingSharedOwner() {
+			view := joinInvitation(call.view)
+			view.Status, view.ReadOnly, view.SharedIncoming = StatusRinging, false, true
+			pending = append(pending, candidate{view, call.incomingTarget})
 		}
 	}
 	s.mu.RUnlock()
@@ -131,6 +139,9 @@ func (s *Service) SwitchScoped(scope AccessScope, callID, lease string) error {
 }
 
 func (s *Service) HangupScoped(ctx context.Context, scope AccessScope, callID, lease string) error {
+	if left, err := s.leaveSharedCall(scope.UserID, callID, lease); left || err != nil {
+		return err
+	}
 	owner, err := s.controlOwner(scope, callID)
 	if err != nil {
 		return err
@@ -139,10 +150,13 @@ func (s *Service) HangupScoped(ctx context.Context, scope AccessScope, callID, l
 }
 
 func (s *Service) RefreshMediaScoped(scope AccessScope, request RefreshRequest) (CallView, string, error) {
+	request.Owner = strings.TrimSpace(scope.UserID)
+	if view, lease, guest, err := s.refreshSharedGuest(request); guest {
+		return view, lease, err
+	}
 	if err := s.authorizeCall(scope, request.CallID); err != nil {
 		return CallView{}, "", err
 	}
-	request.Owner = strings.TrimSpace(scope.UserID)
 	return s.RefreshMedia(request)
 }
 
@@ -227,6 +241,9 @@ func (s *Service) SubscribeScoped(scope AccessScope, afterID uint64) ([]Event, <
 	}
 	userID := strings.TrimSpace(scope.UserID)
 	backlog, stream, cancel := s.events.subscribeFiltered(afterID, func(event Event) bool {
+		if event.recipient != "" {
+			return event.recipient == userID
+		}
 		return scope.Administrator || event.Call.UserID == userID ||
 			(scope.AllowIncoming != nil && event.incoming.iccid != "")
 	})

@@ -23,17 +23,18 @@
 
 ```mermaid
 flowchart LR
-    APP[手机 App] -->|HTTPS API · SSE| FRP[开发机现有公网入口]
-    APP <-->|WebRTC 加密音频| FRP
-    FRP --> HD[sim-dev 上的 Go 后端]
-    WEB[管理员 Web] --> HD
-    HD --> DB[现有用户、号码池与业务数据库]
-    HD --> IMS[模组、SIM 和运营商 IMS]
+    APP[手机 App] -->|HTTPS API · SSE| EDGE[跳板 vo.hisky.app]
+    WEB[网页后台] -->|HTTPS| EDGE
+    APP <-->|WebRTC 2200/UDP| EDGE
+    WEB <-->|WebRTC 2200/UDP| EDGE
+    EDGE <-->|TLS 和 UDP 回源| HD[中心后台 vo.102816.xyz]
+    HD --> DB[用户、号码池与业务数据库]
+    HD <-->|终端连接| IMS[插卡终端、SIM 和运营商 IMS]
 ```
 
-- **业务和媒体分别验证。** 现有联调入口为 `https://hd.frp.suilongkeji.com:4390/`。HTTPS、API 和事件流经 `4390/TCP` 转发至开发机 `2200/TCP`。WebRTC 媒体使用 `82.157.25.77:4390/UDP` 转发至开发机 `2200/UDP`。首次联调采集手机实际选中的 ICE 候选和双向 RTP 计数。
-- **电话还是由开发机上的 SIM 呼出。** App 在本机协商 WebRTC，Go 后端继续处理 SIP、IMS、ePDG、录音、线路租约和出站限流。首个技术验证项是两端原生 WebRTC 能用现有的 SDP 交换方式协商 `PCMU`，接通后分别验证上行和下行。
-- **先验收现有 FRP 路径。** 在家庭 Wi-Fi、手机流量和外部 Wi-Fi 分别验证。如果受限网络上直连 UDP 不稳定，再引入 TURN 中继并验收 TCP/TLS 路径，使用短时凭据。
+- 网页入口为 `https://vo.hisky.app/sky_card_8888/`。App 通过同一域名调用 `/api`。中心后台的业务源站通过 `https://vo.102816.xyz` 接受跳板回源。
+- 跳板公开 `443/TCP` 承载 HTTPS 和实时事件，并转发 `2200/UDP` 到中心的 WebRTC 媒体服务。终端继续连接中心，由选择的插卡终端处理 SIM 和运营商通话。
+- 分别验收 HTTPS 登录、实时连接、APK 断点续传、WebRTC 选中的 ICE 候选和双向 RTP。真机验收时分别使用 Wi-Fi 和移动数据。
 
 ## API 与会话改造
 

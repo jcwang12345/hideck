@@ -117,16 +117,30 @@ function terminalParams(terminalId?: string) {
 export const devicesService = {
   listTerminals() {
     return callService(async () => {
-      const res = await api.get<{ terminals: NetworkTerminal[] }>('/terminals')
-      return res.data.terminals || []
+      const res = await api.get<{ terminals: NetworkTerminal[]; local_cards_enabled?: boolean }>('/terminals')
+      return {
+        terminals: res.data.terminals || [],
+        localCardsEnabled: res.data.local_cards_enabled !== false,
+      }
     })
   },
-  listManaged(signal?: AbortSignal, terminalId?: string) {
+  listManaged(signal?: AbortSignal, terminalId?: string, rail?: '1' | 'imei') {
     return callService(async () => {
-      const res = await api.get('/devices', { signal, params: terminalParams(terminalId) })
+      const res = await api.get('/devices', { signal, params: { ...terminalParams(terminalId), rail } })
       return {
         devices: (res.data?.devices || []) as DeviceListVM[],
         deviceLimit: (typeof res.data?.device_limit === 'number' ? res.data.device_limit : 0) as number,
+      }
+    })
+  },
+  listForBusiness() {
+    return callService(async () => {
+      const [local, remote] = await Promise.all([
+        api.get('/devices'),
+        api.get<{ devices: DeviceListVM[] }>('/terminals/devices')
+      ])
+      return {
+        devices: [...(local.data?.devices || []), ...(remote.data?.devices || [])] as DeviceListVM[]
       }
     })
   },

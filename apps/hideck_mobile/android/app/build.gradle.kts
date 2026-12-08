@@ -37,8 +37,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            ndk {
+                abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86_64"))
+            }
+        }
         release {
             signingConfig = internalRelease
+            ndk {
+                abiFilters.add("arm64-v8a")
+            }
         }
     }
 }

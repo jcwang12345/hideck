@@ -4,6 +4,7 @@ export type AuthUser = {
   id: string
   username: string
   display_name?: string
+  nickname?: string
   role: AppRole
   disabled?: boolean
   created_at?: string
@@ -71,6 +72,7 @@ export type PhoneNumberResource = {
   label?: string
   status?: string
   allowed_calling_codes?: string[]
+  shared_incoming?: boolean
   device_verified?: boolean
   device_status?: 'current' | 'not_present' | 'not_current' | 'inactive_profile' | 'switching' | 'offline' | 'unknown' | 'unverified' | 'number_changed'
   device_id?: string

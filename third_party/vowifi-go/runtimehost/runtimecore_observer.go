@@ -115,10 +115,15 @@ func (observer *instanceObserver) applyEvent(
 		state.SIMReady = true
 		state.AccessReady = false
 	case "connecting":
+		state.ProxyID = ""
 		state.Phase = PhaseAccessReady
 		state.SIMReady = true
 		state.AccessReady = true
 	case "ipsec_up":
+		state.ProxyID = ""
+		if event.Handle != nil && event.Handle.Proxy != nil && event.Handle.Proxy.Enabled {
+			state.ProxyID = strings.TrimSpace(event.Handle.Proxy.ID)
+		}
 		markIMSUnavailable(state, "registering")
 		state.Phase = readyPhase(*state)
 		state.SessionState = "established"
@@ -151,6 +156,7 @@ func (observer *instanceObserver) applyEvent(
 		state.SMSHealthReady = true
 		clearRecoveredFailure(state)
 	case "interrupted":
+		state.ProxyID = ""
 		state.Phase = "interrupted"
 		state.SessionState = "interrupted"
 		state.TunnelReady = false
@@ -159,13 +165,16 @@ func (observer *instanceObserver) applyEvent(
 		state.LastReason = strings.TrimSpace(event.Reason)
 		state.LastRedirectEPDG = strings.TrimSpace(event.RedirectEPDG)
 	case "retrying":
+		state.ProxyID = ""
 		applyRetryingState(state, event.Reason)
 	case "error":
+		state.ProxyID = ""
 		applyRetryingState(state, event.Reason)
 		state.LastErrorClass = "runtime"
 		state.LastError = firstNonEmptyString(event.Message, event.Reason)
 		state.Error = state.LastError
 	case "terminal_error":
+		state.ProxyID = ""
 		state.Phase = "error"
 		state.SessionState = "error"
 		state.TunnelReady = false
@@ -175,6 +184,7 @@ func (observer *instanceObserver) applyEvent(
 		state.LastError = firstNonEmptyString(event.Message, event.Reason)
 		state.Error = state.LastError
 	case "stopped":
+		state.ProxyID = ""
 		state.Phase = "stopped"
 		state.SessionState = "stopped"
 		state.TunnelReady = false

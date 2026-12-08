@@ -365,6 +365,7 @@ func (a *Agent) completeOutboundInvite(ctx context.Context, call *Call, response
 		if _, err := a.sendCallDialogRequest(ctx, call, buildIMSACKForStatus(a, call, response.StatusCode)); err != nil {
 			return fmt.Errorf("voice: send INVITE ACK: %w", err)
 		}
+		logging.Info("IMS 主叫已发送接通 ACK", "device", a.deviceID, "status", response.StatusCode)
 	}
 	call.MarkACKSent()
 	if !accepted {

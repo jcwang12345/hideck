@@ -166,6 +166,21 @@ func (g *Gateway) IncomingCalls(deviceID string) ([]IncomingCall, error) {
 	return agent.IncomingCalls(), nil
 }
 
+// PauseCallsWhileIdle protects a maintenance operation from new IMS INVITEs.
+func (g *Gateway) PauseCallsWhileIdle(deviceID string) (func(), bool) {
+	if agent := g.internalAgent(deviceID); agent != nil {
+		return agent.PauseCallsWhileIdle()
+	}
+	if agent, err := g.incomingAgent(deviceID); err == nil && agent != nil {
+		pauser, ok := agent.(interface{ PauseCallsWhileIdle() (func(), bool) })
+		if !ok {
+			return nil, false
+		}
+		return pauser.PauseCallsWhileIdle()
+	}
+	return func() {}, true
+}
+
 // AnswerIncomingCall sends the client's SDP answer over the retained IMS
 // INVITE transaction and starts the RTP relay.
 func (g *Gateway) AnswerIncomingCall(ctx context.Context, request AnswerRequest) (AnswerResult, error) {

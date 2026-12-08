@@ -3995,6 +3995,22 @@ paths:
       responses:
         '200': { description: 当前用户与会话 }
         '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [identity]
+      summary: 修改当前账号的昵称
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nickname]
+              properties:
+                nickname: { type: string, maxLength: 32 }
+      responses:
+        '200': { description: 已更新的当前账号 }
+        '400': { description: 昵称无效 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /auth/logout:
     post:
       tags: [identity]
@@ -4021,6 +4037,7 @@ paths:
               required: [username, password]
               properties:
                 username: { type: string }
+                nickname: { type: string, maxLength: 32 }
                 password: { type: string, format: password, writeOnly: true }
                 role: { type: string, enum: [admin, member], default: member }
       responses:
@@ -4359,6 +4376,106 @@ paths:
         '409': { description: 当前用户已有通话或没有可用线路 }
         '502': { description: 切卡、IMS 注册或拨号失败 }
 
+  /integrations/ai-voice/batches:
+    post:
+      summary: 导入语音外呼批次
+      security:
+        - AIVoiceIntegrationKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_id, items]
+              properties:
+                external_id: { type: string }
+                batch_date: { type: string, format: date }
+                starts_at: { type: string, format: date-time, description: 供管理员审批确认的开始时间 }
+                user_id: { type: string }
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [external_id, phone, scene, consent_ref]
+                    properties:
+                      external_id: { type: string }
+                      phone: { type: string, description: 带国家区号的国际格式手机号 }
+                      name: { type: string }
+                      condition: { type: string }
+                      health_condition: { type: string }
+                      scene: { type: string, enum: [appointment, follow_up, service, class_reminder] }
+                      consent_ref: { type: string }
+                      course_name: { type: string }
+                      class_starts_at: { type: string, format: date-time }
+      responses:
+        '200': { description: 相同批次的幂等提交，返回批次和开始时间 }
+        '202': { description: 批次已接收，等待管理员审批，返回批次和开始时间 }
+        '400': { description: 导入参数无效 }
+        '401': { description: 企业密钥无效 }
+        '409': { description: 外呼批次编号已存在且提交内容不同 }
+  /integrations/ai-voice/batches/{external_id}:
+    get:
+      summary: 查询外呼批次及拨打结果
+      security:
+        - AIVoiceIntegrationKey: []
+      parameters:
+        - in: path
+          name: external_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 开始时间和每个客户的拨打状态，未接或忙线仅记录本次结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batch_id: { type: string }
+                  external_id: { type: string }
+                  batch_date: { type: string, format: date }
+                  starts_at: { type: string, format: date-time, nullable: true }
+                  stopped: { type: boolean }
+                  user_id: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        external_id: { type: string }
+                        status: { type: string }
+                        reason: { type: string }
+                        answered: { type: boolean }
+                        attempts: { type: integer }
+        '401': { description: 企业密钥无效 }
+        '404': { description: 本企业找不到该外呼批次 }
+  /admin/ai-voice/batches/{id}/approve:
+    post:
+      summary: 批准并安排语音外呼
+      description: 系统在开始时间后按被叫国家或地区调度号码资源中的空闲卡。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [starts_at]
+              properties:
+                starts_at: { type: string, format: date-time }
+      responses:
+        '202': { description: 已加入定时外呼队列 }
+        '400': { description: 开始时间无效 }
+        '403': { description: 需要管理员权限 }
+        '409': { description: 批次已批准、已停止或音频尚未准备好 }
+
 components:
   securitySchemes:
     BearerAuth:
@@ -4369,6 +4486,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: CallTaskImportKey
+    AIVoiceIntegrationKey:
+      type: http
+      scheme: bearer
+      bearerFormat: AIVoiceIntegrationKey
 
   parameters:
     CallHistoryOffset:

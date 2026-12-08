@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'api.dart';
+import 'phone_audio.dart';
 
 class MediaPackets {
   const MediaPackets({this.sent = 0, this.received = 0});
@@ -15,7 +15,8 @@ class MediaPackets {
 abstract interface class CallMedia {
   Future<MediaTicket> prepare({required bool microphone});
   Future<MediaPackets> packets();
-  Future<void> speaker(bool enabled);
+  Future<CallAudioState> audioOutputs();
+  Future<void> selectOutput(CallAudioOutput output);
   void mute(bool enabled);
   Future<void> close();
 }
@@ -27,15 +28,21 @@ class NativeCallMedia implements CallMedia {
   RTCPeerConnection? _peer;
   MediaStream? _microphone;
   MediaTicket? _ticket;
+  bool _androidAudioStarted = false;
+  CallAudioOutput _otherPlatformOutput = CallAudioOutput.earpiece;
 
   @override
   Future<MediaTicket> prepare({required bool microphone}) async {
     if (_peer != null) throw StateError('媒体会话已存在');
     try {
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        await Helper.setAndroidAudioConfiguration(
-          AndroidAudioConfiguration.communication,
-        );
+      if (PhoneAudio.supported) {
+        _androidAudioStarted = true;
+        final managed = await PhoneAudio.beginCall();
+        if (!managed) {
+          await Helper.setAndroidAudioConfiguration(
+            AndroidAudioConfiguration.communication,
+          );
+        }
       }
       final peer = await createPeerConnection({'sdpSemantics': 'unified-plan'});
       _peer = peer;
@@ -157,7 +164,46 @@ class NativeCallMedia implements CallMedia {
       value is num ? value.toInt() : int.tryParse('$value') ?? 0;
 
   @override
-  Future<void> speaker(bool enabled) => Helper.setSpeakerphoneOn(enabled);
+  Future<CallAudioState> audioOutputs() async {
+    if (!PhoneAudio.supported) {
+      return (
+        available: const [CallAudioOutput.earpiece, CallAudioOutput.speaker],
+        current: _otherPlatformOutput,
+      );
+    }
+    final native = await PhoneAudio.callOutputs();
+    if (native.managed) return native.state;
+    final legacy = (await Helper.audiooutputs)
+        .map((device) => CallAudioOutput.byId(device.deviceId))
+        .whereType<CallAudioOutput>()
+        .toList();
+    return (available: legacy, current: native.state.current);
+  }
+
+  @override
+  Future<void> selectOutput(CallAudioOutput output) async {
+    if (!PhoneAudio.supported) {
+      await Helper.setSpeakerphoneOn(output == CallAudioOutput.speaker);
+      _otherPlatformOutput = output;
+      return;
+    }
+    final native = await PhoneAudio.callOutputs();
+    if (native.managed) {
+      if (!await PhoneAudio.selectOutput(output)) {
+        throw StateError('当前音频设备不可用');
+      }
+    } else {
+      await Helper.selectAudioOutput(output.id);
+    }
+    final peer = _peer;
+    // Bluetooth can take a moment to establish the communication route.
+    for (var attempt = 0; attempt < 20; attempt++) {
+      if (peer == null || _peer != peer) return;
+      if ((await PhoneAudio.callOutputs()).state.current == output) return;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    throw StateError('手机未切换到${output.label}');
+  }
 
   @override
   void mute(bool enabled) {
@@ -184,6 +230,11 @@ class NativeCallMedia implements CallMedia {
       }
       await _cleanup(stream.dispose);
     }
+    if (_androidAudioStarted) {
+      _androidAudioStarted = false;
+      await _cleanup(PhoneAudio.endCall);
+    }
+    _otherPlatformOutput = CallAudioOutput.earpiece;
     if (ticket != null) await _cleanup(() => api.releaseMedia(ticket));
   }
 

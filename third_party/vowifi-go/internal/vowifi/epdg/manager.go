@@ -103,10 +103,11 @@ func (m *Manager) WaitSlot(
 	}
 }
 
-// ShouldRetryFreshTunnel reports whether the first SWu wait died of a
-// timeout while the caller is still allowed to start again.
+// ShouldRetryFreshTunnel reports whether the initial candidate or tunnel wait
+// timed out while the caller is still allowed to start again.
 func ShouldRetryFreshTunnel(ctx context.Context, err error) bool {
-	return err != nil && ctx != nil && ctx.Err() == nil && errors.Is(err, ErrEstablishmentTimeout)
+	return ctx != nil && ctx.Err() == nil &&
+		(errors.Is(err, ErrEstablishmentTimeout) || errors.Is(err, swu.ErrEPDGInitialResponseTimeout))
 }
 
 func (m *Manager) waitResult(deviceID string) (swu.SessionSnapshot, bool, error) {

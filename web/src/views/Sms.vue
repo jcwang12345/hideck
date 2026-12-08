@@ -23,7 +23,7 @@ import type { NumberPoolResource } from '../types/admin-resources'
 import { Delete24Regular, Person24Regular, Send24Regular } from '@vicons/fluent'
 import 'vue-virtual-scroller/dist/vue-virtual-scroller.css'
 import { formatDeviceDate } from '../utils/deviceTime'
-import { createSmsConversationContext, createSmsDeviceChannels } from '../utils/smsPresentation'
+import { createSmsConversationContext, createSmsDeviceChannels, smsDeviceLabel } from '../utils/smsPresentation'
 import { isNearTimelineEnd } from '../utils/timelineFollow'
 import {
   SMS_THREAD_PAGE_SIZE,
@@ -102,6 +102,7 @@ const filteredThreads = computed(() => {
   if (!q) return threads.value
   return threads.value.filter(t => {
     if (t.peerLower.includes(q)) return true
+    if (t.localPhone?.includes(q)) return true
     return t.lastMessageLower.includes(q)
   })
 })
@@ -196,7 +197,7 @@ const sendEstimate = computed(() => estimateSegments(String(sendForm.value.messa
 type SmsSendMode = 'pool' | 'diagnostic'
 const sendMode = ref<SmsSendMode>('pool')
 const selectedSendDeviceId = ref('')
-const sendDeviceOptions = computed(() => devices.value.map(d => ({ label: `${d.name || d.id}`, value: d.id })))
+const sendDeviceOptions = computed(() => devices.value.filter(d => d.running).map(d => ({ label: smsDeviceLabel(d), value: d.id })))
 const numberPools = ref<NumberPoolResource[]>([])
 const poolsLoading = ref(false)
 const poolsError = ref('')
@@ -230,11 +231,12 @@ const sendRouteReason = computed(() => {
 const sendRouteReady = computed(() => !sendRouteReason.value)
 const contactsDeviceId = computed(() => effectiveSendMode.value === 'diagnostic' ? selectedSendDeviceId.value : '')
 
-const deviceSidebarItems = computed(() => createSmsDeviceChannels(devices.value))
+const deviceSidebarItems = computed(() => devicesLastOkAt.value === null ? [] : createSmsDeviceChannels(devices.value))
 const conversationContext = computed(() => createSmsConversationContext({
   selectedDeviceId: selectedDevice.value,
   thread: selectedThread.value,
-  devices: devices.value
+  devices: devices.value,
+  lastMessage: threadMessages.value.at(-1)
 }))
 
 watch(selectedSendPoolId, () => {
@@ -430,18 +432,20 @@ async function fetchDevices() {
   const result = await smsStore.fetchDevices()
   if (seq !== devicesFetchSeq) return false
   if (result.ok) {
-    devices.value = (result.data || []) as DeviceMgmtListItem[]
-    if (!devices.value.some(device => device.id === selectedSendDeviceId.value)) {
-      selectedSendDeviceId.value = selectedDevice.value !== 'all' && devices.value.some(device => device.id === selectedDevice.value)
+    devices.value = result.data
+    if (!sendDeviceOptions.value.some(device => device.value === selectedSendDeviceId.value)) {
+      selectedSendDeviceId.value = sendDeviceOptions.value.some(device => device.value === selectedDevice.value)
         ? selectedDevice.value
-        : (devices.value[0]?.id || '')
+        : (sendDeviceOptions.value[0]?.value || '')
     }
     devicesLastOkAt.value = Date.now()
     if (selectedDevice.value !== 'all' && !devices.value.some(d => d.id === selectedDevice.value)) {
       selectedDevice.value = 'all'
-      clearSelectedThread(false)
-      mobileStage.value = 'devices'
-      void router.replace({ query: buildSmsQuery('all') })
+      if (!selectedThread.value) {
+        clearSelectedThread(false)
+        mobileStage.value = 'devices'
+      }
+      void router.replace({ query: { ...route.query, device: undefined } })
     }
     return true
   }
@@ -685,6 +689,10 @@ usePollingScheduler(pollRefresh, 5000, {
   backgroundIntervalMs: 15000
 })
 
+usePollingScheduler(async () => {
+  if (!await fetchDevices()) throw new Error('短信设备列表刷新失败')
+}, 15000, { enabled: computed(() => auth.isAdmin) })
+
 watch(
   () => isNarrowLayout.value,
   async (isNarrow) => {
@@ -734,7 +742,9 @@ onUnmounted(() => {
 function openSendModal() {
   sendForm.value.phone = ''
   sendForm.value.message = ''
-  selectedSendDeviceId.value = selectedDevice.value !== 'all' ? selectedDevice.value : (devices.value[0]?.id || '')
+  selectedSendDeviceId.value = sendDeviceOptions.value.some(device => device.value === selectedDevice.value)
+    ? selectedDevice.value
+    : (sendDeviceOptions.value[0]?.value || '')
   selectedSendPoolId.value = chooseSmsPoolID(numberPools.value, selectedSendPoolId.value)
   if (numberPools.value.length === 0 && !poolsLoading.value) void fetchNumberPools()
   showSendModal.value = true
@@ -760,19 +770,23 @@ async function handleSendModal() {
       ? await smsStore.send({
           device_id: selectedSendDeviceId.value,
           phone: sendForm.value.phone.trim(),
+          purpose: 'marketing',
           message: sendForm.value.message.trim()
         })
       : await smsStore.send({
           pool_id: selectedSendPoolId.value,
           number_id: selectedSendNumberId.value || undefined,
           phone: sendForm.value.phone.trim(),
+          purpose: 'marketing',
           message: sendForm.value.message.trim()
         })
     if (!result.ok) {
       ElMessage.error('发送失败：' + smsDispatchErrorMessage(result.error))
       return
     }
-    if (result.data.submissionWarning) {
+    if (result.data.queuedNotice) {
+      ElMessage.info(result.data.queuedNotice)
+    } else if (result.data.submissionWarning) {
       ElMessage.warning(result.data.submissionWarning)
     } else {
       const parts = result.data.partsTotal
@@ -793,6 +807,7 @@ async function sendToCurrentThread() {
   const t = selectedThread.value
   if (!t) return
   const text = String(composer.value || '').trim()
+  const replyID = threadMessages.value.slice().reverse().find(m => m.type === 1)?.id
   if (!text) return
   if (!sendRouteReady.value) {
     ElMessage.warning(sendRouteReason.value)
@@ -801,12 +816,14 @@ async function sendToCurrentThread() {
   sending.value = true
   try {
     const result = effectiveSendMode.value === 'diagnostic'
-      ? await smsStore.send({ iccid: t.iccid, phone: t.peer, message: text })
+      ? await smsStore.send({ iccid: t.iccid, phone: t.peer, message: text, purpose: 'reply', reply_to_id: replyID })
       : await smsStore.send({
           pool_id: selectedSendPoolId.value,
           number_id: selectedSendNumberId.value || undefined,
           phone: t.peer,
-          message: text
+          message: text,
+          purpose: 'reply',
+          reply_to_id: replyID
         })
     if (!result.ok) {
       ElMessage.error('发送失败：' + smsDispatchErrorMessage(result.error))
@@ -1107,6 +1124,7 @@ async function confirmDeleteThread(thread: SmsThread) {
           <small class="text-xs text-[var(--ui-text-muted)]">本地号码会按最终调度线路的归属地转换为国际格式；也可直接输入 + 国家码。</small>
         </el-form-item>
         <el-form-item label="短信内容">
+          <p class="mb-1 text-xs text-[var(--ui-muted)]">发往美国号码的新建短信按营销规则处理。客服回复请从原会话发送。</p>
           <el-input
             v-model="sendForm.message"
             type="textarea"

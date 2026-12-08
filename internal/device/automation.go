@@ -40,6 +40,14 @@ func (p *Pool) ApplyCurrentCardPolicy(deviceID, reason string) error {
 // SwitchESIMProfileAndWait waits for both the asynchronous recovery flow and
 // the runtime ICCID projection, not only the initial EnableProfile response.
 func (p *Pool) SwitchESIMProfileAndWait(ctx context.Context, deviceID, iccid, aid string) error {
+	return p.switchESIMProfileAndWait(ctx, deviceID, iccid, aid, "", nil)
+}
+
+func (p *Pool) SwitchESIMProfileWhileIdleAndWait(ctx context.Context, deviceID, iccid, aid, eid string, acquireIdle func() (func(), error)) error {
+	return p.switchESIMProfileAndWait(ctx, deviceID, iccid, aid, eid, acquireIdle)
+}
+
+func (p *Pool) switchESIMProfileAndWait(ctx context.Context, deviceID, iccid, aid, eid string, acquireIdle func() (func(), error)) error {
 	if p == nil {
 		return errors.New("device pool is unavailable")
 	}
@@ -65,7 +73,7 @@ func (p *Pool) SwitchESIMProfileAndWait(ctx context.Context, deviceID, iccid, ai
 	owner := captureAutomationDeviceOwner(worker)
 	transition := p.policyTransitionFor(deviceID)
 	epochBeforeSwitch := policySwitchEpoch(transition)
-	if _, err := worker.EsimMgr.SwitchProfileWithResult(ctx, target, strings.TrimSpace(aid)); err != nil {
+	if _, err := worker.EsimMgr.SwitchProfileWhileIdle(ctx, target, strings.TrimSpace(aid), eid, acquireIdle); err != nil {
 		return fmt.Errorf("switch device %s to profile %s: %w", deviceID, target, err)
 	}
 	expectedEpoch := policySwitchEpoch(transition)

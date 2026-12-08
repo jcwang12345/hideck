@@ -263,6 +263,9 @@ func (s *Service) Assign(ctx context.Context, userID string, input Assignment) (
 		if err := bindSubscriptionWindow(tx, &sub, input.Lines); err != nil {
 			return err
 		}
+		if err := setIncomingNumbers(sub.Lines, input.IncomingNumberIDs); err != nil {
+			return err
+		}
 		if err := tx.Omit("Lines").Create(&sub).Error; err != nil {
 			return err
 		}

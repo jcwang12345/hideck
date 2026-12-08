@@ -31,11 +31,7 @@ outbound_limits:
   # call_number_daily:
   #   per_day: 100
   #   timezone: Asia/Shanghai
-  # 禁发时段采用指定时区的当地时间，起点包含，终点不包含。
-  # sms_quiet_hours:
-  #   timezone: America/New_York
-  #   start_hour: 8
-  #   end_hour: 21
+  # 美国营销短信的允许时段在后台「系统设置 → 短信发送策略」修改，按收件人当地时间执行。
   # 按卡覆盖：键必须是加引号的 ICCID，未写字段继承全局配置。
   cards: {}
   # cards:

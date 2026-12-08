@@ -19,6 +19,7 @@ import (
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/e911"
 	"github.com/yibaiba/hideck/internal/esim"
+	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/modem"
 	"github.com/yibaiba/hideck/internal/pcsc"
 	proxytraffic "github.com/yibaiba/hideck/internal/proxy/traffic"
@@ -446,6 +447,8 @@ type deviceMgmtListModem struct {
 type deviceMgmtListItem struct {
 	ID                     string                            `json:"id"`
 	Name                   string                            `json:"name"`
+	RailIMEI               string                            `json:"rail_imei,omitempty"`
+	RailPhone              string                            `json:"rail_phone,omitempty"`
 	Running                bool                              `json:"running"`
 	Healthy                bool                              `json:"healthy"`
 	ControlOnline          bool                              `json:"control_online"`
@@ -493,6 +496,7 @@ type voWiFiRuntimeDTO struct {
 	LastErrorClass     string    `json:"last_error_class"`
 	LastError          string    `json:"last_error"`
 	LastReason         string    `json:"last_reason"`
+	ProxyID            string    `json:"proxy_id,omitempty"`
 	UpdatedAt          time.Time `json:"updated_at"`
 	MWIKnown           bool      `json:"mwi_known"`
 	MWIMessagesWaiting bool      `json:"mwi_messages_waiting"`
@@ -523,6 +527,7 @@ func runtimeStateToDTO(st runtimehost.State, status modem.DeviceStatus) *voWiFiR
 		LastErrorClass: st.LastErrorClass,
 		LastError:      st.LastError,
 		LastReason:     st.LastReason,
+		ProxyID:        st.ProxyID,
 		UpdatedAt:      st.UpdatedAt,
 	}
 }
@@ -600,6 +605,9 @@ func lifecycleSnapshotForAPI(pool *device.Pool, deviceID string) device.Lifecycl
 
 func lifecyclePhaseForAPI(snap device.LifecycleSnapshot, workerRunning bool, controlOnline bool) string {
 	phase := lifecyclePhaseString(snap)
+	if !workerRunning && isLifecycleActiveForAPI(phase) && !snap.Deadline.IsZero() && !time.Now().Before(snap.Deadline) {
+		return string(device.LifecyclePhaseOffline)
+	}
 	if workerRunning && controlOnline {
 		switch phase {
 		case string(device.LifecyclePhaseOffline),
@@ -831,12 +839,28 @@ func overviewLocalPhone(imsi, iccid string) string {
 }
 
 func (s *Server) handleDeviceMgmtList(c *gin.Context) {
+	if c.Query("rail") == railWithPhone || c.Query("rail") == railIMEIOnly {
+		principal, ok := CurrentPrincipal(c)
+		if !ok || !principal.HasRole(identity.RoleAdmin) {
+			abortAuthorization(c, http.StatusForbidden, "forbidden", "只有管理员可以查看设备标识")
+			return
+		}
+	}
 	s.useDeviceMgmtList(c)
 }
 
 func (s *Server) useDeviceMgmtList(c businessContext) {
+	if s.terminalCenterOnly {
+		c.JSON(http.StatusOK, gin.H{"devices": []deviceMgmtListItem{}, "device_limit": 0})
+		return
+	}
 	workers := s.pool.GetAllWorkers()
 	managed := config.ListDevices()
+	rail := c.Query("rail")
+	var numbers db.SIMPhoneNumberIndex
+	if rail == railWithPhone {
+		numbers, _ = db.GetLearnedSIMPhoneNumberIndex()
+	}
 	cfgByID := map[string]config.DeviceConfig{}
 	for _, d := range managed {
 		cfgByID[d.ID] = d
@@ -894,6 +918,12 @@ func (s *Server) useDeviceMgmtList(c businessContext) {
 		}
 		item.ModemVoice = s.pool.ModemVoiceStatus(w.ID)
 		s.applyLifecycleToListItem(&item, true, cfg)
+		if rail == railWithPhone || rail == railIMEIOnly {
+			item.RailIMEI = railIMEI(status.IMEI, cfg.ModemIMEI)
+		}
+		if rail == railWithPhone && controlOnline && !s.pool.IsESIMSwitching(w.ID) && sameICCID(status.ICCID, w.CurrentICCID()) {
+			item.RailPhone = learnedProfileNumber(numbers, status.ICCID, w.GetCachedIMSI())
+		}
 		items = append(items, item)
 	}
 
@@ -921,6 +951,9 @@ func (s *Server) useDeviceMgmtList(c businessContext) {
 			Modem:                  deviceMgmtListModem{},
 		}
 		s.applyLifecycleToListItem(&item, false, dc)
+		if rail == railWithPhone || rail == railIMEIOnly {
+			item.RailIMEI = railIMEI(dc.ModemIMEI)
+		}
 		items = append(items, item)
 	}
 
@@ -1916,6 +1949,16 @@ func (s *Server) useDeviceMgmtExecuteAT(c businessContext) {
 	if len(cmd) > 512 {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "cmd 过长"})
 		return
+	}
+	// Modems accept basic verbs after a semicolon without a repeated AT prefix.
+	commands := strings.FieldsFunc(cmd, func(r rune) bool { return r == ';' || r == '\r' || r == '\n' })
+	for _, command := range commands {
+		verb := strings.ToUpper(strings.Join(strings.Fields(command), ""))
+		verb = strings.TrimPrefix(verb, "AT")
+		if strings.HasPrefix(verb, "D") || strings.HasPrefix(verb, "A") || strings.HasPrefix(verb, "+CHLD") {
+			c.JSON(http.StatusForbidden, gin.H{"status": "error", "message": "通话必须经过前置代理，请使用电话功能"})
+			return
+		}
 	}
 
 	worker := s.pool.GetWorker(id)

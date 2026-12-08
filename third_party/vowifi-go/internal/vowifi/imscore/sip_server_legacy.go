@@ -140,12 +140,20 @@ func (s *Service) AnswerServerInvite(
 	if err := handle.markResponding(); err != nil {
 		return nil, err
 	}
-	if err := handle.tx.Respond(response); err != nil {
-		return nil, err
-	}
+	// A peer can ACK as soon as the transport writes 2xx. Install the dialog
+	// first so that ACK can be matched even before Respond returns.
 	dialog := newServerDialogHandle(handle.req, response)
 	dialog.inviteTx = handle.tx
 	s.storeServerDialog(dialog, handle.req)
+	if err := handle.tx.Respond(response); err != nil {
+		s.dialogs().delete(dialog.id)
+		_ = closeDialogSessions(dialog)
+		return nil, err
+	}
+	s.traceInboundInviteAnswer(handle.req, response)
+	if handle.runtime != nil {
+		go s.retransmitInviteAnswer(dialog, handle.runtime)
+	}
 	return dialog, nil
 }
 

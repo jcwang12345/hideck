@@ -26,6 +26,17 @@ func (Runtime) Start(
 	if req.DeviceID == "" {
 		return RuntimeStartResult{TraceID: req.TraceID}, errors.New("runtimecore: device ID is required")
 	}
+	if req.ProxyCandidates != nil {
+		if len(req.ProxyCandidates) == 0 {
+			return RuntimeStartResult{TraceID: req.TraceID}, ErrProxyUnavailable
+		}
+		for _, candidate := range req.ProxyCandidates {
+			if !candidate.Enabled || strings.TrimSpace(candidate.ID) == "" || strings.TrimSpace(candidate.Addr) == "" {
+				return RuntimeStartResult{TraceID: req.TraceID}, ErrProxyUnavailable
+			}
+		}
+		req.Proxy = &req.ProxyCandidates[0]
+	}
 	if req.registrarPenalties == nil {
 		req.registrarPenalties = imscore.NewRegistrarPenaltyStore()
 	}
@@ -62,6 +73,7 @@ func runReconnectLoop(
 	req *RuntimeStartRequest,
 ) (RuntimeStartResult, error) {
 	result := RuntimeStartResult{TraceID: req.TraceID}
+	proxyIndex := 0
 	err := RunLoop(
 		ctx,
 		req.ReconnectDelay,
@@ -70,13 +82,16 @@ func runReconnectLoop(
 		func(runCtx context.Context) error {
 			started, err := (Runtime{}).startOnce(runCtx, req)
 			if err != nil {
+				advanceVoiceProxy(req, &proxyIndex, err)
 				return applyRedirectOverride(req, err)
 			}
 			result = started
 			if started.Session == nil {
 				return nil
 			}
-			return applyRedirectOverride(req, runUntilInterrupted(runCtx, req, started.Session))
+			err = runUntilInterrupted(runCtx, req, started.Session)
+			advanceVoiceProxy(req, &proxyIndex, err)
+			return applyRedirectOverride(req, err)
 		},
 	)
 	return result, err

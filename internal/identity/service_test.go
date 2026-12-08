@@ -32,6 +32,43 @@ func newTestService(t *testing.T) (*Service, *gorm.DB, *time.Time) {
 	return service, database, &now
 }
 
+func TestEnterpriseFirstAssignmentPreservesHistoryButTransfersHaveCutoffs(t *testing.T) {
+	service, _, clock := newTestService(t)
+	ctx := t.Context()
+	first, err := service.SaveEnterprise(ctx, "", "First company")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.SaveEnterprise(ctx, "", "Second company")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := service.CreateUser(ctx, "existing-operator", "MemberPassword9!", RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := func(enterprise string, role EnterpriseRole, expectCutoff bool) {
+		t.Helper()
+		*clock = clock.Add(time.Hour)
+		updated, err := service.UpdateUser(ctx, member.ID, UserPatch{EnterpriseID: &enterprise, EnterpriseRole: &role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expectCutoff {
+			if updated.EnterpriseJoinedAt == nil || !updated.EnterpriseJoinedAt.Equal(*clock) {
+				t.Fatalf("cutoff = %v, want %v", updated.EnterpriseJoinedAt, *clock)
+			}
+		} else if updated.EnterpriseJoinedAt != nil {
+			t.Fatalf("first assignment discarded standalone history at %v", updated.EnterpriseJoinedAt)
+		}
+	}
+	step(first.ID, EnterpriseEmployee, false)
+	step(first.ID, EnterpriseAdmin, false)
+	step(second.ID, EnterpriseEmployee, true)
+	step("", "", true)
+	step(first.ID, EnterpriseAdmin, true)
+}
+
 func TestBootstrapAdminHashesLegacyPasswordAndIsIdempotent(t *testing.T) {
 	service, database, _ := newTestService(t)
 	ctx := context.Background()

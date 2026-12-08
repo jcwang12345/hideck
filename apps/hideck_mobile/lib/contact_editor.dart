@@ -31,9 +31,11 @@ class _ContactEditor extends StatefulWidget {
 class _ContactEditorState extends State<_ContactEditor> {
   final _form = GlobalKey<FormState>();
   final _name = TextEditingController();
+  final _note = TextEditingController();
   late final TextEditingController _number;
   bool _saving = false;
   bool _nameEdited = false;
+  bool _noteEdited = false;
   String _error = '';
 
   String get _deviceId => widget.fromCall?.deviceId ?? '';
@@ -48,11 +50,11 @@ class _ContactEditorState extends State<_ContactEditor> {
   Future<void> _loadExisting(String number) async {
     try {
       final contact = await widget.api.lookupContact(number, _deviceId);
-      if (mounted && !_saving && !_nameEdited && _number.text == number) {
-        _name.text = contact.name;
-      }
+      if (!mounted || _saving || _number.text != number) return;
+      if (!_nameEdited) _name.text = contact.name;
+      if (!_noteEdited) _note.text = contact.note;
     } on Exception {
-      // Prefilling the name is optional, even if the lookup is unavailable.
+      // Existing contact details are optional when lookup is unavailable.
     }
   }
 
@@ -67,6 +69,7 @@ class _ContactEditorState extends State<_ContactEditor> {
         name: _name.text.trim(),
         number: _number.text.trim(),
         deviceId: _deviceId,
+        note: _noteEdited ? _note.text.trim() : null,
       );
       if (mounted) _close(true);
     } catch (error) {
@@ -97,6 +100,7 @@ class _ContactEditorState extends State<_ContactEditor> {
   @override
   void dispose() {
     _name.dispose();
+    _note.dispose();
     _number.dispose();
     super.dispose();
   }
@@ -129,10 +133,23 @@ class _ContactEditorState extends State<_ContactEditor> {
               enabled: !_saving,
               decoration: const InputDecoration(labelText: '电话号码'),
               keyboardType: TextInputType.phone,
-              textInputAction: TextInputAction.done,
-              onFieldSubmitted: (_) => unawaited(_save()),
+              textInputAction: TextInputAction.next,
+              onChanged: (_) {
+                if (!_noteEdited) _note.clear();
+              },
               validator: (value) =>
                   value?.trim().isNotEmpty == true ? null : '请输入电话号码',
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              key: const Key('contact-note'),
+              controller: _note,
+              enabled: !_saving,
+              decoration: const InputDecoration(labelText: '备注（选填）'),
+              keyboardType: TextInputType.multiline,
+              minLines: 1,
+              maxLines: 3,
+              onChanged: (_) => _noteEdited = true,
             ),
             if (_error.isNotEmpty) ...[
               const SizedBox(height: 12),

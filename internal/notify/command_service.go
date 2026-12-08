@@ -28,12 +28,14 @@ type HelpDevice struct {
 }
 
 type HelpDevicesProvider func() []HelpDevice
+type TerminalCommandHandler func(CommandDefinition, CommandContext, []string) (string, bool)
 
 type CommandService struct {
 	mu                  sync.RWMutex
 	definitions         map[string]CommandDefinition
 	handlers            map[string]CommandHandler
 	helpDevicesProvider HelpDevicesProvider
+	terminalHandler     TerminalCommandHandler
 }
 
 func NewCommandService(handlers map[string]CommandHandler) *CommandService {
@@ -68,9 +70,20 @@ func (s *CommandService) Execute(ctx CommandContext, input string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	s.mu.RLock()
+	route, definition := s.terminalHandler, s.definitions[name]
+	s.mu.RUnlock()
 	handler := s.handler(name)
 	if handler == nil {
 		return "", fmt.Errorf("%w: /%s", ErrUnknownCommand, name)
+	}
+	if route != nil && definition.Name != "" {
+		if reply, handled := route(definition, ctx, args); handled {
+			if definition.Name == "list" {
+				return handler(ctx, args) + "\n" + reply, nil
+			}
+			return reply, nil
+		}
 	}
 	return handler(ctx, args), nil
 }
@@ -117,6 +130,12 @@ func (s *CommandService) SetHandler(name string, handler CommandHandler) error {
 	}
 	s.handlers[name] = handler
 	return nil
+}
+
+func (s *CommandService) SetTerminalHandler(handler TerminalCommandHandler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.terminalHandler = handler
 }
 
 func (s *CommandService) SetHelpDevicesProvider(provider HelpDevicesProvider) {

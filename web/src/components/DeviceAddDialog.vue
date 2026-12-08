@@ -11,6 +11,7 @@ const props = defineProps<{
   unconfiguredDiscovered: DiscoveredDevice[]
   addSelected: DiscoveredDevice | null
   addConfig: DeviceConfigDTO
+  idError: string
   addSaving: boolean
 }>()
 
@@ -143,8 +144,9 @@ watch(
 
     <div class="add-device-grid">
       <label class="add-device-field">
-        <span>ID</span>
-        <el-input v-model="addConfig.id" placeholder="例如 wwan0" />
+        <span>设备 ID</span>
+        <el-input v-model="addConfig.id" placeholder="例如 wwan0" :aria-invalid="!!idError" />
+        <small v-if="idError" class="add-device-id-error" role="alert">{{ idError }}</small>
       </label>
       <label v-if="isPCSCBackendOnly" class="add-device-field">
         <span>SIM PIN 环境变量名</span>
@@ -201,7 +203,7 @@ watch(
     <template #footer>
       <div class="add-device-footer">
         <el-button @click="closeDialog" class="ui-button-plain">取消</el-button>
-        <el-button type="primary" :loading="addSaving" @click="emit('save')" class="!border-0">
+        <el-button type="primary" :loading="addSaving" :disabled="!addSelected || !!idError" @click="emit('save')" class="!border-0">
           <el-icon><Save24Regular /></el-icon>
           保存
         </el-button>
@@ -215,6 +217,10 @@ watch(
   margin: 0 0 12px;
   color: var(--ui-text-muted);
   font-size: var(--ui-font-body-sm);
+}
+
+.add-device-id-error {
+  color: var(--ui-danger);
 }
 
 .add-device-list {

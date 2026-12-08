@@ -6,6 +6,7 @@ import ResourceEditorDrawer from '../components/resources/ResourceEditorDrawer.v
 import { useResourceCollection } from '../composables/useResourceCollection'
 import { useResourceDeletion } from '../composables/useResourceDeletion'
 import { adminResourcesService } from '../services/admin-resources'
+import { devicesService, type NetworkTerminal } from '../services/devices'
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
 import type {
@@ -17,6 +18,7 @@ import {
   e164Error,
   poolDescriptionError,
   poolNameError,
+  selectDeviceNumberSources,
   validatePoolMembers
 } from '../utils/resourceManagement'
 import { displayStatus, displayValue, maskIdentifier, statusTone } from '../utils/resourcePresentation'
@@ -32,6 +34,7 @@ const auth = useAuthStore()
 const poolsState = useResourceCollection(adminResourcesService.numberPools)
 const numbersState = useResourceCollection(adminResourcesService.phoneNumbers)
 const cardsState = useResourceCollection(adminResourcesService.cards)
+const terminals = ref<NetworkTerminal[]>([])
 const { deletingID, confirmDeletion } = useResourceDeletion()
 
 const poolDrawerOpen = ref(false)
@@ -62,7 +65,8 @@ const numberDraft = reactive({
   label: '',
   subscription_profile_id: '',
   status: 'available',
-  allowedCallingCodes: ''
+  allowedCallingCodes: '',
+  sharedIncoming: false
 })
 
 const columns = computed<ResourceColumn[]>(() => [
@@ -93,24 +97,35 @@ const rows = computed<ResourceRow[]>(() => poolsState.items.value.map((pool, ind
 
 const poolByID = computed(() => new Map(poolsState.items.value.map(pool => [String(pool.id || ''), pool])))
 const numberByID = computed(() => new Map(numbersState.items.value.map(number => [number.id, number])))
+const numberSourceCards = computed(() => selectDeviceNumberSources(cardsState.items.value, numbersState.items.value))
 const deviceNumberOptions = computed(() => {
   const result: DeviceNumberOption[] = []
-  for (const card of cardsState.items.value) {
+  for (const card of numberSourceCards.value) {
     const profileID = card.active_profile_id || ''
     const e164 = card.detected_number || ''
     if (!card.device_id || !profileID || e164Error(e164)) continue
-    const deviceLabel = card.device_name && card.device_name !== card.device_id
-      ? `${card.device_name} (${card.device_id})` : card.device_id
+    const deviceLabel = card.device_name || card.device_id
     result.push({ profileID, e164, label: `${deviceLabel} · ${e164}` })
   }
   return result
 })
+const devicesWithoutNumbers = computed(() => numberSourceCards.value
+  .filter(card => card.device_id && card.active_profile_id && card.status !== 'offline' && e164Error(card.detected_number || ''))
+  .map(card => ({ id: card.active_profile_id ?? '', label: card.device_name || card.device_id || '' })))
+const terminalsWithoutCards = computed(() => terminals.value.filter(terminal =>
+  !cardsState.loading.value &&
+  !cardsState.items.value.some(card => card.device_id?.startsWith(terminal.id + '~') && card.status !== 'offline')
+))
 const editingPool = computed(() => poolByID.value.get(selectedPoolID.value))
 const editingNumber = computed(() => numberByID.value.get(selectedNumberID.value))
 const importableDeviceNumbers = computed(() => deviceNumberOptions.value.filter(option =>
   !numbersState.items.value.some(number => number.e164 === option.e164 &&
     (number.device_verified || (number.subscription_profile_id && number.subscription_profile_id !== option.profileID)))
 ))
+const catalogedDeviceNumbers = computed(() => {
+  const importable = new Set(importableDeviceNumbers.value.map(option => option.profileID))
+  return deviceNumberOptions.value.filter(option => !importable.has(option.profileID))
+})
 const deviceNumberLabels = {
   current: 'SIM 在位',
   not_present: 'SIM 不在位',
@@ -163,12 +178,19 @@ function numberLabel(number: PhoneNumberResource | undefined) {
   return [number.e164, number.label].filter(Boolean).join(' · ')
 }
 
+function refreshNumberSources() {
+  void cardsState.load()
+  void devicesService.listTerminals().then(result => {
+    if (result.ok) terminals.value = result.data.terminals
+  })
+}
+
 function openCreatePool() {
   selectedPoolID.value = ''
   Object.assign(poolDraft, { name: '', description: '', enabled: true, members: [] })
   formError.value = ''
   poolDrawerOpen.value = true
-  void cardsState.load()
+  refreshNumberSources()
 }
 
 function openEditPool(pool: NumberPoolResource | undefined) {
@@ -187,7 +209,7 @@ function openEditPool(pool: NumberPoolResource | undefined) {
   })
   formError.value = ''
   poolDrawerOpen.value = true
-  void cardsState.load()
+  refreshNumberSources()
 }
 
 function memberSelected(id: string) {
@@ -270,11 +292,11 @@ async function savePool() {
 function openCreateNumber() {
   selectedNumberID.value = ''
   Object.assign(numberDraft, {
-    label: '', subscription_profile_id: '', status: 'available', allowedCallingCodes: ''
+    label: '', subscription_profile_id: '', status: 'available', allowedCallingCodes: '', sharedIncoming: false
   })
   formError.value = ''
   numberDrawerOpen.value = true
-  void cardsState.load()
+  refreshNumberSources()
 }
 
 function openEditNumber(number: PhoneNumberResource) {
@@ -283,7 +305,8 @@ function openEditNumber(number: PhoneNumberResource) {
     label: number.label || '',
     subscription_profile_id: number.subscription_profile_id || '',
     status: number.status || 'available',
-    allowedCallingCodes: number.allowed_calling_codes?.join('、') || ''
+    allowedCallingCodes: number.allowed_calling_codes?.join('、') || '',
+    sharedIncoming: number.shared_incoming === true
   })
   formError.value = ''
   numberDrawerOpen.value = true
@@ -309,7 +332,7 @@ async function saveNumber() {
   if (existing) {
     try {
       await ElMessageBox.confirm(
-        `将更新号码资源「${numberLabel(existing)}」的标签、状态和外呼白名单。`,
+        `将更新号码资源「${numberLabel(existing)}」的配置。`,
         `更新号码：${existing.e164}`,
         { confirmButtonText: '确认更新', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false }
       )
@@ -327,7 +350,8 @@ async function saveNumber() {
       subscription_profile_id: existing ? undefined : option?.profileID,
       e164: existing ? undefined : option?.e164,
       status: numberDraft.status,
-      allowed_calling_codes: draftCallingCodes.value
+      allowed_calling_codes: draftCallingCodes.value,
+      shared_incoming: numberDraft.sharedIncoming
     })
     await refreshAll()
     numberDrawerOpen.value = false
@@ -469,6 +493,12 @@ function deleteNumber(number: PhoneNumberResource) {
       <p v-else class="resource-form-hint">
         {{ cardsState.loading.value ? '正在读取设备号码……' : '暂无可选号码。请在设备管理中确认 SIM 已识别到本机号码。' }}
       </p>
+      <p v-if="devicesWithoutNumbers.length" class="resource-form-hint">
+        暂未读到本机号码的设备：{{ devicesWithoutNumbers.map(device => device.label).join('、') }}。读取到号码后即可选择。
+      </p>
+      <p v-for="terminal in terminalsWithoutCards" :key="terminal.id" class="resource-form-hint">
+        {{ terminal.name }} · {{ terminal.online ? '暂无可入池的 SIM 号码' : '终端离线' }}
+      </p>
     </section>
 
     <template #actions>
@@ -491,10 +521,27 @@ function deleteNumber(number: PhoneNumberResource) {
       <el-form-item v-else label="设备号码" required>
         <el-select v-model="numberDraft.subscription_profile_id" filterable :loading="cardsState.loading.value" placeholder="选择设备和号码">
           <el-option v-for="option in importableDeviceNumbers" :key="option.profileID" :label="option.label" :value="option.profileID" />
+          <el-option
+            v-for="device in devicesWithoutNumbers"
+            :key="device.id"
+            :label="`${device.label} · 未读到本机号码`"
+            :value="device.id"
+            disabled
+          />
+          <el-option
+            v-for="option in catalogedDeviceNumbers"
+            :key="option.profileID"
+            :label="`${option.label} · 已在号码资源`"
+            :value="option.profileID"
+            disabled
+          />
         </el-select>
         <p v-if="cardsState.error.value" class="resource-form-error">{{ cardsState.error.value.message }}</p>
-        <p v-else-if="!cardsState.loading.value && !importableDeviceNumbers.length" class="resource-form-hint">
-          {{ deviceNumberOptions.length ? '当前识别出的号码均已有目录记录。' : '请在设备管理中确认 SIM 已识别到本机号码。' }}
+        <p v-else-if="!cardsState.loading.value && !importableDeviceNumbers.length && !devicesWithoutNumbers.length && !catalogedDeviceNumbers.length" class="resource-form-hint">
+          请在设备管理中确认 SIM 已识别到本机号码。
+        </p>
+        <p v-for="terminal in terminalsWithoutCards" :key="terminal.id" class="resource-form-hint">
+          {{ terminal.name }} · {{ terminal.online ? '暂无可入池的 SIM 号码' : '终端离线' }}
         </p>
       </el-form-item>
       <el-form-item label="标签">
@@ -510,6 +557,10 @@ function deleteNumber(number: PhoneNumberResource) {
       <el-form-item label="外呼区号白名单">
         <el-input v-model="numberDraft.allowedCallingCodes" type="textarea" :rows="2" placeholder="+1、+44、+852" aria-label="外呼区号白名单" />
         <p class="resource-form-hint">多个区号用逗号或空格分开。留空表示不限。+1 包含美国、加拿大等共用此区号的地区。</p>
+      </el-form-item>
+      <el-form-item label="共享接听">
+        <el-switch v-model="numberDraft.sharedIncoming" aria-label="共享接听" />
+        <p class="resource-form-hint">开启后，首位用户接通时，另一位获准接听的用户可以加入同一通话。</p>
       </el-form-item>
     </el-form>
     <template #actions>

@@ -9,11 +9,17 @@ import (
 	"time"
 
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
+	"github.com/yibaiba/hideck/pkg/logger"
 )
 
 var calleePattern = regexp.MustCompile(`^\+?[0-9]{1,32}$`)
 var dtmfPattern = regexp.MustCompile(`^[0-9*#]$`)
 var errActiveCallNotFound = errors.New("phone: active call not found")
+
+// ErrDeviceBusy is returned before the gateway is asked to dial.
+var ErrDeviceBusy = errors.New("already has an active call")
+
+const taskRingTimeout = 30 * time.Second
 
 // ErrHoldUnavailable is returned when originating hold/resume is refused as not aligned.
 var ErrHoldUnavailable = errors.New("保持未对齐，暂不可用")
@@ -51,6 +57,7 @@ func (s *Service) startCall(ctx context.Context, request StartCallRequest, promp
 	snapshot, err := s.gateway.BeginCall(ctx, voicehost.BeginCallRequest{
 		DeviceID: request.DeviceID, Callee: destination, SDP: media.initialOutboundSDP(),
 		CaptureBasePath: s.captureBase(request.DeviceID, startedAt),
+		ExpectedICCID:   request.ExpectedICCID, ExpectedSourceNumber: request.SourceNumber,
 	})
 	// A backend may retain a physical call after a failed dial/cleanup. Keep
 	// that call controllable while still returning the original failure.
@@ -91,7 +98,52 @@ func (s *Service) startCall(ctx context.Context, request StartCallRequest, promp
 	for _, event := range pendingEvents {
 		s.dispatchCallEvent(event)
 	}
-	return s.callView(call.view.CallID, request.Lease), err
+	if request.CallTaskSequence {
+		callID, deviceID := snapshot.CallID, request.DeviceID
+		s.mu.Lock()
+		if !call.terminal && call.view.AnsweredAt == nil {
+			call.taskRingTimer = time.AfterFunc(taskRingTimeout, func() {
+				s.expireTaskRing(callID, deviceID)
+			})
+		}
+		s.mu.Unlock()
+	}
+	// A fast reject can finalize and remove this call before the dial reply.
+	s.mu.RLock()
+	view := call.snapshot(request.Lease)
+	s.mu.RUnlock()
+	return view, err
+}
+
+func (s *Service) expireTaskRing(callID, deviceID string) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	// The terminal may already know about an answer still in transit to the center.
+	if live := s.gateway.ActiveCall(deviceID); live != nil && live.CallID == callID &&
+		(strings.EqualFold(live.State, "connected") || strings.EqualFold(live.State, "held")) {
+		return
+	}
+	s.mu.Lock()
+	call := s.calls[callID]
+	if call == nil || call.terminal || call.view.AnsweredAt != nil {
+		s.mu.Unlock()
+		return
+	}
+	call.taskRingExpired = true
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+	defer cancel()
+	if err := s.gateway.HangupCall(ctx, deviceID, callID); err != nil {
+		s.mu.Lock()
+		call.taskRingExpired = false
+		s.mu.Unlock()
+		logger.Warn("呼叫任务响铃超时后挂断失败", "call_id", callID, "err", err)
+		return
+	}
+	s.finishCall(voicehost.CallEvent{Type: "CallEnded", DeviceID: deviceID, CallID: callID,
+		Reason: "local_hangup", Terminator: "local", Time: time.Now()})
 }
 
 func (s *Service) newOutboundCall(
@@ -130,6 +182,9 @@ func (s *Service) Answer(ctx context.Context, request ControlRequest) (CallView,
 	}
 	defer s.releaseIncomingClaim(call)
 	defer s.releaseMediaReservation(reservation)
+	if call.sharedIncoming && media.receiveOnly {
+		return CallView{}, errors.New("共享接听需要启用麦克风")
+	}
 	s.mu.RLock()
 	incomingSDP, deviceID, callID := call.incomingSDP, call.view.DeviceID, call.view.CallID
 	s.mu.RUnlock()
@@ -137,7 +192,7 @@ func (s *Service) Answer(ctx context.Context, request ControlRequest) (CallView,
 	// offer, so a waiting call has nothing to attach before it is answered. The
 	// backend opens the endpoint while answering and hands it back below.
 	if incomingSDP != "" || !strings.HasPrefix(callID, "modemvoice-") {
-		if err := media.Attach(incomingSDP); err != nil {
+		if err := s.attachInboundMedia(media, deviceID, incomingSDP); err != nil {
 			rejectErr := s.gateway.RejectIncomingCall(voicehost.RejectRequest{
 				DeviceID: deviceID, CallID: callID, StatusCode: 488,
 			})
@@ -151,7 +206,7 @@ func (s *Service) Answer(ctx context.Context, request ControlRequest) (CallView,
 		return CallView{}, err
 	}
 	if incomingSDP == "" || (answer.OfferSDP != "" && answer.OfferSDP != incomingSDP) {
-		if err := media.Attach(answer.OfferSDP); err != nil {
+		if err := s.attachInboundMedia(media, deviceID, answer.OfferSDP); err != nil {
 			hangupErr := s.gateway.HangupCall(ctx, deviceID, callID)
 			return CallView{}, errors.Join(err, hangupErr)
 		}
@@ -163,6 +218,10 @@ func (s *Service) Answer(ctx context.Context, request ControlRequest) (CallView,
 	s.startMixedRecording(call, media)
 	s.publish("call_claimed", call)
 	return s.callView(callID, request.Lease), nil
+}
+
+func (s *Service) attachInboundMedia(media *MediaSession, deviceID, remoteSDP string) error {
+	return media.attach(remoteSDP, s.preferG711Inbound != nil && s.preferG711Inbound(deviceID))
 }
 
 func (s *Service) Reject(request ControlRequest) error {
@@ -280,9 +339,15 @@ func (s *Service) setCallHold(ctx context.Context, owner, callID, lease string, 
 	if err != nil {
 		return err
 	}
+	call.mediaRefresh.Lock()
+	defer call.mediaRefresh.Unlock()
 	s.mu.RLock()
 	status, deviceID, resolvedCallID := call.view.Status, call.view.DeviceID, call.view.CallID
+	shared := call.sharedGuest != nil
 	s.mu.RUnlock()
+	if shared {
+		return ErrHoldUnavailable
+	}
 	if status != StatusConnected {
 		return errors.New("phone: hold requires a connected call")
 	}
@@ -404,7 +469,7 @@ func (s *Service) reserveDevice(deviceID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, busy := s.deviceCalls[deviceID]; busy {
-		return fmt.Errorf("phone: device %s already has an active call", deviceID)
+		return fmt.Errorf("phone: device %s %w", deviceID, ErrDeviceBusy)
 	}
 	s.deviceCalls[deviceID] = ""
 	return nil

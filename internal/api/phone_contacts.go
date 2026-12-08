@@ -52,7 +52,7 @@ func (s *Server) usePhoneLookup(c businessContext) {
 		return
 	}
 	region := s.phoneNumberRegion(c.Query("device_id"))
-	c.JSON(http.StatusOK, db.LookupPhoneIdentityForOwnerWithRegion(businessRequestContext(c), ownerID, number, region))
+	c.JSON(http.StatusOK, db.LookupPhoneContactForOwnerWithRegion(businessRequestContext(c), ownerID, number, region))
 }
 
 func (s *Server) handlePhoneContactsList(c *gin.Context) {
@@ -117,11 +117,12 @@ func loadPhoneContacts(c businessContext, ownerID string, page contactPageReques
 }
 
 type phoneContactRequest struct {
-	Number    string `json:"number"`
-	Name      string `json:"name"`
-	DeviceID  string `json:"device_id"`
-	ContactID string `json:"contact_id"`
-	GroupKey  string `json:"group_key"`
+	Number    string  `json:"number"`
+	Name      string  `json:"name"`
+	Note      *string `json:"note,omitempty"`
+	DeviceID  string  `json:"device_id"`
+	ContactID string  `json:"contact_id"`
+	GroupKey  string  `json:"group_key"`
 }
 
 func (s *Server) handlePhoneContactsUpsert(c *gin.Context) {
@@ -146,7 +147,7 @@ func (s *Server) usePhoneContactsUpsert(c businessContext) {
 	}
 	region := s.phoneNumberRegion(req.DeviceID)
 	row, err := db.UpsertPhoneContactForOwnerWithRegion(businessRequestContext(c), ownerID, db.PhoneContactInput{
-		Number: req.Number, Name: req.Name, Region: region, ContactID: req.ContactID,
+		Number: req.Number, Name: req.Name, Note: req.Note, Region: region, ContactID: req.ContactID,
 	})
 	if err != nil {
 		status := http.StatusBadRequest
@@ -158,7 +159,7 @@ func (s *Server) usePhoneContactsUpsert(c businessContext) {
 		c.JSON(status, gin.H{"status": "error", "code": "contact_save_failed", "message": "保存联系人失败"})
 		return
 	}
-	c.JSON(http.StatusOK, db.LookupPhoneIdentityForOwner(businessRequestContext(c), ownerID, row.Number))
+	c.JSON(http.StatusOK, db.PhoneContactIdentity(row))
 }
 
 func (s *Server) handlePhoneContactsDelete(c *gin.Context) {

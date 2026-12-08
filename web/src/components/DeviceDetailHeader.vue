@@ -2,13 +2,15 @@
 import { computed } from 'vue'
 import type { DeviceOverviewItem } from '../types/api'
 import StatusLight from './StatusLight.vue'
-import { lifecycleStatusLabel, primaryLifecycleStatus } from '../utils/deviceLifecycle'
+import { primaryLifecycleStatus } from '../utils/deviceLifecycle'
 import { useSensitiveVisibility } from '../composables/useSensitiveVisibility'
-import { ArrowSync24Regular, Mail24Regular, Power24Regular, Sim24Regular } from '@vicons/fluent'
+import { copyToClipboard } from '../utils/clipboard'
+import { ArrowSync24Regular, Copy24Regular, Mail24Regular, Power24Regular, Sim24Regular } from '@vicons/fluent'
 import { t } from '../i18n'
 
 const props = defineProps<{
   device: DeviceOverviewItem
+  railImei?: string
   networkTerminal?: boolean
   rotating: boolean
   rebooting: boolean
@@ -34,12 +36,12 @@ const simOperator = computed(() => {
 })
 const operatorName = computed(() => servingOperator.value || simOperator.value || t('devices.operatorUnavailable'))
 const operatorFlag = computed(() => servingOperator.value ? '' : (props.simOperatorCountryCode || ''))
+const imei = computed(() => props.railImei || props.device.modem?.imei || '')
 
 const identityItems = computed(() => [
-  { label: 'IMEI', value: props.device.modem?.imei || t('common.unavailable'), sensitive: true },
+  { label: 'IMEI', value: imei.value || t('common.unavailable'), sensitive: true },
   { label: 'ICCID', value: props.device.modem?.iccid || t('common.unavailable'), sensitive: true },
-  { label: t('devices.protocol'), value: props.device.backend_mode?.toUpperCase() || t('common.unavailable'), sensitive: false },
-  { label: t('devices.iface'), value: props.device.interface || t('common.unavailable'), sensitive: false }
+  { label: t('devices.protocol'), value: props.device.backend_mode?.toUpperCase() || t('common.unavailable'), sensitive: false }
 ])
 </script>
 
@@ -55,7 +57,7 @@ const identityItems = computed(() => [
           <h1 class="device-workspace-title">{{ device.name || device.local_device_id || device.id }}</h1>
           <span class="device-workspace-status">
             <StatusLight :tone="status.tone" size="sm" :animated="status.animated" />
-            {{ lifecycleStatusLabel(device.lifecycle_phase) || status.label }}
+            {{ status.label }}
           </span>
         </div>
         <p class="device-operator">
@@ -70,7 +72,17 @@ const identityItems = computed(() => [
         </p>
         <dl class="device-workspace-meta">
           <div v-for="item in identityItems" :key="item.label">
-            <dt>{{ item.label }}</dt>
+            <dt>
+              {{ item.label }}
+              <button
+                v-if="item.label === 'IMEI' && imei"
+                type="button"
+                class="device-copy-imei"
+                :aria-label="t('devices.copyIMEI')"
+                :title="t('devices.copyIMEI')"
+                @click="copyToClipboard(imei)"
+              ><el-icon><Copy24Regular /></el-icon></button>
+            </dt>
             <dd
               :class="{ 'is-sensitive': item.sensitive && !showSensitive }"
               :title="item.sensitive && !showSensitive ? '' : item.value"
@@ -102,6 +114,12 @@ const identityItems = computed(() => [
 </template>
 
 <style scoped>
+.device-copy-imei {
+  padding: 2px 4px;
+  color: var(--ui-primary);
+  vertical-align: middle;
+}
+
 .device-header-brand-icon {
   width: 42px;
   height: 42px;
@@ -193,7 +211,7 @@ const identityItems = computed(() => [
 .device-workspace-meta {
   margin: 9px 0 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(74px, auto));
+  grid-template-columns: repeat(3, minmax(74px, auto));
   gap: 8px 18px;
 }
 

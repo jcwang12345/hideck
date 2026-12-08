@@ -96,69 +96,74 @@ const updateCheckTimeout = 10 * time.Second
 
 // Server 是 API 服务器的核心结构
 type Server struct {
-	mcpMu                   sync.RWMutex
-	mcpOnce                 sync.Once
-	mcpHandler              *mcpserver.Handler
-	mcpError                error
-	mcpTokens               *mcpserver.Tokens
-	mcpConnections          *mcpserver.Connections
-	cfg                     config.ServerConfig // HTTP 服务器配置
-	fullCfg                 *config.Config      // 完整配置引用
-	networkTerminals        *terminal.Hub
-	pool                    *device.Pool // 设备工作器池
-	utClient                utClientFunc
-	auth                    config.WebConfig // Web 认证配置
-	identityService         *identity.Service
-	identityInitErr         error
-	resourceCatalog         *resourcecatalog.Service
-	billing                 *billing.Service
-	dispatcher              *dispatch.Service
-	resourceInitErr         error
-	fs                      http.FileSystem // 静态文件系统
-	configPath              string          // 配置文件路径
-	proxyMgr                *server.Manager // 代理实例管理器
-	trafficRT               realtimeTrafficSubscriber
-	proxyRepo               repo.ProxyInstanceRepository
-	proxySyncMu             sync.Mutex
-	notificationConfigMu    sync.Mutex
-	phoneSettingsMu         sync.Mutex
-	systemConfigMu          sync.RWMutex
-	appReleaseMu            sync.Mutex
-	appReleaseDirectory     string
-	archiveConfigMu         sync.Mutex
-	weixinQRMu              sync.Mutex
-	wecomQRMu               sync.Mutex
-	qqQRMu                  sync.Mutex
-	feishuQRMu              sync.Mutex
-	voiceGW                 *voicehost.Gateway
-	voiceRecordingDirectory string
-	phone                   *phone.Service
-	callQuality             *callquality.Worker
-	callQualityCancel       context.CancelFunc
-	aiVoice                 *aiVoiceWorker
-	callQualityDone         chan struct{}
-	callRegistrationReady   func(context.Context, string) error
-	dispatchProfileSwitch   func(context.Context, string, string, string) error
-	dispatchProfileRestore  func(string, string) error
-	phoneCACertificate      string
-	notifyMgr               *notify.Manager
-	weixinQR                *notify.WeixinQRService
-	wecomQR                 *notify.WeComQRService
-	qqQR                    *notify.QQQRService
-	feishuQR                *notify.FeishuQRService
-	commandCenter           *commandcenter.Service
-	automaticTasks          automaticTaskService
-	balance                 *balance.Service
-	carrierRules            carrierRuleStore
-	websheets               *vwebsheet.Broker
-	cardPolicies            cardPolicyStore
-	cardPolicyRestarter     cardPolicyVoWiFiRestarter
-	cardPolicyMWIRedetector cardPolicyMWIRedetector
-	disclaimerAcceptances   disclaimerAcceptanceStore
-	systemTime              systemTimeProvider
-	backendSwitch           deviceBackendSwitcher
-	updateChecker           systemUpdateChecker
-	archive                 archiveManager
+	mcpMu                    sync.RWMutex
+	mcpOnce                  sync.Once
+	mcpHandler               *mcpserver.Handler
+	mcpError                 error
+	mcpTokens                *mcpserver.Tokens
+	mcpConnections           *mcpserver.Connections
+	cfg                      config.ServerConfig // HTTP 服务器配置
+	fullCfg                  *config.Config      // 完整配置引用
+	networkTerminals         *terminal.Hub
+	terminalCenterOnly       bool
+	terminalResources        *terminalResourceCache
+	pool                     *device.Pool // 设备工作器池
+	utClient                 utClientFunc
+	auth                     config.WebConfig // Web 认证配置
+	identityService          *identity.Service
+	identityInitErr          error
+	deviceBridge             *deviceBridgeCredential
+	resourceCatalog          *resourcecatalog.Service
+	billing                  *billing.Service
+	dispatcher               *dispatch.Service
+	resourceInitErr          error
+	fs                       http.FileSystem // 静态文件系统
+	configPath               string          // 配置文件路径
+	proxyMgr                 *server.Manager // 代理实例管理器
+	trafficRT                realtimeTrafficSubscriber
+	proxyRepo                repo.ProxyInstanceRepository
+	proxySyncMu              sync.Mutex
+	notificationConfigMu     sync.Mutex
+	phoneSettingsMu          sync.Mutex
+	systemConfigMu           sync.RWMutex
+	marketingSMSMu           sync.Mutex
+	appReleaseMu             sync.Mutex
+	appReleaseDirectory      string
+	archiveConfigMu          sync.Mutex
+	weixinQRMu               sync.Mutex
+	wecomQRMu                sync.Mutex
+	qqQRMu                   sync.Mutex
+	feishuQRMu               sync.Mutex
+	voiceGW                  *voicehost.Gateway
+	voiceRecordingDirectory  string
+	phone                    *phone.Service
+	callQuality              *callquality.Worker
+	callQualityCancel        context.CancelFunc
+	aiVoice                  *aiVoiceWorker
+	callQualityDone          chan struct{}
+	callRegistrationReady    func(context.Context, string) error
+	dispatchProfileSwitch    func(context.Context, string, string, string) error
+	dispatchProfileRestore   func(string, string) error
+	phoneCACertificate       string
+	notifyMgr                *notify.Manager
+	weixinQR                 *notify.WeixinQRService
+	wecomQR                  *notify.WeComQRService
+	qqQR                     *notify.QQQRService
+	feishuQR                 *notify.FeishuQRService
+	commandCenter            *commandcenter.Service
+	automaticTasks           automaticTaskService
+	scheduledProfileSwitches *profileSwitchScheduler
+	balance                  *balance.Service
+	carrierRules             carrierRuleStore
+	websheets                *vwebsheet.Broker
+	cardPolicies             cardPolicyStore
+	cardPolicyRestarter      cardPolicyVoWiFiRestarter
+	cardPolicyMWIRedetector  cardPolicyMWIRedetector
+	disclaimerAcceptances    disclaimerAcceptanceStore
+	systemTime               systemTimeProvider
+	backendSwitch            deviceBackendSwitcher
+	updateChecker            systemUpdateChecker
+	archive                  archiveManager
 
 	httpSrvMu sync.Mutex
 	httpSrv   *http.Server
@@ -193,7 +198,7 @@ type archiveManager interface {
 
 // New 创建一个新的 API 服务器实例
 // proxyMgr 参数可为 nil，此时代理管理功能不可用
-func New(cfg *config.Config, pool *device.Pool, fs http.FileSystem, proxyMgr *server.Manager, voiceGW *voicehost.Gateway, notifyMgr *notify.Manager, configPath string) *Server {
+func New(cfg *config.Config, pool *device.Pool, fs http.FileSystem, proxyMgr *server.Manager, voiceGW *voicehost.Gateway, notifyMgr *notify.Manager, configPath string, networkHub ...*terminal.Hub) *Server {
 	if !cfg.Server.Debug {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -230,10 +235,14 @@ func New(cfg *config.Config, pool *device.Pool, fs http.FileSystem, proxyMgr *se
 		shutdownCh:    make(chan struct{}),
 	}
 	s.initializeIdentity()
+	s.deviceBridge = loadDeviceBridgeCredential(configPath)
 	s.initializeResources()
 	s.initializeMCP()
 	s.backendSwitch = newDeviceBackendSwitchService(pool, configPath)
 	s.initializeCommandCenter()
+	if len(networkHub) != 0 {
+		s.SetNetworkTerminals(networkHub[0])
+	}
 	s.initializeAutomaticTasks()
 	if cfg.Web.PasswordSource == config.WebPasswordSourceEnvironment && s.passwordStatus("").ChangeRequired {
 		logger.Warn("Web 登录密码由环境变量注入且强度不足，请修改后重启服务", "environment_variable", config.WebPasswordEnvironmentVariable)
@@ -271,7 +280,7 @@ func (s *Server) initializeCommandCenter() {
 		return
 	}
 	rules := balance.NewRules(balance.DBCustomRuleSource{})
-	s.balance = balance.NewService(balance.NewPoolGateway(s.pool), balance.NewDatabaseStore(db.DB), rules)
+	s.balance = balance.NewService(terminalBalanceGateway{center: s, local: balance.NewPoolGateway(s.pool)}, balance.NewDatabaseStore(db.DB), rules)
 	s.carrierRules = databaseCarrierRuleStore{}
 	s.commandCenter = commandcenter.NewService(s.notifyMgr.CommandService(), commandcenter.NewDatabaseStore(db.DB))
 	_ = s.notifyMgr.SetBalanceCommandHandler(s.handleBalanceCommand)
@@ -464,6 +473,10 @@ func (s *Server) newRouter() *gin.Engine {
 	r.Any("/mcp", s.serveMCP)
 	if s.networkTerminals != nil {
 		r.GET(terminal.ConnectPath, gin.WrapH(s.networkTerminals))
+		r.POST(terminal.QualityPath+"claim", s.serveTerminalCallQuality)
+		r.GET(terminal.QualityPath+"audio", s.serveTerminalCallQuality)
+		r.POST(terminal.QualityPath+"renew", s.serveTerminalCallQuality)
+		r.POST(terminal.QualityPath+"result", s.serveTerminalCallQuality)
 	}
 
 	// API 路由组
@@ -488,6 +501,7 @@ func (s *Server) newRouter() *gin.Engine {
 	api.Use(s.authMiddleware())
 	api.Use(s.memberRouteGuardMiddleware())
 	api.GET("/terminals", RequireRole(identity.RoleAdmin), s.listNetworkTerminals)
+	api.GET("/terminals/devices", RequireRole(identity.RoleAdmin), s.listNetworkTerminalDevices)
 	api.Use(s.networkTerminalMiddleware)
 	s.registerIdentityRoutes(api)
 	s.registerIdentityAdminRoutes(api.Group("/admin", RequireRole(identity.RoleAdmin)))
@@ -497,6 +511,7 @@ func (s *Server) newRouter() *gin.Engine {
 	s.registerCallTaskRoutes(api)
 	s.registerCallQualityRoutes(api)
 	s.registerAIVoiceRoutes(api)
+	s.registerScheduledProfileSwitchRoutes(api)
 	api.PUT("/admin/app-releases/android", RequireRole(identity.RoleAdmin), s.handlePublishAndroidRelease)
 	s.registerDispatchRoutes(api)
 	api.Use(s.mbnMutationMiddleware())
@@ -532,6 +547,10 @@ func (s *Server) newRouter() *gin.Engine {
 		api.PUT("/settings/notifications", s.handleUpdateNotificationSettings) // 更新通知设置
 		api.GET("/settings/system", s.handleGetSystemSettings)
 		api.PUT("/settings/system", s.handleUpdateSystemSettings)
+		api.GET("/settings/system/sms-marketing-window", RequireRole(identity.RoleAdmin), s.handleGetMarketingSMSWindow)
+		api.PUT("/settings/system/sms-marketing-window", RequireRole(identity.RoleAdmin), s.handleUpdateMarketingSMSWindow)
+		api.PUT("/settings/system/sms-marketing-recipient", RequireRole(identity.RoleAdmin), s.handleSaveMarketingSMSRecipient)
+		api.GET("/sms/queue/:id", s.handleGetMarketingSMSJob)
 		api.GET("/settings/system/outbound-call-limit", RequireRole(identity.RoleAdmin), s.handleGetOutboundCallLimit)
 		api.PUT("/settings/system/outbound-call-limit", RequireRole(identity.RoleAdmin), s.handleUpdateOutboundCallLimit)
 		api.GET("/settings/archive", s.handleGetArchiveSettings)
@@ -685,6 +704,13 @@ func isCommandEventStreamPath(path string) bool {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	if worker := s.scheduledProfileSwitches; worker != nil {
+		worker.cancel()
+		select {
+		case <-worker.done:
+		case <-ctx.Done():
+		}
+	}
 	if s.networkTerminals != nil {
 		s.networkTerminals.Close()
 	}
@@ -1548,6 +1574,12 @@ func (s *Server) isAuthenticatedRequest(c *gin.Context, now time.Time) bool {
 func (s *Server) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := s.requestSessionToken(c)
+		if s.deviceBridge.allowsDeviceList(c, token) {
+			// Serve this one read directly. A bridge credential never becomes a user session.
+			c.Abort()
+			s.handleDeviceMgmtList(c)
+			return
+		}
 		if token == "" {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"status":     "error",

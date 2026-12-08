@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import '../styles/flag-icons.scss'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
@@ -11,6 +12,7 @@ import { t, useLocale } from '../i18n'
 import { nextLocale } from '../utils/locale'
 import PhoneCallBar from '../components/PhoneCallBar.vue'
 import SmsNotificationCenter from '../components/sms/SmsNotificationCenter.vue'
+import SidebarNavigation, { type SidebarEntry, type SidebarLink } from '../components/SidebarNavigation.vue'
 import { debugCollector } from '../debug/collector'
 import { canAccess } from '../utils/accessControl'
 import {
@@ -19,6 +21,7 @@ import {
   SignOut24Regular,
   Board24Regular,
   Phone24Regular,
+  Mic24Regular,
   Globe24Regular,
   DocumentText24Regular,
   Chat24Regular,
@@ -59,37 +62,68 @@ const localeMark = computed(() => (locale.value === 'en' ? '中' : 'EN'))
 function toggleLocale() {
   setLocale(nextLocale(locale.value))
 }
-type MenuItem = {
-  index: string
-  label: string
-  icon: Component
-  roles?: string[]
-  permissions?: string[]
-}
-
-const allMenuItems = computed<MenuItem[]>(() => [
+const allMenuEntries = computed<SidebarEntry[]>(() => [
   { index: '/', label: t('nav.dashboard'), icon: Board24Regular, roles: ['admin'] },
-  { index: '/devices', label: t('nav.devices'), icon: Phone24Regular, roles: ['admin'] },
-  { index: '/cards', label: t('nav.cards'), icon: Sim24Regular, roles: ['admin'] },
-  { index: '/number-pools', label: t('nav.numberPools'), icon: NumberSymbol24Regular, roles: ['admin'] },
-  { index: '/phone', label: t('nav.phone'), icon: Dialpad24Regular },
-  { index: '/call-records', label: t('nav.callRecords'), icon: ContactCard24Regular },
-  { index: '/call-quality', label: t('nav.callQuality'), icon: ShieldTask24Regular, permissions: ['call-quality:review'] },
-  { index: '/call-tasks', label: t('nav.callTasks'), icon: CalendarClock24Regular },
-  { index: '/dispatch-policies', label: t('nav.dispatchPolicies'), icon: CalendarClock24Regular, roles: ['admin'] },
-  { index: '/users', label: t('nav.users'), icon: People24Regular, roles: ['admin'] },
-  { index: '/enterprises', label: t('nav.enterprises'), icon: People24Regular, permissions: ['enterprise:manage'] },
-  { index: '/billing', label: t('nav.billing'), icon: DocumentText24Regular, roles: ['admin'] },
-  { index: '/sms', label: t('nav.sms'), icon: Mail24Regular },
-  { index: '/proxy', label: t('nav.proxy'), icon: Globe24Regular, roles: ['admin'] },
-  { index: '/commands', label: t('nav.commands'), icon: Chat24Regular, roles: ['admin'] },
-  { index: '/automatic-tasks', label: t('nav.tasks'), icon: CalendarClock24Regular, roles: ['admin'] },
-  { index: '/audit-log', label: t('nav.auditLog'), icon: ShieldTask24Regular, roles: ['admin'] },
-  { index: '/logs', label: t('nav.logs'), icon: DocumentText24Regular, roles: ['admin'] },
-  { index: '/app-releases', label: t('nav.appReleases'), icon: Phone24Regular, roles: ['admin'] },
-  { index: '/settings', label: t('nav.settings'), icon: Settings24Regular, roles: ['admin'] }
+  { index: '/enterprise-dashboard', label: t('nav.enterpriseDashboard'), icon: Board24Regular, enterpriseAdminOnly: true },
+  {
+    index: 'communication', label: t('nav.sections.communication'), icon: Phone24Regular,
+    children: [
+      { index: '/phone', label: t('nav.phone'), icon: Dialpad24Regular },
+      { index: '/sms', label: t('nav.sms'), icon: Mail24Regular },
+      { index: '/call-records', label: t('nav.callRecords'), icon: ContactCard24Regular },
+      { index: '/call-tasks', label: t('nav.callTasks'), icon: CalendarClock24Regular },
+      { index: '/call-quality', label: t('nav.callQuality'), icon: ShieldTask24Regular, permissions: ['call-quality:open'] }
+    ]
+  },
+  {
+    index: 'lines', label: t('nav.sections.lines'), icon: Sim24Regular,
+    children: [
+      { index: '/devices', label: t('nav.devices'), icon: Phone24Regular, roles: ['admin'] },
+      { index: '/cards', label: t('nav.cards'), icon: Sim24Regular, roles: ['admin'] },
+      { index: '/number-pools', label: t('nav.numberPools'), icon: NumberSymbol24Regular, roles: ['admin'] },
+      { index: '/proxy', label: t('nav.proxy'), icon: Globe24Regular, roles: ['admin'] }
+    ]
+  },
+  {
+    index: 'automation', label: t('nav.sections.automation'), icon: CalendarClock24Regular,
+    children: [
+      { index: '/dispatch-policies', label: t('nav.dispatchPolicies'), icon: CalendarClock24Regular, roles: ['admin'] },
+      { index: '/automatic-tasks', label: t('nav.tasks'), icon: CalendarClock24Regular, roles: ['admin'] },
+      { index: '/scheduled-profile-switches', label: t('nav.scheduledProfileSwitches'), icon: Sim24Regular, roles: ['admin'] },
+      { index: '/ai-voice', label: t('nav.aiVoice'), icon: Mic24Regular, roles: ['admin'] }
+    ]
+  },
+  {
+    index: 'accounts', label: t('nav.sections.accounts'), icon: People24Regular,
+    children: [
+      { index: '/users', label: t('nav.users'), icon: People24Regular, roles: ['admin'] },
+      { index: '/enterprises', label: t(auth.isAdmin ? 'nav.enterprises' : 'nav.enterpriseBilling'), icon: People24Regular, permissions: ['enterprise:manage'] },
+      { index: '/billing', label: t('nav.billing'), icon: DocumentText24Regular, roles: ['admin'] }
+    ]
+  },
+  {
+    index: 'operations', label: t('nav.sections.operations'), icon: Settings24Regular,
+    children: [
+      { index: '/commands', label: t('nav.commands'), icon: Chat24Regular, roles: ['admin'] },
+      { index: '/audit-log', label: t('nav.auditLog'), icon: ShieldTask24Regular, roles: ['admin'] },
+      { index: '/logs', label: t('nav.logs'), icon: DocumentText24Regular, roles: ['admin'] },
+      { index: '/app-releases', label: t('nav.appReleases'), icon: Phone24Regular, roles: ['admin'] },
+      { index: '/settings', label: t('nav.settings'), icon: Settings24Regular, roles: ['admin'] }
+    ]
+  }
 ])
-const menuItems = computed(() => allMenuItems.value.filter(item => canAccess(auth.user, item)))
+
+const menuEntries = computed(() => {
+  const canSee = (item: SidebarLink) => canAccess(auth.user, item)
+  return allMenuEntries.value.flatMap<SidebarEntry>(entry => {
+    if ('children' in entry) {
+      const children = entry.children.filter(canSee)
+      return children.length ? [{ ...entry, children }] : []
+    }
+    return canSee(entry) ? [entry] : []
+  })
+})
+const menuItems = computed(() => menuEntries.value.flatMap(entry => 'children' in entry ? entry.children : [entry]))
 type MobileMenuItem = {
   index: string
   label: string
@@ -207,7 +241,11 @@ watch(
 )
 
 const activePath = computed(() => route.path)
-const activeMenuItem = computed(() => menuItems.value.find((item) => item.index === route.path) || menuItems.value[0])
+const activeMenuItem = computed(() =>
+  menuItems.value.find(item => item.index === activePath.value) ??
+  menuItems.value.find(item => item.index !== '/' && activePath.value.startsWith(`${item.index}/`))
+)
+const activeSidebarPath = computed(() => activeMenuItem.value?.index ?? activePath.value)
 const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.member'))
 </script>
 
@@ -226,18 +264,7 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
         </div>
       </div>
 
-      <el-menu
-        :collapse="effectiveCollapsed"
-        :collapse-transition="false"
-        :default-active="activePath"
-        class="sidebar-menu !border-0 !border-r-0 !bg-transparent mt-2"
-        router
-      >
-        <el-menu-item v-for="item in menuItems" :key="item.index" :index="item.index">
-          <el-icon><component :is="item.icon" /></el-icon>
-          <template #title><span class="sidebar-menu-label">{{ item.label }}</span></template>
-        </el-menu-item>
-      </el-menu>
+      <SidebarNavigation :entries="menuEntries" :active-path="activeSidebarPath" :collapsed="effectiveCollapsed" />
 
       <div v-if="effectiveCollapsed" class="sidebar-account-compact">
         <el-tooltip :content="localeHint" placement="right">
@@ -277,18 +304,7 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
           </div>
         </div>
 
-        <el-menu
-          :collapse="false"
-          :collapse-transition="false"
-          :default-active="activePath"
-          class="sidebar-menu !border-0 !border-r-0 !bg-transparent mt-2"
-          router
-        >
-          <el-menu-item v-for="item in menuItems" :key="item.index" :index="item.index">
-            <el-icon><component :is="item.icon" /></el-icon>
-            <template #title><span class="sidebar-menu-label">{{ item.label }}</span></template>
-          </el-menu-item>
-        </el-menu>
+        <SidebarNavigation :entries="menuEntries" :active-path="activeSidebarPath" />
 
         <div class="absolute bottom-3 w-full px-3">
           <div class="sidebar-account flex items-center gap-3">
@@ -338,7 +354,8 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
         <div class="main-inner mx-auto w-full">
           <router-view v-slot="{ Component, route: r }">
             <ErrorBoundary v-if="Component" title="页面渲染失败">
-              <component :is="Component" :key="r.fullPath" />
+              <!-- Device selection updates the URL without changing the selected terminal. -->
+              <component :is="Component" :key="r.name === 'Devices' ? r.path : r.fullPath" />
             </ErrorBoundary>
             <LoadingScreen v-else :title="t('common.loadingPage')" :subtitle="t('common.loadingPageHint')" />
           </router-view>
@@ -389,125 +406,7 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   --sidebar-menu-text: var(--ui-nav-text);
-  --sidebar-menu-hover-bg: color-mix(in srgb, var(--ui-selected) 62%, transparent);
   --sidebar-menu-active-bg: var(--ui-selected);
-  --sidebar-menu-active-color: var(--ui-nav-active);
-}
-
-:deep(.sidebar-menu) {
-  margin-top: 0 !important;
-  padding: 12px 8px;
-  border-right: 0 !important;
-  --el-menu-hover-bg-color: var(--sidebar-menu-hover-bg);
-  --el-menu-active-color: var(--sidebar-menu-active-color);
-  --el-menu-text-color: var(--sidebar-menu-text);
-  max-height: calc(100vh - 142px);
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-:deep(.sidebar-menu .el-menu-item) {
-  position: relative;
-  height: 40px;
-  min-height: 40px;
-  line-height: 40px;
-  margin: 0 0 3px;
-  padding-right: 12px !important;
-  padding-left: 12px !important;
-  border-radius: var(--ui-radius-nav);
-  color: var(--sidebar-menu-text);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-:deep(.sidebar-menu .el-menu-item .el-icon) {
-  margin-right: 11px !important;
-  font-size: 18px;
-}
-
-:deep(.sidebar-menu .el-menu-item .el-icon svg) {
-  width: 18px;
-  height: 18px;
-}
-
-:deep(.sidebar-menu .el-menu-item:hover) {
-  background: var(--sidebar-menu-hover-bg);
-}
-
-:deep(.sidebar-menu .el-menu-item.is-active) {
-  background: var(--sidebar-menu-active-bg);
-  color: var(--sidebar-menu-active-color);
-}
-
-:deep(.sidebar-menu .el-menu-item.is-active::before) {
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 0;
-  width: 2px;
-  border-radius: 0 2px 2px 0;
-  background: var(--ui-accent);
-  content: "";
-}
-
-:deep(.sidebar-menu .el-menu-item.is-active .el-icon),
-:deep(.sidebar-menu .el-menu-item.is-active .sidebar-menu-label) {
-  color: inherit;
-}
-
-:deep(.sidebar-menu .el-menu-item::after) {
-  display: none !important;
-}
-
-:deep(.sidebar-menu.el-menu--collapse) {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-:deep(.sidebar-menu.el-menu--collapse .el-menu-item) {
-  width: 40px;
-  height: 40px;
-  min-height: 40px;
-  margin: 0 auto 3px;
-  padding: 0 !important;
-  display: grid;
-  place-items: center;
-}
-
-:deep(.sidebar-menu.el-menu--collapse .el-menu-item .el-icon) {
-  width: 18px;
-  height: 18px;
-  margin: 0 !important;
-  display: grid;
-  place-items: center;
-  font-size: 18px;
-  line-height: 1;
-}
-
-:deep(.sidebar-menu.el-menu--collapse .el-menu-item .el-menu-tooltip__trigger) {
-  position: static;
-  inset: auto;
-  width: 100%;
-  height: 100%;
-  padding: 0 !important;
-  display: grid;
-  place-items: center;
-}
-
-:deep(.sidebar-menu.el-menu--collapse > .el-menu-item [class^=el-icon]) {
-  width: 18px !important;
-}
-
-:deep(.sidebar-menu.el-menu--collapse .el-tooltip),
-:deep(.sidebar-menu.el-menu--collapse .el-tooltip__trigger) {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
 }
 
 :deep(.mobile-drawer) {
@@ -561,10 +460,6 @@ const roleLabel = computed(() => auth.isAdmin ? t('nav.administrator') : t('nav.
   color: #fff;
   font-size: 16px;
   font-weight: 700;
-}
-
-.sidebar-menu-label {
-  font-weight: 500;
 }
 
 .sidebar-account {

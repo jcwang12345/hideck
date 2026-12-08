@@ -65,7 +65,7 @@ async function loadDevices() {
   const request = deviceRequest.begin()
   loading.value = true
   listError.value = null
-  const result = await devicesService.listManaged()
+  const result = await devicesService.listForBusiness()
   if (!request.isCurrent()) return
   if (!result.ok) {
     loading.value = false

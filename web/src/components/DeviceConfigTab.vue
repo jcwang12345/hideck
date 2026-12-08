@@ -9,6 +9,7 @@ import {
 import type { DeviceConfigDTO, DeviceOverviewItem } from '../types/api'
 import { normalizeManagedDeviceBackend } from '../utils/deviceBackend'
 import MBNPanel from './MBNPanel.vue'
+import { t } from '../i18n'
 
 const props = defineProps<{
   networkTerminal?: boolean
@@ -103,7 +104,7 @@ const expandedSettings = ref<string[]>([])
         </div>
 
           <div v-if="!isPCSCBackend" class="config-field">
-            <label>网络接口</label>
+            <label>{{ t('devices.iface') }}</label>
             <el-input :model-value="activeInterface || ''" disabled placeholder="由系统自动探测" />
           </div>
           <div class="config-field">

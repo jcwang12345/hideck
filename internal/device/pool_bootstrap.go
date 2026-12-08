@@ -282,17 +282,10 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 	}
 
 	needsQMICore := requiresQMICore(devCfg)
-	if p.lifecycle != nil && needsQMICore {
-		p.lifecycle.BeginRecovery(devCfg.ID, LifecyclePhaseWorkerStarting, "add_worker", qmiLifecycleRecoveryTTL)
-	}
 
-	// 前置检查：QMI 模式下优先信任可用的静态控制口；
-	// 如果静态控制口缺失且配置了 IMEI，再进入发现流程尝试重绑新枚举路径。
-	controlDeviceReady := false
-	var controlDeviceStatErr error
+	// A configured QMI modem can be found by IMEI after its control node changes.
 	if ctrl := strings.TrimSpace(devCfg.ControlDevice); ctrl != "" {
 		if _, err := os.Stat(ctrl); err != nil {
-			controlDeviceStatErr = err
 			canRebindByIMEI := requiresQMICore(devCfg) &&
 				hasManagedQMINetwork(devCfg) &&
 				strings.TrimSpace(devCfg.ModemIMEI) != ""
@@ -303,8 +296,6 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 				"device", devCfg.ID,
 				"control_device", ctrl,
 				"err", err)
-		} else {
-			controlDeviceReady = true
 		}
 	}
 
@@ -363,36 +354,15 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 			ATPort:       devCfg.ATPort,
 			USBPath:      devCfg.USBPath,
 		}
-		selected := configuredStatic
-		selectedByDiscovery := false
-		if !controlDeviceReady && strings.TrimSpace(devCfg.ModemIMEI) != "" {
-			qmiList, qmiErr := discoveryCache.Get()
-			if qmiErr != nil {
-				logger.Debug("QMI 静态路径启动前发现失败", "device", devCfg.ID, "err", qmiErr)
-			} else {
-				scan := compatibleATDiscoveryNone
-				if configuredDevicesATDiscovery(config.ListDevices()) == compatibleATDiscoveryAll {
-					scan = compatibleATDiscoveryAll
-				}
-				hardware, _ := p.collectRescanHardware(qmiList, liveWorkerIndex, scan)
-				resolved := ResolveDeviceIdentities(hardware, []config.DeviceConfig{devCfg})
-				if len(resolved.Matched) > 0 {
-					hw := resolved.Matched[0].Hardware
-					selected = QMIDevice{
-						ControlPath:  strings.TrimSpace(hw.ControlPath),
-						NetInterface: hw.NetInterface,
-						ATPort:       hw.ATPort,
-						USBPath:      hw.USBPath,
-					}
-					selectedByDiscovery = true
-				}
+		matched = &configuredStatic
+		if config.NormalizeIMEI(devCfg.ModemIMEI) != "" {
+			qmiList, _ := discoveryCache.Get()
+			selected, ok := resolveManagedQMIAttachment(devCfg, configuredStatic, qmiList, liveWorkerIndex)
+			if !ok {
+				return nil, fmt.Errorf("设备 %s 未找到 IMEI 匹配的 QMI 模组", devCfg.ID)
 			}
+			matched = &selected
 		}
-		if !controlDeviceReady && !selectedByDiscovery && controlDeviceStatErr != nil {
-			return nil, fmt.Errorf("设备控制口 %s 不存在，可能模块尚未重新枚举: %w",
-				strings.TrimSpace(devCfg.ControlDevice), controlDeviceStatErr)
-		}
-		matched = &selected
 	} else if imei := strings.TrimSpace(devCfg.ModemIMEI); imei != "" {
 		if list, err := discoveryCache.Get(); err == nil {
 			for i := range list {
@@ -446,6 +416,11 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 				return nil, fmt.Errorf("AT 口 %s 已由现有设备接管", port)
 			}
 		}
+	}
+	// A configured IMEI alone does not mean a modem is present. Expose startup
+	// only after discovery has provided a usable attachment.
+	if p.lifecycle != nil && needsQMICore && (matched != nil || devCfg.ControlDevice != "") && !modemAttachmentMissing(devCfg) {
+		p.lifecycle.BeginRecovery(devCfg.ID, LifecyclePhaseWorkerStarting, "add_worker", qmiLifecycleRecoveryTTL)
 	}
 	m, err := newWorkerModem(devCfg, backendMode, atProfile)
 	if err != nil {
@@ -504,6 +479,7 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 	w := &Worker{
 		ID:               devCfg.ID,
 		Config:           devCfg,
+		usbDeviceNumber:  usbDeviceNumber(devCfg.USBPath),
 		Modem:            m,
 		QMICore:          qmiCore,
 		MBIMCore:         mbimCore,

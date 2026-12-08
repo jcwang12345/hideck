@@ -53,7 +53,7 @@ type Config struct {
 	DeviceID string
 	// DNSServer optionally selects the resolver used for ePDG lookup.
 	DNSServer string
-	// EPDGCandidates optionally rotates SOCKS5/injected transport candidates after address rejection.
+	// EPDGCandidates optionally rotates SOCKS5/injected transport candidates after no initial reply or address rejection.
 	// The runtime owns its lifetime; nil retains legacy endpoint selection.
 	EPDGCandidates *EPDGCandidateStore
 	// EPDGAddr is the ePDG host (FQDN or IP) and optional port.
@@ -733,6 +733,7 @@ func (s *Session) stopTransport() {
 // runIKESAInit performs the IKE_SA_INIT exchange with COOKIE / INVALID_KE /
 // REDIRECT handling.
 func (s *Session) runIKESAInit(ctx context.Context) error {
+	receive := s.receiveFirstIKESAInitResponse
 	for {
 		raw, err := s.buildIKESAInitPacket()
 		if err != nil {
@@ -741,10 +742,11 @@ func (s *Session) runIKESAInit(ctx context.Context) error {
 		if err := s.sendIKE(raw); err != nil {
 			return fmt.Errorf("send IKE_SA_INIT: %w", err)
 		}
-		resp, err := s.receiveIKE(ctx)
+		resp, err := receive(ctx)
 		if err != nil {
 			return fmt.Errorf("receive IKE_SA_INIT response: %w", err)
 		}
+		receive = s.receiveIKE
 		responseData, err := resp.Encode()
 		if err != nil {
 			return fmt.Errorf("encode received IKE_SA_INIT response: %w", err)
@@ -854,14 +856,16 @@ func (s *Session) proxyTransportConfig(remote string) ipsec.Socks5Config {
 	return proxyCfg
 }
 
+var ErrProxyTransport = errors.New("swu: SOCKS5 transport unavailable")
+
 func (s *Session) buildProxyTransport(host, port string) error {
 	transport, err := ipsec.NewSocks5Transport(s.proxyTransportConfig(net.JoinHostPort(host, port)))
 	if err != nil {
-		return fmt.Errorf("open SOCKS5 IKE transport: %w", err)
+		return fmt.Errorf("%w: open IKE transport: %w", ErrProxyTransport, err)
 	}
 	if err := transport.Start(); err != nil {
 		transport.Stop()
-		return fmt.Errorf("start SOCKS5 IKE transport: %w", err)
+		return fmt.Errorf("%w: start IKE transport: %w", ErrProxyTransport, err)
 	}
 	s.setTransport(transport)
 	s.remoteIP = transport.RemoteIP()

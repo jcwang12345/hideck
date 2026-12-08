@@ -9,6 +9,7 @@ declare module 'vue-router' {
     requiresAuth?: boolean
     roles?: string[]
     permissions?: string[]
+    enterpriseAdminOnly?: boolean
   }
 }
 
@@ -79,9 +80,19 @@ const router = createRouter({
       meta: { requiresAuth: true, roles: ['admin'] }
     },
     {
-      path: '/automatic-tasks/ai-voice',
+      path: '/ai-voice',
       name: 'AIVoiceOutreach',
       component: () => import('../views/AIVoiceOutreach.vue'),
+      meta: { requiresAuth: true, roles: ['admin'] }
+    },
+    {
+      path: '/automatic-tasks/ai-voice',
+      redirect: { name: 'AIVoiceOutreach' }
+    },
+    {
+      path: '/scheduled-profile-switches',
+      name: 'ScheduledProfileSwitches',
+      component: () => import('../views/ScheduledProfileSwitches.vue'),
       meta: { requiresAuth: true, roles: ['admin'] }
     },
     {
@@ -121,6 +132,12 @@ const router = createRouter({
       meta: { requiresAuth: true, permissions: ['enterprise:manage'] }
     },
     {
+      path: '/enterprise-dashboard',
+      name: 'EnterpriseDashboard',
+      component: () => import('../views/EnterpriseDashboard.vue'),
+      meta: { requiresAuth: true, enterpriseAdminOnly: true }
+    },
+    {
       path: '/call-tasks',
       name: 'CallTasks',
       component: () => import('../views/CallTasks.vue'),
@@ -136,6 +153,12 @@ const router = createRouter({
       path: '/call-quality',
       name: 'CallQuality',
       component: () => import('../views/CallQuality.vue'),
+      meta: { requiresAuth: true, permissions: ['call-quality:open'] }
+    },
+    {
+      path: '/call-quality/calls/:callId',
+      name: 'CallQualityDetail',
+      component: () => import('../views/CallQualityDetail.vue'),
       meta: { requiresAuth: true, permissions: ['call-quality:review'] }
     },
     {
@@ -168,7 +191,7 @@ router.beforeEach(async (to: RouteLocationNormalized) => {
     const ready = await authStore.initialize()
     if (!ready) return { name: 'Login', query: { redirect: to.fullPath } }
     if (to.path === '/' && authStore.role !== 'admin') return homePathForUser(authStore.user)
-    if (!canAccess(authStore.user, { roles: to.meta.roles, permissions: to.meta.permissions })) {
+    if (!canAccess(authStore.user, to.meta)) {
       return { name: 'Forbidden', query: { from: to.fullPath } }
     }
   }

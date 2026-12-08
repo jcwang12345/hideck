@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+const androidUpdateDownloadTimeout = Duration(minutes: 20);
+
 class UpdateDownloadInterrupted implements Exception {
   const UpdateDownloadInterrupted(this.savedBytes);
 
@@ -68,10 +70,9 @@ Future<void> downloadAndroidUpdate({
   }
   onProgress?.call(received);
   final elapsed = Stopwatch()..start();
-  const maxDuration = Duration(minutes: 12);
   var interruptions = 0;
   while (received < size) {
-    if (elapsed.elapsed >= maxDuration) {
+    if (elapsed.elapsed >= androidUpdateDownloadTimeout) {
       throw UpdateDownloadInterrupted(received);
     }
     final last = received + chunkSize >= size
@@ -87,7 +88,7 @@ Future<void> downloadAndroidUpdate({
         size,
         onProgress,
         elapsed: elapsed,
-        maxDuration: maxDuration,
+        maxDuration: androidUpdateDownloadTimeout,
       );
       interruptions = 0;
     } on Exception catch (error) {
@@ -99,7 +100,7 @@ Future<void> downloadAndroidUpdate({
       }
       received = await partial.exists() ? await partial.length() : 0;
       if (received == size) break;
-      if (++interruptions > 3 || elapsed.elapsed >= maxDuration) {
+      if (++interruptions > 3 || elapsed.elapsed >= androidUpdateDownloadTimeout) {
         throw UpdateDownloadInterrupted(received);
       }
       await Future<void>.delayed(retryDelay * interruptions);

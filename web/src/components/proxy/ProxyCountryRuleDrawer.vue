@@ -104,7 +104,7 @@ function formatCountryOption(country: UpstreamProxyCountry): string {
         <EmptyState
           v-if="rules.length === 0"
           title="暂无国家规则"
-          subtitle="未配置的国家会默认直连。同一国家可以绑到多条代理，开 VoWiFi 时优先选 UDP 正常的节点。"
+          subtitle="同一国家可以绑定多条代理。VoWiFi 优先尝试本国出口，网络不通时切换到可用的备用代理。"
         />
 
         <div v-else class="proxy-rule-table" role="table" aria-label="国家路由规则">
@@ -143,7 +143,7 @@ function formatCountryOption(country: UpstreamProxyCountry): string {
 
       <p class="proxy-rule-notice">
         <Info24Regular aria-hidden="true" />
-        <span>规则按 SIM 归属 MCC 选择代理，不代表代理出口国家，也不要求两者同国。实际出口见代理列表；没有规则的国家默认直连，规则变更后需重启 VoWiFi 生效。</span>
+        <span>归属国家按 SIM 的 MCC 识别。规则变更在 VoWiFi 重连后生效，没有可用代理时无法通话。</span>
       </p>
     </div>
   </el-drawer>

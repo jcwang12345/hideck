@@ -17,16 +17,16 @@ type PutCardPolicyRequest = {
 }
 
 export const cardsService = {
-  getPolicy(iccid: string) {
+  getPolicy(iccid: string, terminalId?: string) {
     return callService(async () => {
-      const res = await api.get<CardPolicy>(`/cards/${iccid}/policy`)
+      const res = await api.get<CardPolicy>(`/cards/${iccid}/policy`, { params: { terminal_id: terminalId } })
       return res.data
     })
   },
 
-  putPolicy(iccid: string, req: PutCardPolicyRequest) {
+  putPolicy(iccid: string, req: PutCardPolicyRequest, terminalId?: string) {
     return callService(async () => {
-      const res = await api.put<CardPolicy>(`/cards/${iccid}/policy`, req)
+      const res = await api.put<CardPolicy>(`/cards/${iccid}/policy`, req, { params: { terminal_id: terminalId } })
       return res.data
     })
   },

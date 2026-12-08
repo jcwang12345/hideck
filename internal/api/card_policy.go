@@ -331,7 +331,10 @@ func (s *Server) redetectMWIForCardPolicy(iccid string, reconnect bool) error {
 
 func normalizeCardVoWiFiUpstreamProxyID(value string) (string, error) {
 	id := db.NormalizeVoWiFiUpstreamProxyID(value)
-	if id == "" || id == db.VoWiFiUpstreamProxyDirect {
+	if id == db.VoWiFiUpstreamProxyDirect {
+		return "", errors.New("通话必须经过前置代理，请选择按 SIM 国家规则")
+	}
+	if id == "" {
 		return id, nil
 	}
 	proxy, err := db.GetUpstreamProxyByID(id)

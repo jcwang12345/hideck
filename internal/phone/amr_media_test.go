@@ -53,6 +53,41 @@ func TestAMRAttachRejectsMissingEncoderExplicitly(t *testing.T) {
 	}
 }
 
+func TestInboundG711PreferenceKeepsAMRFallback(t *testing.T) {
+	manager, err := NewMediaManager(MediaOptions{
+		UDPAddress: "127.0.0.1:0", RealtimeCodecs: []string{"AMR-WB"},
+		NewRealtimeCodec: func(_, _ string) (RealtimeCodec, error) {
+			return &vectorRealtimeCodec{sampleRate: 16000, pcmSamples: 320}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	session, err := manager.CreateHeadless("inbound-qa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wideband := amrEndpointSDP(40000, "AMR-WB", 104, 16000)
+	mixed := strings.Replace(wideband, "RTP/AVP 104", "RTP/AVP 104 0", 1)
+	for _, test := range []struct {
+		sdp        string
+		preferG711 bool
+		want       string
+	}{
+		{mixed, true, "PCMU"},
+		{wideband, true, "AMR-WB"},
+		{mixed, false, "AMR-WB"},
+	} {
+		if err := session.attach(test.sdp, test.preferG711); err != nil {
+			t.Fatal(err)
+		}
+		if endpoint, _, ok := session.endpoint(); !ok || endpoint.Codec != test.want {
+			t.Fatalf("codec = %q, attached = %t, want %q", endpoint.Codec, ok, test.want)
+		}
+	}
+}
+
 type vectorRealtimeCodec struct {
 	sampleRate int
 	pcmSamples int

@@ -31,7 +31,8 @@ export function useCardPolicyFields(
     if (!policy || pending.value) return
     ipVersion.value = policy.ip_version || 'v4'
     apn.value = policy.apn || ''
-    vowifiUpstreamProxyID.value = policy.vowifi_upstream_proxy_id || ''
+    const proxyID = policy.vowifi_upstream_proxy_id || ''
+    vowifiUpstreamProxyID.value = proxyID === 'direct' ? '' : proxyID
     localPhoneOverride.value = policy.local_phone_override || ''
     mwiMode.value = policy.mwi_mode || 'auto'
     persisted.value = {

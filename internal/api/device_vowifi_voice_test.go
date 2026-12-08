@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,25 +52,15 @@ func TestDeviceVoWiFiCallRequiresAuthentication(t *testing.T) {
 	}
 }
 
-func TestDeviceVoWiFiCallUsesRegisteredGatewayAndHangsUp(t *testing.T) {
+func TestDeviceVoWiFiCallRejectsGatewayWithoutProxyRuntime(t *testing.T) {
 	router, agent := newVoiceCallTestRouter(t)
 	recorder := httptest.NewRecorder()
 	req := authenticatedVoiceCallRequest(t, `{"callee":"+447942985429","hold_seconds":1}`)
 	router.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("code=%d body=%s, want 200", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "没有通过代理注册的通话线路") {
+		t.Fatalf("code=%d body=%s, want proxy rejection", recorder.Code, recorder.Body.String())
 	}
-	var body struct {
-		Success    bool  `json:"success"`
-		DurationMs int64 `json:"duration_ms"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if !body.Success || body.DurationMs != 1000 {
-		t.Fatalf("response=%+v", body)
-	}
-	if agent.callee != "+447942985429" || agent.dialCalls != 1 || agent.hangupCalls != 1 || agent.hangupID != "api-call-1" {
+	if agent.dialCalls != 0 || agent.hangupCalls != 0 {
 		t.Fatalf("agent=%+v", agent)
 	}
 }

@@ -4,9 +4,11 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hideck_mobile/api.dart';
 import 'package:hideck_mobile/call_media.dart';
+import 'package:hideck_mobile/phone_audio.dart';
 import 'package:hideck_mobile/dial_controller.dart';
 import 'package:hideck_mobile/main.dart';
 import 'package:http/http.dart' as http;
@@ -33,6 +35,8 @@ class _FakeMedia implements CallMedia {
   final Future<void>? preparation;
   bool preparedMicrophone = false;
   int closeCount = 0;
+  bool bluetooth = false;
+  CallAudioOutput output = CallAudioOutput.earpiece;
 
   @override
   Future<MediaTicket> prepare({required bool microphone}) async {
@@ -52,7 +56,17 @@ class _FakeMedia implements CallMedia {
   void mute(bool enabled) {}
 
   @override
-  Future<void> speaker(bool enabled) async {}
+  Future<CallAudioState> audioOutputs() async => (
+    available: [
+      CallAudioOutput.earpiece,
+      CallAudioOutput.speaker,
+      if (bluetooth) CallAudioOutput.bluetooth,
+    ],
+    current: output,
+  );
+
+  @override
+  Future<void> selectOutput(CallAudioOutput value) async => output = value;
 }
 
 void main() {
@@ -170,7 +184,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final history = find.widgetWithText(NavigationDestination, '通话记录');
+    final history = find.widgetWithText(NavigationDestination, '通话');
     final dial = find.byKey(const Key('callee'));
     await tester.tap(history);
     await tester.pumpAndSettle();
@@ -283,6 +297,29 @@ void main() {
       expect(bounds.bottom, lessThanOrEqualTo(viewport.bottom), reason: key);
     }
     expect(find.byKey(const Key('dial-two-way')).hitTestable(), findsOneWidget);
+    final numberField = find.byKey(const Key('callee'));
+    final number = tester.widget<TextField>(numberField).controller!;
+    final erase = find.byTooltip('删除末位');
+    number.text = '123456789';
+    await tester.pump();
+    await tester.tap(erase);
+    expect(number.text, '12345678');
+
+    final press = await tester.startGesture(tester.getCenter(erase));
+    await tester.pump(const Duration(milliseconds: 510));
+    expect(number.text, '1234567');
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(number.text, '12345');
+    await press.up();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(number.text, '12345');
+
+    final canceled = await tester.startGesture(tester.getCenter(erase));
+    await tester.pump(const Duration(milliseconds: 510));
+    expect(number.text, '1234');
+    await canceled.cancel();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(number.text, '1234');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -380,7 +417,7 @@ void main() {
     expect(find.text('正在准备手机音频'), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
     expect(number, findsNothing);
-    for (final label in ['静音', '扬声器', '键盘', '挂断']) {
+    for (final label in ['静音', '音频输出', '键盘', '挂断']) {
       expect(find.text(label), findsOneWidget);
     }
 
@@ -401,7 +438,7 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(find.textContaining('已接通 · 00:'), findsOneWidget);
-    expect(find.text('扬声器'), findsOneWidget);
+    expect(find.text('听筒'), findsOneWidget);
     expect(find.text('静音'), findsOneWidget);
     expect(find.text('2'), findsNothing);
 
@@ -436,12 +473,21 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('来电盖住短信详情，拒接或结束后返回原页面', (tester) async {
+  testWidgets('来电盖住短信详情，可接听、拒接或加入共享通话', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 640);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final media = _FakeMedia();
+    final ringtoneActions = <String>[];
+    const channel = MethodChannel('hideck/phone-audio');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      ringtoneActions.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     JsonObject? active;
     var rejected = 0;
     final api = HideckApi(
@@ -478,7 +524,19 @@ void main() {
               'media_id': 'media-test',
             };
             return _json(active!);
+          case ('POST', '/api/phone/calls/shared/join'):
+            expect(request.headers['x-phone-lease'], 'lease-test');
+            expect(media.preparedMicrophone, isTrue);
+            active = {
+              ...active!,
+              'status': 'connected',
+              'media_id': 'media-test',
+              'shared_guest': true,
+              'shared_joined': true,
+            };
+            return _json(active!);
           case ('DELETE', '/api/phone/calls/answer'):
+          case ('DELETE', '/api/phone/calls/shared'):
             active = null;
             return http.Response('', 204);
         }
@@ -530,6 +588,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(rejected, 1);
+    expect(ringtoneActions, ['ring', 'stopRinging']);
     expect(media.preparedMicrophone, isFalse);
     expect(find.text('原来的短信页面'), findsOneWidget);
 
@@ -551,6 +610,56 @@ void main() {
     expect(find.text('已接通'), findsOneWidget);
     expect(find.text('来电'), findsNothing);
     expect(find.text(_callee), findsOneWidget);
+    expect(ringtoneActions, [
+      'ring',
+      'stopRinging',
+      'ring',
+      'stopRinging',
+      'ring',
+      'stopRinging',
+    ]);
+
+    final outputButton = find.byKey(const Key('call-speaker'));
+    await tester.tap(outputButton);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('call-output-bluetooth')), findsNothing);
+    await tester.tap(find.byKey(const Key('call-output-speaker')));
+    await tester.pumpAndSettle();
+    expect(media.output, CallAudioOutput.speaker);
+
+    media.bluetooth = true;
+    await tester.tap(outputButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('call-output-bluetooth')));
+    await tester.pumpAndSettle();
+    expect(media.output, CallAudioOutput.bluetooth);
+
+    await tester.tap(outputButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('call-output-earpiece')));
+    await tester.pumpAndSettle();
+    expect(media.output, CallAudioOutput.earpiece);
+    await tester.tap(find.byKey(const Key('call-hangup')));
+    await tester.pumpAndSettle();
+    expect(find.text('原来的短信页面'), findsOneWidget);
+
+    await ring('shared');
+    active = {...active!, 'status': 'joinable'};
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text(_callee), findsOneWidget);
+    expect(find.text('原来的短信页面'), findsNothing);
+    expect(find.text('加入通话'), findsOneWidget);
+    expect(find.text('拒接'), findsNothing);
+    await tester.tap(
+      find.ancestor(
+        of: find.text('加入通话'),
+        matching: find.bySubtype<FilledButton>(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('共享通话中'), findsOneWidget);
+    expect(find.text('离开通话'), findsOneWidget);
     await tester.tap(find.byKey(const Key('call-hangup')));
     await tester.pumpAndSettle();
     expect(find.text('原来的短信页面'), findsOneWidget);
@@ -619,7 +728,7 @@ void main() {
     final api = HideckApi(
       client: MockClient((request) async {
         expect(request.url.scheme, 'https');
-        expect(request.url.host, 'hd.frp.suilongkeji.com');
+        expect(request.url.origin, 'https://vo.hisky.app');
         expect(request.headers['authorization'], 'Bearer member-token');
         switch ((request.method, request.url.path)) {
           case ('GET', '/api/phone/dispatch-status'):

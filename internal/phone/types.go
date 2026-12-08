@@ -120,23 +120,25 @@ type autoAnswerRecordingNotifier interface {
 }
 
 type ServiceOptions struct {
-	QualityScope     func(context.Context, string) (string, bool)
-	Gateway          VoiceGateway
-	Store            RecordStore
-	Transcoder       AudioTranscoder
-	PromptDecoder    AudioPromptDecoder
-	Notifier         ResultNotifier
-	RecordingDir     string
-	WebRTCUDPAddress string
-	WebRTCPublicHost string
-	WebRTCPublicPort int
-	ICEServers       []string
-	RealtimeCodecs   []string
-	NewRealtimeCodec RealtimeCodecFactory
-	RecoveryGrace    time.Duration
-	ResolveICCID     func(string) string
-	AutoAnswer       AutoAnswerConfig
-	OnTerminal       func(CallRecord)
+	QualityScope      func(context.Context, string) (string, bool)
+	Gateway           VoiceGateway
+	Store             RecordStore
+	Transcoder        AudioTranscoder
+	PromptDecoder     AudioPromptDecoder
+	Notifier          ResultNotifier
+	RecordingDir      string
+	WebRTCUDPAddress  string
+	WebRTCPublicHost  string
+	WebRTCPublicPort  int
+	ICEServers        []string
+	RealtimeCodecs    []string
+	NewRealtimeCodec  RealtimeCodecFactory
+	RecoveryGrace     time.Duration
+	ResolveICCID      func(string) string
+	SharedIncoming    func(context.Context, string, string) bool
+	PreferG711Inbound func(string) bool
+	AutoAnswer        AutoAnswerConfig
+	OnTerminal        func(CallRecord)
 }
 
 type CallRecord struct {
@@ -196,23 +198,28 @@ type CallView struct {
 	RecordingError string     `json:"recording_error,omitempty"`
 	ReadOnly       bool       `json:"read_only"`
 	Held           bool       `json:"held"`
+	SharedGuest    bool       `json:"shared_guest,omitempty"`
+	SharedJoined   bool       `json:"shared_joined,omitempty"`
+	SharedIncoming bool       `json:"shared_incoming,omitempty"`
 }
 
 type StartCallRequest struct {
-	Owner           string
-	DeviceID        string
-	Callee          string
-	MediaID         string
-	Lease           string
-	PoolID          string
-	CardID          string
-	ProfileID       string
-	NumberID        string
-	SourceNumber    string
-	RequestID       string
-	CallTaskItemID  string
-	ResourceLeaseID string
-	DialDestination string // E.164 target checked by the source-number policy.
+	Owner            string
+	DeviceID         string
+	Callee           string
+	MediaID          string
+	Lease            string
+	PoolID           string
+	CardID           string
+	ProfileID        string
+	NumberID         string
+	SourceNumber     string
+	RequestID        string
+	CallTaskItemID   string
+	CallTaskSequence bool
+	ResourceLeaseID  string
+	ExpectedICCID    string `json:"-"`
+	DialDestination  string // E.164 target checked by the source-number policy.
 }
 
 type ControlRequest struct {
@@ -231,11 +238,15 @@ type RefreshRequest struct {
 }
 
 type Event struct {
-	ID       uint64    `json:"id"`
-	Type     string    `json:"type"`
-	Call     CallView  `json:"call"`
-	Time     time.Time `json:"time"`
-	incoming incomingTarget
+	ID                  uint64    `json:"id"`
+	Type                string    `json:"type"`
+	Call                CallView  `json:"call"`
+	Time                time.Time `json:"time"`
+	incoming            incomingTarget
+	guest               *CallView
+	joinable            bool
+	awaitingSharedOwner bool
+	recipient           string
 }
 
 type incomingTarget struct {
@@ -253,6 +264,8 @@ type activeCall struct {
 	mediaID           string
 	incomingSDP       string
 	incomingTarget    incomingTarget
+	sharedIncoming    bool
+	sharedGuest       *MediaSession
 	recordingBase     string
 	userRejected      bool
 	terminal          bool
@@ -263,6 +276,8 @@ type activeCall struct {
 	mixedAttempted    bool
 	autoAnswered      bool
 	autoAnswerTimer   *time.Timer
+	taskRingTimer     *time.Timer
+	taskRingExpired   bool
 	controlPending    bool
 	terminalDone      chan struct{}
 	terminalOnce      sync.Once

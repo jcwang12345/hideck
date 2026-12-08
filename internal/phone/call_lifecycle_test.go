@@ -275,6 +275,8 @@ func TestOutboundEventsEmittedBeforeBeginReturnsAreReplayed(t *testing.T) {
 	gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
 	gateway.beginEvents = []voicehost.CallEvent{{
 		Type: "CallFailed", DeviceID: "dev-1", CallID: "outbound-1", Reason: "busy", Time: time.Now(),
+	}, {
+		Type: "CallFinalized", DeviceID: "dev-1", CallID: "outbound-1", Time: time.Now(),
 	}}
 	service := newPhoneTestService(t, gateway, store, time.Second)
 	addStubMedia(t, service, "media-1", "admin", "lease-1")
@@ -293,6 +295,46 @@ func TestOutboundEventsEmittedBeforeBeginReturnsAreReplayed(t *testing.T) {
 	}
 	if err := service.Hangup(context.Background(), "admin", call.CallID, "lease-1"); err != nil {
 		t.Fatalf("hangup of already-ended call: %v", err)
+	}
+}
+
+func TestTaskRingTimeoutEndsOnlyUnansweredCalls(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		name := "unanswered"
+		if answered {
+			name = "answered"
+		}
+		t.Run(name, func(t *testing.T) {
+			gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
+			service := newPhoneTestService(t, gateway, store, time.Second)
+			addStubMedia(t, service, "media-1", "admin", "lease-1")
+			view, err := service.StartCall(StartCallRequest{Owner: "admin", DeviceID: "dev-1",
+				Callee: "888", MediaID: "media-1", Lease: "lease-1", CallTaskSequence: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.mu.Lock()
+			call := service.calls[view.CallID]
+			if call.taskRingTimer == nil {
+				t.Fatal("task call did not arm a timeout")
+			}
+			if answered {
+				now := time.Now()
+				call.view.AnsweredAt, call.view.Status = &now, StatusConnected
+			}
+			service.mu.Unlock()
+			service.expireTaskRing(view.CallID, view.DeviceID)
+			updated := service.callView(view.CallID, "lease-1")
+			if answered && (updated.Status != StatusConnected || updated.EndedAt != nil) {
+				t.Fatalf("answered call changed at ring timeout: %+v", updated)
+			}
+			if !answered {
+				record := waitForRecordStatus(t, store, view.CallID, StatusFailed)
+				if record.OutcomeKind != "no_answer" || record.EndedAt == nil {
+					t.Fatalf("unanswered call did not time out: %+v", record)
+				}
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ import 'dart:async';
 // Keep the Flutter SDK Material API until the Android and iOS toolchains are aligned.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api.dart';
@@ -14,6 +15,8 @@ import 'call_presentation.dart';
 import 'call_screen.dart';
 import 'contact_editor.dart';
 import 'dial_controller.dart';
+import 'member_profile.dart';
+import 'phone_audio.dart';
 import 'recording_player.dart';
 import 'sms_screen.dart';
 
@@ -76,7 +79,12 @@ class _HideckAppState extends State<HideckApp> {
       }
       throw StateError('请使用启用的普通用户账号登录');
     }
-    await widget.storage.write(key: _sessionKey, value: _api.token);
+    try {
+      await widget.storage.write(key: _sessionKey, value: _api.token);
+    } on PlatformException catch (error) {
+      // A valid server session can still be used until the App is closed.
+      debugPrint('Secure session storage unavailable (${error.code})');
+    }
     if (!mounted) return;
     setState(() {
       _user = user;
@@ -116,15 +124,21 @@ class _HideckAppState extends State<HideckApp> {
       return;
     }
     await _authenticate(() async {
-      final result = await _api.changePassword(
-        _password.text,
-        _newPassword.text,
-      );
-      final token = textOf(result, 'token');
-      if (token.isEmpty) throw StateError('请使用新密码重新登录');
-      _api.token = token;
-      await _acceptUser(await _api.currentUser());
+      await _savePassword(_password.text, _newPassword.text);
     });
+  }
+
+  Future<void> _saveNickname(String nickname) async {
+    final user = await _api.updateNickname(nickname);
+    if (!mounted || _user == null || user['id'] != _user?['id']) return;
+    // Merge the profile change without replacing permissions from the login response.
+    setState(() => _user = {..._user!, 'nickname': user['nickname']});
+  }
+
+  Future<void> _savePassword(String current, String updated) async {
+    final result = await _api.changePassword(current, updated);
+    final user = object(result['user']);
+    await _acceptUser(_user == null ? user : {..._user!, ...user});
   }
 
   Future<void> _authenticate(Future<void> Function() action) async {
@@ -211,6 +225,8 @@ class _HideckAppState extends State<HideckApp> {
                 api: _api,
                 user: user,
                 signOut: _signOut,
+                saveNickname: _saveNickname,
+                savePassword: _savePassword,
                 checkForUpdates: checkForUpdates,
               ),
       ),
@@ -333,6 +349,8 @@ class MemberHome extends StatefulWidget {
     required this.signOut,
     this.callMedia,
     this.checkForUpdates,
+    this.saveNickname,
+    this.savePassword,
   });
 
   final HideckApi api;
@@ -340,30 +358,61 @@ class MemberHome extends StatefulWidget {
   final Future<void> Function() signOut;
   final CallMedia? callMedia;
   final VoidCallback? checkForUpdates;
+  final Future<void> Function(String)? saveNickname;
+  final Future<void> Function(String, String)? savePassword;
 
   @override
   State<MemberHome> createState() => _MemberHomeState();
 }
 
-const _tabTitles = ['通话记录', '拨号', '电话本', '短信', '呼叫任务', '我的'];
+enum _HomeTab {
+  phone('通话', Icons.history),
+  dial('拨号', Icons.dialpad),
+  sms('短信', Icons.sms_outlined),
+  profile('我的', Icons.person_outline);
 
-class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
+  const _HomeTab(this.title, this.icon);
+
+  final String title;
+  final IconData icon;
+}
+
+enum _ProfilePage {
+  home('我的'),
+  tasks('呼叫任务'),
+  account('账户信息'),
+  settings('设置');
+
+  const _ProfilePage(this.title);
+
+  final String title;
+}
+
+class _MemberHomeState extends State<MemberHome>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   late final DialController _dial;
+  late final TabController _phoneTabs;
+  late final Future<String> _appVersion = androidAppVersion();
   final _number = TextEditingController();
-  var _tab = 1;
+  var _tab = _HomeTab.dial;
+  var _profilePage = _ProfilePage.home;
   bool _leaving = false;
+  bool _taskSequenceRunning = false;
+  bool _taskSequenceCancelled = false;
   bool _incomingRouteScheduled = false;
+  String? _ringingCallID;
   MaterialPageRoute<void>? _incomingRoute;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _phoneTabs = TabController(length: 2, vsync: this);
     _dial = DialController(
       widget.api,
       widget.callMedia ?? NativeCallMedia(widget.api),
     );
-    _dial.addListener(_scheduleIncomingRoute);
+    _dial.addListener(_handleCallUpdate);
     _dial.start();
   }
 
@@ -373,20 +422,38 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
       unawaited(_dial.sync());
       unawaited(_dial.refreshAvailability());
     }
+    if (state == AppLifecycleState.paused) _taskSequenceCancelled = true;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _dial.removeListener(_scheduleIncomingRoute);
+    _dial.removeListener(_handleCallUpdate);
+    if (_ringingCallID != null) unawaited(PhoneAudio.stopRinging());
     if (_incomingRoute case final route?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (route.isActive) route.navigator?.removeRoute(route);
       });
     }
     _number.dispose();
+    _phoneTabs.dispose();
     _dial.dispose();
     super.dispose();
+  }
+
+  void _handleCallUpdate() {
+    final pending = _dial.incoming;
+    final ringingID =
+        !_dial.busy && !_dial.incomingAction && pending?.canJoin == false
+        ? pending?.id
+        : null;
+    if (ringingID != _ringingCallID) {
+      _ringingCallID = ringingID;
+      unawaited(
+        ringingID == null ? PhoneAudio.stopRinging() : PhoneAudio.ring(),
+      );
+    }
+    _scheduleIncomingRoute();
   }
 
   void _scheduleIncomingRoute() {
@@ -416,6 +483,7 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
                 ? const Scaffold()
                 : IncomingCallScreen(
                     caller: pending.peer,
+                    joinable: pending.canJoin,
                     submitting: _dial.incomingAction,
                     onAnswer: () => _answerIncoming(context, pending),
                     onReject: () => _rejectIncoming(context, pending),
@@ -454,34 +522,28 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
   void _backToDial(String number) {
     if (_dial.busy) return;
     _number.text = number;
-    setState(() => _tab = 1);
+    _selectTab(_HomeTab.dial);
   }
+
+  void _selectTab(_HomeTab tab) {
+    setState(() {
+      _tab = tab;
+      _profilePage = _ProfilePage.home;
+    });
+  }
+
+  void _showProfilePage(_ProfilePage page) =>
+      setState(() => _profilePage = page);
 
   Future<void> _dialTask(String id, String number) async {
     final messenger = ScaffoldMessenger.of(context);
-    if (!_dial.canDial) {
+    if (_taskSequenceRunning || !_dial.canDial) {
       messenger.showSnackBar(const SnackBar(content: Text('当前暂无可用呼叫线路')));
       return;
     }
     var region = '';
     if (_dial.countryRouting && !number.startsWith('+')) {
-      final selected = await showDialog<String>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: const Text('选择被叫号码地区'),
-          children: [
-            for (final country in _dial.dialCountries)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, country.region),
-                child: Text('${country.name} +${country.callingCode}'),
-              ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-          ],
-        ),
-      );
+      final selected = await _pickTaskRegion();
       if (selected == null || !mounted) return;
       region = selected;
     }
@@ -494,8 +556,102 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<String?> _pickTaskRegion() => showDialog<String>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('选择任务中本地号码的地区'),
+      children: [
+        for (final country in _dial.dialCountries)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, country.region),
+            child: Text('${country.name} +${country.callingCode}'),
+          ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _runCallTasks(String date) async {
+    if (_taskSequenceRunning) return;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _taskSequenceRunning = true;
+      _taskSequenceCancelled = false;
+    });
+    var message = '';
+    var previousID = '';
+    String? localRegion;
+    try {
+      while (mounted && !_taskSequenceCancelled) {
+        final next = (await widget.api.callTasks(
+          date,
+          'pending',
+          0,
+        )).items.firstOrNull;
+        if (!mounted || _taskSequenceCancelled) break;
+        if (next == null) {
+          message = '当天待呼叫的号码已全部处理';
+          break;
+        }
+        final id = textOf(next, 'id');
+        final number = textOf(next, 'phone');
+        if (id.isEmpty || id == previousID || validatedCallee(number) == null) {
+          message = '无法确认任务进度，请刷新后检查该号码';
+          break;
+        }
+        if (!_dial.canDial || _dial.incoming != null) {
+          message = '当前暂无可用呼叫线路';
+          break;
+        }
+        if (_dial.countryRouting &&
+            !number.startsWith('+') &&
+            localRegion == null) {
+          localRegion = _dial.dialCountries.length == 1
+              ? _dial.dialCountries.single.region
+              : await _pickTaskRegion();
+          if (localRegion == null || !mounted || _taskSequenceCancelled) break;
+        }
+        final result = await _dial.dialTaskAndWait(
+          id,
+          number,
+          number.startsWith('+') ? '' : localRegion ?? '',
+        );
+        if (!mounted || _taskSequenceCancelled || result.answered) break;
+        if (result.terminal == null) {
+          message = _dial.message.isEmpty ? '未能确认呼叫结果，已暂停任务' : _dial.message;
+          break;
+        }
+        previousID = id;
+        // Give the dispatch terminal observer time to release the previous line.
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        if (mounted && !_taskSequenceCancelled) await _dial.sync();
+      }
+    } catch (error) {
+      message = visibleError(error, '连续呼叫已暂停，请刷新任务后重试');
+    } finally {
+      if (mounted) {
+        setState(() => _taskSequenceRunning = false);
+        if (message.isNotEmpty && messenger.mounted) {
+          messenger.showSnackBar(SnackBar(content: Text(message)));
+        }
+      }
+    }
+  }
+
+  void _stopCallTasks() {
+    if (_taskSequenceRunning) setState(() => _taskSequenceCancelled = true);
+  }
+
+  Future<void> _hangup() async {
+    _stopCallTasks();
+    await _dial.hangup();
+  }
+
   Future<void> _signOut() async {
-    if (_leaving || _dial.busy) return;
+    if (_leaving || _dial.busy || _taskSequenceRunning) return;
     setState(() => _leaving = true);
     await widget.signOut();
   }
@@ -504,92 +660,115 @@ class _MemberHomeState extends State<MemberHome> with WidgetsBindingObserver {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _dial,
     builder: (context, _) => _dial.busy && _incomingRoute == null
-        ? CallScreen(controller: _dial)
+        ? CallScreen(controller: _dial, onHangup: _hangup)
         : _buildTabs(),
   );
 
   Widget _buildTabs() {
     final body = switch (_tab) {
-      0 => CallHistoryTab(
-        api: widget.api,
-        onNumber: _backToDial,
-        playbackAllowed: _dial.incoming == null && !_dial.busy,
-      ),
-      1 => DialTab(controller: _dial, number: _number),
-      2 => PhoneContactsTab(api: widget.api, onNumber: _backToDial),
-      3 => SmsTab(api: widget.api),
-      4 => CallTasksTab(
-        key: PageStorageKey('call-tasks-${textOf(widget.user, 'id')}'),
-        api: widget.api,
-        onDial: _dialTask,
-      ),
-      _ => ListView(
-        children: [
-          ListTile(
-            leading: const Icon(Icons.person_outline),
-            title: Text(textOf(widget.user, 'username')),
-            subtitle: Text(switch (textOf(widget.user, 'enterprise_role')) {
-              'admin' => '企业管理员',
-              'employee' => '企业员工',
-              _ => '普通用户',
-            }),
-          ),
-          const ListTile(
-            leading: Icon(Icons.dns_outlined),
-            title: Text('开发机'),
-            subtitle: Text('sim-dev'),
-          ),
-          if (widget.checkForUpdates != null)
-            ListTile(
-              leading: const Icon(Icons.system_update),
-              title: const Text('检查更新'),
-              onTap: widget.checkForUpdates,
-            ),
-          ListTile(
-            leading: const Icon(Icons.logout),
-            title: const Text('退出登录'),
-            enabled: !_leaving,
-            onTap: _signOut,
-          ),
-        ],
-      ),
+      _HomeTab.phone =>
+        _phoneTabs.index == 0
+            ? CallHistoryTab(
+                api: widget.api,
+                onNumber: _backToDial,
+                playbackAllowed: _dial.incoming == null && !_dial.busy,
+              )
+            : PhoneContactsTab(api: widget.api, onNumber: _backToDial),
+      _HomeTab.dial => DialTab(controller: _dial, number: _number),
+      _HomeTab.sms => SmsTab(api: widget.api),
+      _HomeTab.profile => switch (_profilePage) {
+        _ProfilePage.tasks => CallTasksTab(
+          key: PageStorageKey('call-tasks-${textOf(widget.user, 'id')}'),
+          api: widget.api,
+          onDial: _dialTask,
+          onStart: _runCallTasks,
+          onStop: _stopCallTasks,
+          sequenceRunning: _taskSequenceRunning,
+        ),
+        _ProfilePage.account => MemberAccount(
+          user: widget.user,
+          saveNickname: widget.saveNickname,
+          savePassword: widget.savePassword == null
+              ? null
+              : (current, updated) {
+                  if (_dial.busy ||
+                      _dial.incoming != null ||
+                      _taskSequenceRunning) {
+                    throw StateError('请在当前来电或呼叫任务结束后修改密码');
+                  }
+                  return widget.savePassword!(current, updated);
+                },
+        ),
+        _ProfilePage.settings => MemberSettings(appVersion: _appVersion),
+        _ProfilePage.home => MemberProfile(
+          displayName: memberDisplayName(widget.user),
+          appVersion: _appVersion,
+          onTasks: () => _showProfilePage(_ProfilePage.tasks),
+          onAccount: () => _showProfilePage(_ProfilePage.account),
+          onSettings: () => _showProfilePage(_ProfilePage.settings),
+          checkForUpdates: widget.checkForUpdates,
+          signOut: _leaving ? null : _signOut,
+        ),
+      },
     };
-    final phoneTab = _tab == 0 || _tab == 1;
-    final smsTab = _tab == 3;
-    final compactDial = _tab == 1 && MediaQuery.sizeOf(context).height < 700;
-    final title = _tabTitles[_tab];
-    return Scaffold(
-      backgroundColor: phoneTab || smsTab
-          ? phoneScreenSurface(Theme.of(context).colorScheme)
-          : null,
-      appBar: smsTab
-          ? null
-          : AppBar(
-              title: Text(title),
-              toolbarHeight: compactDial ? 44 : null,
-              backgroundColor: phoneTab
-                  ? phoneScreenSurface(Theme.of(context).colorScheme)
-                  : null,
-            ),
-      body: SafeArea(top: smsTab, child: body),
-      bottomNavigationBar: NavigationBar(
-        height: compactDial ? 64 : null,
-        selectedIndex: _tab,
-        onDestinationSelected: (index) => setState(() => _tab = index),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.history), label: '通话记录'),
-          NavigationDestination(icon: Icon(Icons.dialpad), label: '拨号'),
-          NavigationDestination(
-            icon: Icon(Icons.contacts_outlined),
-            label: '电话本',
-          ),
-          NavigationDestination(icon: Icon(Icons.sms_outlined), label: '短信'),
-          NavigationDestination(
-            icon: Icon(Icons.assignment_outlined),
-            label: '任务',
-          ),
-          NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
-        ],
+    final phoneTab = _tab == _HomeTab.phone;
+    final smsTab = _tab == _HomeTab.sms;
+    final dialTab = _tab == _HomeTab.dial;
+    final profileTab = _tab == _HomeTab.profile;
+    final profileHome = profileTab && _profilePage == _ProfilePage.home;
+    final profileDetail = profileTab && !profileHome;
+    final compactDial = dialTab && MediaQuery.sizeOf(context).height < 700;
+    final theme = Theme.of(context);
+    final surface = phoneScreenSurface(theme.colorScheme);
+    return PopScope(
+      canPop: !profileDetail,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && profileDetail) _showProfilePage(_ProfilePage.home);
+      },
+      child: Scaffold(
+        backgroundColor: phoneTab || dialTab || smsTab || profileHome
+            ? surface
+            : null,
+        appBar: smsTab
+            ? null
+            : AppBar(
+                title: Text(profileTab ? _profilePage.title : _tab.title),
+                toolbarHeight: profileHome ? 84 : (compactDial ? 44 : null),
+                titleTextStyle: profileHome
+                    ? theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.onSurface,
+                      )
+                    : null,
+                backgroundColor: phoneTab || dialTab || profileHome
+                    ? surface
+                    : null,
+                leading: profileDetail
+                    ? BackButton(
+                        onPressed: () => _showProfilePage(_ProfilePage.home),
+                      )
+                    : null,
+                bottom: phoneTab
+                    ? TabBar(
+                        controller: _phoneTabs,
+                        onTap: (_) => setState(() {}),
+                        tabs: const [
+                          Tab(text: '通话记录'),
+                          Tab(text: '电话本'),
+                        ],
+                      )
+                    : null,
+              ),
+        body: SafeArea(top: smsTab, child: body),
+        bottomNavigationBar: NavigationBar(
+          height: compactDial ? 64 : null,
+          selectedIndex: _tab.index,
+          onDestinationSelected: (index) => _selectTab(_HomeTab.values[index]),
+          destinations: [
+            for (final tab in _HomeTab.values)
+              NavigationDestination(icon: Icon(tab.icon), label: tab.title),
+          ],
+        ),
       ),
     );
   }
@@ -725,156 +904,132 @@ class DialTab extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 460),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxHeight < 490;
+            final compact = constraints.maxHeight < 530;
             final messageSpace = controller.message.isEmpty ? 0 : 40;
             final keySize = ((constraints.maxHeight - 218 - messageSpace) / 4)
-                .clamp(44.0, 64.0)
+                .clamp(44.0, 78.0)
                 .toDouble();
-            return Column(
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
               children: [
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 2, 20, 8),
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: _callerSelector(context),
-                            ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _callerSelector(context),
+                      ),
+                    ),
+                    if (controller.countryRouting &&
+                        controller.dialCountries.isNotEmpty)
+                      PopupMenuButton<String>(
+                        tooltip: '选择被叫国家或地区',
+                        enabled: !controller.busy,
+                        initialValue: controller.destinationRegion,
+                        onSelected: (region) {
+                          if (region.isEmpty && !number.text.startsWith('+')) {
+                            number.text = '+${number.text}';
+                          }
+                          controller.selectDestinationRegion(region);
+                        },
+                        itemBuilder: (context) => [
+                          const PopupMenuItem(
+                            value: '',
+                            child: Text('+ 自动识别国际号码'),
                           ),
-                          if (controller.countryRouting &&
-                              controller.dialCountries.isNotEmpty)
-                            PopupMenuButton<String>(
-                              tooltip: '选择被叫国家或地区',
-                              enabled: !controller.busy,
-                              initialValue: controller.destinationRegion,
-                              onSelected: (region) {
-                                if (region.isEmpty &&
-                                    !number.text.startsWith('+')) {
-                                  number.text = '+${number.text}';
-                                }
-                                controller.selectDestinationRegion(region);
-                              },
-                              itemBuilder: (context) => [
-                                const PopupMenuItem(
-                                  value: '',
-                                  child: Text('+ 自动识别国际号码'),
-                                ),
-                                for (final country in controller.dialCountries)
-                                  PopupMenuItem(
-                                    value: country.region,
-                                    child: Text(
-                                      '${country.name} +${country.callingCode}',
-                                    ),
-                                  ),
-                              ],
-                              child: Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Text(
-                                  controller.dialCountries
-                                          .where(
-                                            (country) =>
-                                                country.region ==
-                                                controller.destinationRegion,
-                                          )
-                                          .firstOrNull
-                                          ?.name ??
-                                      '被叫国家',
-                                ),
+                          for (final country in controller.dialCountries)
+                            PopupMenuItem(
+                              value: country.region,
+                              child: Text(
+                                '${country.name} +${country.callingCode}',
                               ),
-                            )
-                          else
-                            TextButton(
-                              onPressed: () {
-                                if (!number.text.startsWith('+')) {
-                                  number.text = '+${number.text}';
-                                }
-                              },
-                              child: const Text('+ 国际号码'),
                             ),
                         ],
-                      ),
-                      SizedBox(height: compact ? 3 : 5),
-                      TextField(
-                        key: const Key('callee'),
-                        controller: number,
-                        keyboardType: TextInputType.phone,
-                        textAlign: TextAlign.center,
-                        textDirection: TextDirection.ltr,
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w500,
-                          color: colors.onSurface,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: '输入被叫号码',
-                          hintStyle: TextStyle(
-                            fontSize: 18,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          isDense: compact,
-                          contentPadding: EdgeInsets.symmetric(
-                            vertical: compact ? 6 : 8,
-                          ),
-                          suffixIconConstraints: compact
-                              ? const BoxConstraints(
-                                  minWidth: 44,
-                                  minHeight: 44,
-                                )
-                              : null,
-                          enabledBorder: UnderlineInputBorder(
-                            borderSide: BorderSide(
-                              color: colors.outlineVariant,
-                            ),
-                          ),
-                          suffixIcon: IconButton(
-                            tooltip: '删除末位',
-                            onPressed: () {
-                              final text = number.text;
-                              if (text.isNotEmpty) {
-                                number.text = text.substring(
-                                  0,
-                                  text.length - 1,
-                                );
-                              }
-                            },
-                            icon: const Icon(Icons.backspace_outlined),
-                          ),
-                        ),
-                      ),
-                      if (controller.message.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 10),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
                           child: Text(
-                            controller.message,
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: colors.onSurfaceVariant),
+                            controller.dialCountries
+                                    .where(
+                                      (country) =>
+                                          country.region ==
+                                          controller.destinationRegion,
+                                    )
+                                    .firstOrNull
+                                    ?.name ??
+                                '被叫国家',
                           ),
                         ),
-                      SizedBox(height: compact ? 6 : 12),
-                      PhoneKeypad(
-                        keySize: keySize,
-                        digitSize: 22,
-                        rowSpacing: compact ? 6 : null,
-                        onDigit: _key,
-                        onLongZero: () => _key('+'),
+                      )
+                    else
+                      TextButton(
+                        onPressed: () {
+                          if (!number.text.startsWith('+')) {
+                            number.text = '+${number.text}';
+                          }
+                        },
+                        child: const Text('+ 国际号码'),
                       ),
-                    ],
+                  ],
+                ),
+                SizedBox(height: compact ? 3 : 5),
+                TextField(
+                  key: const Key('callee'),
+                  controller: number,
+                  keyboardType: TextInputType.phone,
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w500,
+                    color: colors.onSurface,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: '输入被叫号码',
+                    hintStyle: TextStyle(
+                      fontSize: 18,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    isDense: compact,
+                    contentPadding: EdgeInsets.symmetric(
+                      vertical: compact ? 6 : 8,
+                    ),
+                    suffixIconConstraints: compact
+                        ? const BoxConstraints(minWidth: 44, minHeight: 44)
+                        : null,
+                    enabledBorder: UnderlineInputBorder(
+                      borderSide: BorderSide(color: colors.outlineVariant),
+                    ),
+                    suffixIcon: _DialEraseButton(number: number),
                   ),
                 ),
-                Padding(
-                  padding: EdgeInsets.only(top: 3, bottom: compact ? 5 : 10),
+                if (controller.message.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(
+                      controller.message,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                SizedBox(height: compact ? 6 : 12),
+                PhoneKeypad(
+                  keySize: keySize,
+                  digitSize: keySize < 64 ? 22 : 25,
+                  rowSpacing: compact ? 6 : 10,
+                  onDigit: _key,
+                  onLongZero: () => _key('+'),
+                ),
+                SizedBox(height: compact ? 14 : 24),
+                Center(
                   child: IconButton.filled(
                     key: const Key('dial-two-way'),
                     tooltip: '打电话',
                     style: IconButton.styleFrom(
                       backgroundColor: const Color(0xff176b45),
                       foregroundColor: Colors.white,
-                      fixedSize: Size.square(keySize.clamp(52, 60).toDouble()),
+                      fixedSize: Size.square(keySize.clamp(52, 66).toDouble()),
                     ),
                     onPressed: controller.canDial
                         ? () {
@@ -892,6 +1047,67 @@ class DialTab extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DialEraseButton extends StatefulWidget {
+  const _DialEraseButton({required this.number});
+
+  final TextEditingController number;
+
+  @override
+  State<_DialEraseButton> createState() => _DialEraseButtonState();
+}
+
+class _DialEraseButtonState extends State<_DialEraseButton> {
+  Timer? _repeat;
+
+  void _erase() {
+    final text = widget.number.text;
+    if (text.isEmpty) return;
+    final remaining = text.characters.skipLast(1).toString();
+    widget.number.value = TextEditingValue(
+      text: remaining,
+      selection: TextSelection.collapsed(offset: remaining.length),
+    );
+  }
+
+  void _startRepeating() {
+    _stopRepeating();
+    _erase();
+    if (widget.number.text.isEmpty) return;
+    _repeat = Timer.periodic(const Duration(milliseconds: 90), (_) {
+      _erase();
+      if (widget.number.text.isEmpty) _stopRepeating();
+    });
+  }
+
+  void _stopRepeating() {
+    _repeat?.cancel();
+    _repeat = null;
+  }
+
+  @override
+  void dispose() {
+    _stopRepeating();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerCancel: (_) => _stopRepeating(),
+    child: GestureDetector(
+      onLongPress: _startRepeating,
+      onLongPressUp: _stopRepeating,
+      child: Tooltip(
+        message: '删除末位',
+        triggerMode: TooltipTriggerMode.manual,
+        child: IconButton(
+          onPressed: _erase,
+          icon: const Icon(Icons.backspace_outlined),
+        ),
+      ),
+    ),
+  );
 }
 
 class PhoneContactsTab extends StatefulWidget {
@@ -939,7 +1155,16 @@ class _PhoneContactsTabState extends State<PhoneContactsTab> {
           item: (context, contact) => ListTile(
             leading: const Icon(Icons.person_outline),
             title: Text(contact.name.isEmpty ? contact.number : contact.name),
-            subtitle: contact.name.isEmpty ? null : Text(contact.number),
+            subtitle: switch (contact.note) {
+              '' => contact.name.isEmpty ? null : Text(contact.number),
+              final note => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (contact.name.isNotEmpty) Text(contact.number),
+                  Text(note, maxLines: 2, overflow: TextOverflow.ellipsis),
+                ],
+              ),
+            },
             trailing: IconButton(
               tooltip: '填入拨号盘',
               onPressed: () => widget.onNumber(contact.number),

@@ -262,6 +262,12 @@ func (s *Service) ReserveMaintenance(ctx context.Context, input MaintenanceInput
 	return Reservation{Request: request, Lease: lease}, nil
 }
 
+// EligibleCandidates returns candidates passing current dispatch rules.
+// A caller must still reserve a lease before using a device.
+func (s *Service) EligibleCandidates(ctx context.Context, candidates []Candidate) []Candidate {
+	return s.rankCandidates(ctx, "", candidates, s.now())
+}
+
 func (s *Service) rankCandidates(ctx context.Context, poolID string, candidates []Candidate, now time.Time) []Candidate {
 	date := s.businessDate(now)
 	disabled := make(map[string]struct{})
@@ -410,8 +416,14 @@ func (s *Service) BindCall(ctx context.Context, leaseID, callID string) error {
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var lease ResourceLease
-		if err := tx.Where("id = ? AND released_at IS NULL", leaseID).First(&lease).Error; err != nil {
+		if err := tx.Where("id = ?", leaseID).First(&lease).Error; err != nil {
 			return err
+		}
+		if lease.ReleasedAt != nil {
+			// A remote reject can release the line before the dial reply returns.
+			// Only accept binding again when the settled outcome is for this call.
+			var outcome CallOutcome
+			return tx.Where("call_id = ? AND lease_id = ?", callID, leaseID).Take(&outcome).Error
 		}
 		if err := tx.Model(&ResourceLease{}).Where("id = ?", leaseID).Updates(map[string]any{"call_id": callID, "updated_at": s.now()}).Error; err != nil {
 			return err

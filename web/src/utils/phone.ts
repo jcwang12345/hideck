@@ -29,6 +29,8 @@ export function phoneStatusLabel(status: string) {
 
 export function phoneCallStatusLabel(call: Readonly<PhoneCall>, ending = false) {
   if (ending) return '挂断中'
+  if (call.status === 'joinable') return '可加入通话'
+  if (call.status === 'connected' && call.shared_joined) return '共享通话中'
   if (call.status === 'connected' && call.held) return '保持中'
   return phoneStatusLabel(call.status)
 }

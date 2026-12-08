@@ -2,8 +2,11 @@ package swu
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/iniwex5/vowifi-go/engine/ikev2"
 	"go.uber.org/zap"
 )
 
@@ -41,8 +44,21 @@ func (s *Session) finishEPDGCandidate(cause error) {
 		return
 	}
 	if s.cfg.EPDGCandidates.complete(attempt, cause) {
-		s.Logger.Warn("IKE ePDG address allocation rejected; next runtime retry will reselect from DNS",
+		s.Logger.Warn("IKE ePDG candidate failed; next runtime retry will reselect from DNS",
 			zap.String("epdg", attempt.address.String()),
-			zap.Int("candidates", attempt.count), zap.Int("round", attempt.round))
+			zap.Int("candidates", attempt.count), zap.Int("round", attempt.round), zap.Error(cause))
 	}
+}
+
+func (s *Session) receiveFirstIKESAInitResponse(ctx context.Context) (*ikev2.IKEPacket, error) {
+	if s.epdgCandidate == nil || s.epdgCandidate.count < 2 {
+		return s.receiveIKE(ctx)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, epdgInitialResponseTimeout)
+	defer cancel()
+	response, err := s.receiveIKE(waitCtx)
+	if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTaskTimeout)) {
+		return nil, fmt.Errorf("%w: %v", ErrEPDGInitialResponseTimeout, err)
+	}
+	return response, err
 }

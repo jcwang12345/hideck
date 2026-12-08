@@ -1,4 +1,4 @@
-import type { DeviceMgmtListItem } from '../types/api'
+import type { DeviceMgmtListItem, SMSMessage } from '../types/api'
 
 export type SmsDeviceChannelPresentation = Readonly<{
   id: string
@@ -13,11 +13,13 @@ export type SmsDeviceChannelPresentation = Readonly<{
 export type SmsConversationThreadContext = Readonly<{
   deviceId?: string
   lastDeviceName?: string
+  localPhone?: string
 }>
 
 export type SmsConversationContext = Readonly<{
   deviceLabel: string
   operatorLabel: string
+  localPhone: string
   smsLabel: string
   smsTone: 'success' | 'danger' | 'muted'
   imsLabel: string
@@ -47,13 +49,32 @@ export function createSmsConversationContext(options: Readonly<{
   selectedDeviceId: string
   thread: SmsConversationThreadContext | null
   devices: readonly DeviceMgmtListItem[]
+  lastMessage?: SMSMessage
 }>): SmsConversationContext {
   const device = resolveConversationDevice(options)
   return Object.freeze({
-    deviceLabel: device?.name || options.thread?.lastDeviceName || options.thread?.deviceId || '全部设备',
+    deviceLabel: device ? smsDeviceLabel(device) : options.thread?.lastDeviceName || options.thread?.deviceId || '全部设备',
     operatorLabel: cleanValue(device?.modem?.operator) || '运营商未提供',
+    localPhone: smsPhoneNumber(options.thread?.localPhone) || (options.lastMessage ? smsMessageLocalPhone(options.lastMessage) : ''),
     ...readinessContext(device)
   })
+}
+
+export function smsDeviceLabel(device: DeviceMgmtListItem): string {
+  const name = cleanValue(device.name) || device.local_device_id || device.id
+  return device.terminal_id ? `${device.terminal_id} / ${name}` : name
+}
+
+export function smsMessageLocalPhone(message: Pick<SMSMessage, 'type' | 'local_phone' | 'sender' | 'recipient'>): string {
+  const address = message.type === 1 ? message.recipient : message.type === 2 ? message.sender : undefined
+  return smsPhoneNumber(message.local_phone) || smsPhoneNumber(address)
+}
+
+function smsPhoneNumber(value: string | undefined): string {
+  const trimmed = cleanValue(value).replace(/^</, '').replace(/>$/, '')
+  const address = /^(?:tel|sip):/i.test(trimmed) ? trimmed.slice(4).split(/[@;]/, 1)[0] : trimmed
+  const number = address.replace(/[\s()-]/g, '')
+  return /^\+?[0-9]{6,15}$/.test(number) ? number : ''
 }
 
 export function smsUnreadBadge(unreadCount: number, readLocally = false): number {
@@ -73,7 +94,7 @@ function createDeviceChannel(device: DeviceMgmtListItem): SmsDeviceChannelPresen
   const online = device.running && (device.control_online ?? device.healthy) === true
   const statusLabel = online ? '在线' : '离线'
   const operator = cleanValue(device.modem?.operator)
-  const label = cleanValue(device.name) || device.id
+  const label = smsDeviceLabel(device)
   return Object.freeze({
     id: device.id,
     label,
@@ -90,9 +111,7 @@ function resolveConversationDevice(options: Readonly<{
   thread: SmsConversationThreadContext | null
   devices: readonly DeviceMgmtListItem[]
 }>): DeviceMgmtListItem | undefined {
-  const targetId = options.selectedDeviceId === 'all'
-    ? options.thread?.deviceId
-    : options.selectedDeviceId
+  const targetId = options.thread?.deviceId || (options.selectedDeviceId === 'all' ? '' : options.selectedDeviceId)
   if (!targetId) return undefined
   return options.devices.find(device => device.id === targetId)
 }

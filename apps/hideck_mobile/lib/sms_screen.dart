@@ -57,6 +57,9 @@ String _sendError(Object error) {
   if (error is! ApiError) return '发送失败，请稍后重试';
   return switch (error.code) {
     'sms_rate_limited' => error.message.replaceAll('America/New_York', '美东时间'),
+    'sms_marketing_blocked' ||
+    'sms_reply_requires_inbound' ||
+    'sms_purpose_required' => error.message,
     'sms_pool_forbidden' => '当前账号无权使用此发件号码',
     'sms_profile_inactive' ||
     'sms_profile_switching' ||
@@ -662,6 +665,10 @@ class _ComposeSmsState extends State<_ComposeSms> {
                     const Divider(),
                     const SizedBox(height: 8),
                     const Text('短信内容'),
+                    Text(
+                      '发往美国号码的新建短信按营销规则处理。客服回复请从原会话发送。',
+                      style: theme.textTheme.bodySmall,
+                    ),
                     const SizedBox(height: 10),
                     TextField(
                       key: const Key('sms-draft'),
@@ -915,7 +922,20 @@ class _SmsConversationState extends State<_SmsConversation> {
     });
     final started = DateTime.now();
     try {
-      final result = await widget.api.sendSms(sender, peer, text);
+      int? replyToId;
+      for (final message in _messages.reversed) {
+        if (message['type'] == 1 && message['id'] is int) {
+          replyToId = message['id'] as int;
+          break;
+        }
+      }
+      final result = await widget.api.sendSms(
+        sender,
+        peer,
+        text,
+        reply: true,
+        replyToId: replyToId,
+      );
       if (!mounted) return;
       setState(() {
         _composer.clear();
@@ -996,9 +1016,12 @@ class _SmsConversationState extends State<_SmsConversation> {
           text: item.text,
           outgoing: true,
           timestamp: item.started,
-          state: item.result.status == SmsSubmission.uncertain
-              ? '发送结果待确认'
-              : '已提交',
+          state: switch (item.result.status) {
+            SmsSubmission.uncertain => '发送结果待确认',
+            SmsSubmission.submitted => '已提交',
+            SmsSubmission.queued =>
+              item.result.notice.isEmpty ? '短信已排队' : item.result.notice,
+          },
         ),
       );
     }

@@ -26,7 +26,7 @@ func (s *Service) handleIncoming(incoming voicehost.IncomingCall) {
 	}
 	if existingID, busy := s.deviceCalls[incoming.DeviceID]; busy {
 		existing := s.calls[existingID]
-		if existing != nil && !existing.terminal && existing.view.Status == StatusConnected &&
+		if existing != nil && !existing.terminal && existing.view.Status == StatusConnected && existing.sharedGuest == nil &&
 			strings.TrimSpace(s.deviceWaiting[incoming.DeviceID]) == "" {
 			s.calls[incoming.CallID] = call
 			s.deviceWaiting[incoming.DeviceID] = incoming.CallID
@@ -105,9 +105,11 @@ func (s *Service) newIncomingCall(incoming voicehost.IncomingCall, startedAt tim
 		CallID: incoming.CallID, DeviceID: incoming.DeviceID, ICCID: s.iccid(incoming.DeviceID),
 		Direction: "inbound", Peer: peer, Status: StatusRinging, StartedAt: startedAt,
 	}
+	view.SharedIncoming = s.sharedIncoming != nil && s.sharedIncoming(s.ctx, record.ICCID, incoming.Callee)
 	return &activeCall{
 		view: view, record: record, incomingSDP: incoming.OfferSDP,
 		incomingTarget: incomingTarget{iccid: record.ICCID, callee: incoming.Callee},
+		sharedIncoming: view.SharedIncoming,
 		recordingBase:  s.captureBase(incoming.DeviceID, startedAt),
 		terminalDone:   make(chan struct{}), finalizedDone: make(chan struct{}),
 	}
@@ -216,6 +218,10 @@ func (s *Service) updateAnswered(event voicehost.CallEvent) {
 	}
 	call.view.Status, call.record.Status = StatusConnected, StatusConnected
 	call.view.AnsweredAt, call.record.AnsweredAt = &answeredAt, &answeredAt
+	if call.taskRingTimer != nil {
+		call.taskRingTimer.Stop()
+		call.taskRingTimer = nil
+	}
 	if codec := strings.TrimSpace(event.AudioCodec); codec != "" {
 		call.view.Codec, call.record.Codec = codec, codec
 	}
@@ -293,6 +299,10 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	if endedAt.IsZero() {
 		endedAt = time.Now()
 	}
+	if call.taskRingExpired && call.view.AnsweredAt == nil && (event.Terminator == "local" ||
+		event.OutcomeKind == "local_canceled" || event.Reason == "local_hangup") {
+		event.Reason, event.OutcomeKind = "task_ring_timeout", "no_answer"
+	}
 	status := terminalStatus(call, event)
 	call.terminal, call.view.Status, call.record.Status = true, status, status
 	call.view.EndedAt, call.record.EndedAt = &endedAt, &endedAt
@@ -303,6 +313,10 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	call.view.Terminator, call.record.Terminator = event.Terminator, event.Terminator
 	call.record.DurationSeconds = callDurationSeconds(call.record, endedAt)
 	call.cancelMediaDrop()
+	if call.taskRingTimer != nil {
+		call.taskRingTimer.Stop()
+		call.taskRingTimer = nil
+	}
 	if call.autoAnswerTimer != nil {
 		call.autoAnswerTimer.Stop()
 		call.autoAnswerTimer = nil
@@ -317,6 +331,10 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	s.clearPendingMediaDropLocked(call.mediaID)
 	s.terminalSeen[event.CallID] = struct{}{}
 	mediaID := call.mediaID
+	guest := call.sharedGuest
+	if guest != nil {
+		s.unbindSharedMediaLocked(call)
+	}
 	// One browser owns one media session, and call waiting hands the same
 	// session to the second call. Ending the first call must not tear that
 	// session down while the other call still depends on it.
@@ -325,6 +343,9 @@ func (s *Service) finishCall(event voicehost.CallEvent) {
 	s.mu.Unlock()
 	defer call.terminalOnce.Do(func() { close(call.terminalDone) })
 	s.stopMixedRecording(call)
+	if guest != nil {
+		s.media.Remove(guest.ID)
+	}
 	if mediaID != "" && !mediaShared {
 		s.media.Remove(mediaID)
 	} else if mediaShared {

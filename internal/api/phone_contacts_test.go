@@ -152,6 +152,48 @@ func TestPhoneLookupAndContacts(t *testing.T) {
 	}
 }
 
+func TestPhoneContactNoteRoundTrip(t *testing.T) {
+	router, token := newPhoneContactsTestRouter(t, "phone-contact-note.db")
+	request := func(method, path, body string, result any) {
+		t.Helper()
+		response := requestPhoneContactMutation(t, phoneContactMutationRequest{
+			Router: router, Token: token, Method: method, Target: path, Body: []byte(body),
+		})
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s %s: status=%d body=%s", method, path, response.Code, response.Body)
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const contactsPath = "/api/phone/contacts"
+	const lookupPath = "/api/phone/lookup?number=%2B12025550100"
+	var saved db.PhoneContactDetails
+	request(http.MethodPut, contactsPath, `{"number":"+12025550100","name":"测试联系人","note":"  周五回访  "}`, &saved)
+	if saved.Note != "周五回访" {
+		t.Fatalf("saved note = %q", saved.Note)
+	}
+	request(http.MethodPut, contactsPath, `{"number":"+12025550100","name":"更新姓名"}`, &saved)
+	var list struct {
+		Contacts []db.PhoneContactDetails `json:"contacts"`
+	}
+	request(http.MethodGet, contactsPath, "", &list)
+	if len(list.Contacts) != 1 || list.Contacts[0].Note != "周五回访" || list.Contacts[0].Name != "更新姓名" {
+		t.Fatalf("contacts = %+v", list.Contacts)
+	}
+	var lookedUp db.PhoneContactDetails
+	request(http.MethodGet, lookupPath, "", &lookedUp)
+	if lookedUp.Note != "周五回访" {
+		t.Fatalf("lookup note = %q", lookedUp.Note)
+	}
+	saved = db.PhoneContactDetails{}
+	request(http.MethodPut, contactsPath, `{"number":"+12025550100","name":"更新姓名","note":""}`, &saved)
+	row, err := db.GetPhoneContact(t.Context(), "+12025550100")
+	if err != nil || row.Note != "" {
+		t.Fatalf("cleared note = %q, err = %v", row.Note, err)
+	}
+}
+
 func TestPhoneContactsPagination(t *testing.T) {
 	if err := db.Init(filepath.Join(t.TempDir(), "phone_contacts_page.db")); err != nil {
 		t.Fatal(err)
@@ -204,7 +246,7 @@ func TestPhoneContactsBatchReturnsOneAtomicGroup(t *testing.T) {
 	token := testSessionToken(t, "secret", time.Now().Add(time.Hour))
 
 	body, _ := json.Marshal(map[string]any{"atomic": true, "contacts": []map[string]string{
-		{"number": "10000", "name": "客服", "group_key": "manual"},
+		{"number": "10000", "name": "客服", "group_key": "manual", "note": "测试备注"},
 		{"number": "10001", "name": "客服", "group_key": "manual"},
 	}})
 	recorder := httptest.NewRecorder()
@@ -224,7 +266,8 @@ func TestPhoneContactsBatchReturnsOneAtomicGroup(t *testing.T) {
 	}
 	if result.Imported != 2 || len(result.Contacts) != 2 ||
 		result.Contacts[0]["contact_id"] == "" ||
-		result.Contacts[0]["contact_id"] != result.Contacts[1]["contact_id"] {
+		result.Contacts[0]["contact_id"] != result.Contacts[1]["contact_id"] ||
+		result.Contacts[0]["note"] != "测试备注" {
 		t.Fatalf("batch result = %+v", result)
 	}
 }

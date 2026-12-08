@@ -15,6 +15,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
+	"github.com/yibaiba/hideck/internal/billing"
+	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/phone"
 	"github.com/yibaiba/hideck/internal/resourcecatalog"
@@ -228,6 +230,113 @@ func TestPhonePoolIncomingRoutesAndExclusiveControl(t *testing.T) {
 	if got := performPrincipalPhoneRequest(other, http.MethodGet, "/api/phone/calls/active", nil); got.Code != http.StatusOK || bytes.Contains(got.Body.Bytes(), []byte("ring-2")) {
 		t.Fatalf("call owned by other member: status=%d body=%s", got.Code, got.Body.String())
 	}
+	gateway.emit(voicehost.CallEvent{Type: "CallEnded", CallID: "ring-2", DeviceID: "radio", Time: time.Now()})
+
+	fixture.server.billing, err = billing.New(fixture.db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.server.pool = &device.Pool{}
+	admin := phonePrincipalRouter(fixture.server, identity.Principal{UserID: fixture.admin.ID, Role: identity.RoleAdmin})
+	for _, router := range []*gin.Engine{admin, member, other} {
+		fixture.server.registerBillingRoutes(router.Group("/api"))
+		fixture.server.registerDispatchRoutes(router.Group("/api"))
+	}
+	input := billing.Assignment{
+		PlanID: "monthly-number", StartsOn: time.Now().In(fixture.server.billing.Location()).Format("2006-01-02"),
+		Lines: []billing.Line{{PoolID: pool.ID, NumberID: number.ID}}, IncomingNumberIDs: []string{number.ID},
+	}
+	if _, err := fixture.server.billing.Assign(ctx, fixture.member.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	input.IncomingNumberIDs = nil
+	outboundOnly, err := fixture.server.billing.Assign(ctx, secondMember.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []http.Handler{member, other} {
+		got := performPrincipalPhoneRequest(client, http.MethodGet, "/api/phone/dispatch-status", nil)
+		if got.Code != http.StatusOK || !bytes.Contains(got.Body.Bytes(), []byte(`"authorized":true`)) || !bytes.Contains(got.Body.Bytes(), []byte(number.ID)) {
+			t.Fatalf("shared outbound line: %d %s", got.Code, got.Body.String())
+		}
+	}
+
+	// Both client types consume the same scoped event stream and active-call snapshot.
+	subscribe := func(router *gin.Engine) <-chan phone.Event {
+		t.Helper()
+		var events <-chan phone.Event
+		router.GET("/test-incoming-feed", func(c *gin.Context) {
+			scope, _, ok := fixture.server.phoneAccess(c)
+			if !ok {
+				t.Error("phone access failed")
+				return
+			}
+			_, stream, stop, err := service.SubscribeScoped(scope, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			t.Cleanup(stop)
+			events = stream
+		})
+		performPrincipalPhoneRequest(router, http.MethodGet, "/test-incoming-feed", nil)
+		return events
+	}
+	web, app := subscribe(member), subscribe(other)
+	ring("ring-3")
+	select {
+	case event := <-web:
+		if event.Type != "incoming_call" || event.Call.CallID != "ring-3" {
+			t.Fatalf("authorized client's ring: %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("authorized client missed its ring")
+	}
+	select {
+	case event := <-app:
+		t.Fatalf("outbound-only client received event: %+v", event)
+	case <-time.After(40 * time.Millisecond):
+	}
+	for _, check := range []struct {
+		router  http.Handler
+		visible bool
+	}{{member, true}, {other, false}} {
+		got := performPrincipalPhoneRequest(check.router, http.MethodGet, "/api/phone/calls/active", nil)
+		if got.Code != http.StatusOK || bytes.Contains(got.Body.Bytes(), []byte("ring-3")) != check.visible {
+			t.Fatalf("ring snapshot: %d %s", got.Code, got.Body.String())
+		}
+	}
+	for _, action := range []string{"answer", "reject"} {
+		got := performPrincipalPhoneRequest(other, http.MethodPost, "/api/phone/calls/ring-3/"+action, map[string]string{})
+		if got.Code != http.StatusForbidden {
+			t.Fatalf("outbound-only %s: %d %s", action, got.Code, got.Body.String())
+		}
+	}
+
+	settingsPath := "/api/billing/users/" + secondMember.ID + "/subscriptions/" + outboundOnly.ID + "/incoming-numbers"
+	setIncoming := func(router http.Handler, ids []string, want int) {
+		t.Helper()
+		got := performPrincipalPhoneRequest(router, http.MethodPut, settingsPath, map[string][]string{"incoming_number_ids": ids})
+		if got.Code != want {
+			t.Fatalf("Set incoming numbers: %d %s", got.Code, got.Body.String())
+		}
+	}
+	setIncoming(other, []string{number.ID}, http.StatusForbidden)
+	setIncoming(admin, []string{"not-bound"}, http.StatusBadRequest)
+	// An existing usage record must not prevent updating only the ringing preference.
+	if err := fixture.db.Create(&billing.CallCharge{RequestID: "used", UserID: secondMember.ID, SubscriptionID: outboundOnly.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	setIncoming(admin, []string{number.ID}, http.StatusOK)
+	got := performPrincipalPhoneRequest(other, http.MethodGet, "/api/phone/calls/active", nil)
+	if !bytes.Contains(got.Body.Bytes(), []byte("ring-3")) {
+		t.Fatalf("newly granted client's snapshot: %d %s", got.Code, got.Body.String())
+	}
+	setIncoming(admin, []string{}, http.StatusOK)
+	got = performPrincipalPhoneRequest(other, http.MethodGet, "/api/phone/calls/active", nil)
+	if bytes.Contains(got.Body.Bytes(), []byte("ring-3")) {
+		t.Fatalf("revoked client's snapshot: %d %s", got.Code, got.Body.String())
+	}
 }
 
 func TestPhoneRESTMembersCannotSelectLegacyDevicesOrDialDirectly(t *testing.T) {
@@ -345,12 +454,11 @@ func newScopedPhoneServer(t *testing.T, store phone.RecordStore) (*Server, func(
 
 func phonePrincipalRouter(server *Server, principal identity.Principal) *gin.Engine {
 	router := gin.New()
-	api := router.Group("/api")
-	api.Use(func(c *gin.Context) {
+	router.Use(func(c *gin.Context) {
 		installPrincipal(c, principal, identity.WebSession{})
 		c.Next()
 	})
-	server.registerPhoneRoutes(api)
+	server.registerPhoneRoutes(router.Group("/api"))
 	return router
 }
 

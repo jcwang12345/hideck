@@ -8,7 +8,12 @@ export function toAppError(err: unknown): AppError {
     const data = err.response?.data as unknown
     let message = err.message || 'Request failed'
     if (typeof data === 'string') {
-      message = data || message
+      if (/^\s*<(?:!doctype\s+html|html\b|head\b|body\b)/i.test(data)) {
+        if (status === 504) message = '连接后台超时（504），请稍后重试'
+        else if (status === 502 || status === 503) message = `后台暂不可用（${status}），请稍后重试`
+      } else {
+        message = data || message
+      }
     } else if (data && typeof data === 'object') {
       const obj = data as Record<string, unknown>
       if (typeof obj.message === 'string' && obj.message) {

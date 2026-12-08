@@ -254,6 +254,26 @@ void main() {
     expect(attempts, 1);
   });
 
+  test(
+    'marketing SMS reports queue acceptance without claiming submission',
+    () async {
+      final api = HideckApi(
+        client: MockClient((request) async {
+          expect(object(jsonDecode(request.body))['purpose'], 'marketing');
+          return _json({'status': 'queued', 'message': '短信已排队'}, 202);
+        }),
+      );
+      addTearDown(api.dispose);
+      final result = await api.sendSms(
+        const SmsSender('pool-first', 'first', _sender, true),
+        _peer,
+        _draft,
+      );
+      expect(result.status, SmsSubmission.queued);
+      expect(result.notice, '短信已排队');
+    },
+  );
+
   testWidgets(
     'filter and reply use the original authorized line and show unconfirmed results',
     (tester) async {
@@ -292,6 +312,8 @@ void main() {
           'number_id': 'first',
           'phone': _peer,
           'message': _draft,
+          'purpose': 'reply',
+          'reply_to_id': 2,
         },
       ]);
       expect(find.text('发送结果待确认'), findsOneWidget);
@@ -343,6 +365,7 @@ void main() {
         'number_id': 'first',
         'phone': _peer,
         'message': _draft,
+        'purpose': 'marketing',
       });
       expect(
         find.text('已提交', findRichText: true),

@@ -269,40 +269,6 @@ func TestPickCountryPoolProxyDoesNotWaitForSlowUDPFailure(t *testing.T) {
 	}
 }
 
-func TestResolveCellularIMSCountryProxySkipsWhenInterfaceOnline(t *testing.T) {
-	openDeviceTestDB(t)
-	loadDeviceCountryTableFixture(t)
-	iccid := "8944109999999999999"
-	if err := db.UpsertCardPolicy(db.CardPolicy{
-		ICCID: iccid, VowifiUpstreamProxyID: "missing-node", Source: "user",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := resolveCellularIMSCountryProxy(true, "wwan0", voWiFiProxyResolveRequest{
-		HomeMCC: "310", TraceID: "trace-1", DeviceID: "dev-1", ICCID: iccid,
-	})
-	if err != nil || got != nil {
-		t.Fatalf("online cellular bind should skip country proxy resolve, got %+v err=%v", got, err)
-	}
-}
-
-func TestResolveCellularIMSCountryProxyStillResolvesWhenOffline(t *testing.T) {
-	openDeviceTestDB(t)
-	loadDeviceCountryTableFixture(t)
-	iccid := "8944108888888888888"
-	if err := db.UpsertCardPolicy(db.CardPolicy{
-		ICCID: iccid, VowifiUpstreamProxyID: "missing-node", Source: "user",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := resolveCellularIMSCountryProxy(false, "wwan0", voWiFiProxyResolveRequest{
-		HomeMCC: "310", TraceID: "trace-1", DeviceID: "dev-1", ICCID: iccid,
-	})
-	if err == nil || got != nil {
-		t.Fatalf("offline cellular should still resolve country/card proxy, got %+v err=%v", got, err)
-	}
-}
-
 func TestPickCountryPoolProxySingleNodeKeepsUDPUnhealthy(t *testing.T) {
 	proxies := []db.UpstreamProxy{
 		{ID: "gb-only", Addr: "127.0.0.1:1081", Enabled: true},

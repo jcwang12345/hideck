@@ -18,14 +18,13 @@ import (
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/outbound"
 	"github.com/yibaiba/hideck/internal/phone"
-	"github.com/yibaiba/hideck/internal/resourcecatalog"
 	"github.com/yibaiba/hideck/pkg/logger"
 	"gorm.io/gorm"
 )
 
 type voiceScriptModel interface {
 	Available() bool
-	DraftOutreach(context.Context, string) (string, error)
+	DraftOutreach(context.Context, callquality.OutreachDraft) (string, error)
 	ApproveOutreach(context.Context, string) (bool, error)
 	SynthOutreach(context.Context, string) ([]byte, error)
 }
@@ -61,10 +60,10 @@ func StartAIVoice(s *Server, recordingDirectory string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	worker := &aiVoiceWorker{db: db.DB, directory: directory, encryption: encryption, model: localOutreachEngine{DeepSeek: callquality.LocalDeepSeek(), directory: directory}, cancel: cancel, done: make(chan struct{})}
 	s.aiVoice = worker
-	go worker.run(ctx, s.placeAIVoiceCall)
+	go worker.run(ctx, s)
 }
 
-func (w *aiVoiceWorker) run(ctx context.Context, place func(context.Context, aivoice.Batch, aivoice.Recipient, []int16) (phone.PromptResult, error)) {
+func (w *aiVoiceWorker) run(ctx context.Context, server *Server) {
 	defer close(w.done)
 	database := w.db.WithContext(ctx)
 	// A restart may happen after the carrier received a dial. An uncertain
@@ -79,10 +78,18 @@ func (w *aiVoiceWorker) run(ctx context.Context, place func(context.Context, aiv
 		return
 	}
 
+	// Retire any retries queued by old releases without losing their call results.
+	if err := database.Model(&aivoice.Recipient{}).
+		Where("status = ? AND (attempts > 0 OR call_id <> '')", aivoice.Queued).
+		Update("status", aivoice.Failed).Error; err != nil {
+		logger.Error("恢复 AI 外呼待拨记录失败", "err", err)
+		return
+	}
+
 	var operations sync.WaitGroup
 	defer operations.Wait()
 	generation := make(chan struct{}, 1)
-	dialing := make(chan struct{}, 2)
+	var activeDevices, numberCooldown sync.Map
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -99,19 +106,9 @@ func (w *aiVoiceWorker) run(ctx context.Context, place func(context.Context, aiv
 				})
 			}
 		}
-		for len(dialing) < cap(dialing) && ctx.Err() == nil {
-			item, batch, err := w.claimDial(ctx, time.Now())
-			if err != nil && ctx.Err() == nil {
-				logger.Warn("领取 AI 外呼任务失败", "err", err)
-			}
-			if item.ID == "" || err != nil {
-				break
-			}
-			dialing <- struct{}{}
-			operations.Go(func() {
-				defer func() { <-dialing }()
-				w.dial(ctx, item, batch, place)
-			})
+		err := w.dispatchReadyCalls(ctx, server, time.Now(), &activeDevices, &numberCooldown, &operations)
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("调度 AI 外呼任务失败", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -141,10 +138,25 @@ func (w *aiVoiceWorker) claimPreparation(ctx context.Context) (aivoice.Recipient
 func (w *aiVoiceWorker) prepare(parent context.Context, item aivoice.Recipient, batch aivoice.Batch) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	state, reason, script := aivoice.Failed, "generation_failed", ""
-	body, err := w.model.DraftOutreach(ctx, aivoice.ScenePrompt(item.Scene))
+	state, reason, script := aivoice.Failed, "generation_failed", item.Script
+	var err error
+	if script == "" {
+		var healthCondition string
+		healthCondition, err = aivoice.OpenHealthCondition(w.encryption, item)
+		draft := callquality.OutreachDraft{Scene: aivoice.ScenePrompt(item.Scene), HealthCondition: healthCondition}
+		if item.ClassStartsAt != nil && item.Scene == aivoice.SceneClassReminder {
+			draft.CourseName = item.CourseName
+			draft.ClassTime = aivoice.ClassTimeForSpeech(*item.ClassStartsAt)
+		}
+		if err == nil {
+			var body string
+			body, err = w.model.DraftOutreach(ctx, draft)
+			if err == nil {
+				script = batch.WrapScript(body)
+			}
+		}
+	}
 	if err == nil {
-		script = "您好，这里是" + batch.Organization + "的自动语音服务。" + body + "如需了解详情，请拨打官方电话" + batch.Callback + "。"
 		var approved bool
 		approved, err = w.model.ApproveOutreach(ctx, script)
 		if err == nil && !approved {
@@ -166,9 +178,6 @@ func (w *aiVoiceWorker) prepare(parent context.Context, item aivoice.Recipient, 
 	if parent.Err() != nil {
 		state, reason = aivoice.Preparing, ""
 	}
-	if state != aivoice.Review {
-		script = ""
-	}
 	persist, finish := context.WithTimeout(context.Background(), 5*time.Second)
 	defer finish()
 	result := w.db.WithContext(persist).Model(&aivoice.Recipient{}).Where("id = ? AND status = ?", item.ID, aivoice.Generating).
@@ -181,38 +190,30 @@ func (w *aiVoiceWorker) prepare(parent context.Context, item aivoice.Recipient, 
 	}
 }
 
-func (w *aiVoiceWorker) claimDial(ctx context.Context, now time.Time) (aivoice.Recipient, aivoice.Batch, error) {
-	db := w.db.WithContext(ctx)
+func (w *aiVoiceWorker) dueBatches(ctx context.Context, now time.Time) ([]aivoice.Batch, error) {
 	var batches []aivoice.Batch
-	query := db.Table("ai_voice_batches b").Select("b.*").Where("b.approved_at IS NOT NULL AND b.stopped_at IS NULL").
-		Where("EXISTS (SELECT 1 FROM ai_voice_recipients r WHERE r.batch_id = b.id AND r.status = ? AND r.next_run <= ?)", aivoice.Queued, now.UTC()).
-		Where("(SELECT COUNT(*) FROM ai_voice_recipients r WHERE r.batch_id = b.id AND r.status = ?) < b.parallelism", aivoice.Dialing)
-	if err := query.Order("b.approved_at, b.id").Find(&batches).Error; err != nil {
-		return aivoice.Recipient{}, aivoice.Batch{}, err
-	}
-	for _, batch := range batches {
-		if !batch.CanDial(now) {
-			continue
-		}
-		var item aivoice.Recipient
-		err := db.Raw(`UPDATE ai_voice_recipients SET status = ? WHERE id = (
-			SELECT r.id FROM ai_voice_recipients AS r JOIN ai_voice_batches AS b ON b.id = r.batch_id
-			WHERE r.batch_id = ? AND r.status = ? AND r.next_run <= ? AND b.stopped_at IS NULL
-			ORDER BY r.next_run, r.id LIMIT 1) RETURNING *`, aivoice.Dialing, batch.ID, aivoice.Queued, now.UTC()).Scan(&item).Error
-		if err != nil || item.ID != "" {
-			return item, batch, err
-		}
-	}
-	return aivoice.Recipient{}, aivoice.Batch{}, nil
+	err := w.db.WithContext(ctx).Table("ai_voice_batches b").Select("b.*").
+		Where("b.approved_at IS NOT NULL AND b.stopped_at IS NULL AND (b.starts_at IS NULL OR b.starts_at <= ?)", now.UTC()).
+		Where("EXISTS (SELECT 1 FROM ai_voice_recipients r WHERE r.batch_id = b.id AND r.status = ? AND r.next_run <= ? AND COALESCE(r.attempts,0) = 0 AND COALESCE(r.call_id,'') = '')", aivoice.Queued, now.UTC()).
+		Order("b.approved_at, b.id").Find(&batches).Error
+	return batches, err
+}
+
+func (w *aiVoiceWorker) claimDial(ctx context.Context, now time.Time, id string) (bool, error) {
+	result := w.db.WithContext(ctx).Model(&aivoice.Recipient{}).
+		Where("id = ? AND status = ? AND next_run <= ? AND COALESCE(attempts,0) = 0 AND COALESCE(call_id,'') = ''", id, aivoice.Queued, now.UTC()).
+		Where("EXISTS (SELECT 1 FROM ai_voice_batches b WHERE b.id = ai_voice_recipients.batch_id AND b.approved_at IS NOT NULL AND b.stopped_at IS NULL AND (b.starts_at IS NULL OR b.starts_at <= ?))", now.UTC()).
+		Updates(map[string]any{"status": aivoice.Dialing, "failure": ""})
+	return result.RowsAffected == 1, result.Error
 }
 
 var (
 	errAIVoiceStop   = errors.New("AI voice batch stopped or permission revoked")
 	errAIVoiceOptOut = errors.New("AI voice recipient opted out")
-	errAIVoiceWait   = errors.New("AI voice line or call window unavailable")
+	errAIVoiceWait   = errors.New("AI voice line unavailable")
 )
 
-func (w *aiVoiceWorker) dial(parent context.Context, item aivoice.Recipient, batch aivoice.Batch, place func(context.Context, aivoice.Batch, aivoice.Recipient, []int16) (phone.PromptResult, error)) {
+func (w *aiVoiceWorker) dial(parent context.Context, item aivoice.Recipient, batch aivoice.Batch, place func(context.Context, []int16) (phone.PromptResult, error)) error {
 	ctx, cancel := context.WithTimeout(parent, 4*time.Minute)
 	defer cancel()
 	var call phone.PromptResult
@@ -226,7 +227,7 @@ func (w *aiVoiceWorker) dial(parent context.Context, item aivoice.Recipient, bat
 			for i := range samples {
 				samples[i] = int16(binary.LittleEndian.Uint16(pcm[2*i:]))
 			}
-			call, err = place(ctx, batch, item, samples)
+			call, err = place(ctx, samples)
 		}
 	}
 	state, reason := classifyAIVoice(call, err)
@@ -235,12 +236,8 @@ func (w *aiVoiceWorker) dial(parent context.Context, item aivoice.Recipient, bat
 		attempts++
 	}
 	due := time.Now().UTC()
-	if state == aivoice.Queued || (attempts > 0 && attempts <= batch.RetryLimit && (reason == "busy" || reason == "no_answer")) {
-		state = aivoice.Queued
-		due = due.Add(15 * time.Minute)
-		if reason == "line_wait" {
-			due = time.Now().UTC().Add(time.Minute)
-		}
+	if state == aivoice.Queued {
+		due = due.Add(3 * time.Second)
 	}
 	persist, finish := context.WithTimeout(context.Background(), 8*time.Second)
 	defer finish()
@@ -257,11 +254,12 @@ func (w *aiVoiceWorker) dial(parent context.Context, item aivoice.Recipient, bat
 		Updates(map[string]any{"status": state, "failure": reason, "answered": call.Answered, "call_id": call.CallID, "attempts": attempts, "next_run": due})
 	if result.Error != nil {
 		logger.Warn("保存 AI 外呼结果失败", "recipient_id", item.ID, "err", result.Error)
-		return
+		return err
 	}
 	if state != aivoice.Queued {
 		_ = os.Remove(aivoice.AudioPath(w.directory, item.ID))
 	}
+	return err
 }
 
 func classifyAIVoice(call phone.PromptResult, err error) (state, reason string) {
@@ -276,7 +274,7 @@ func classifyAIVoice(call phone.PromptResult, err error) (state, reason string) 
 		return aivoice.Canceled, "batch_stopped"
 	case errors.Is(err, errAIVoiceOptOut):
 		return aivoice.Stopped, "opted_out"
-	case errors.Is(err, errAIVoiceWait):
+	case call.CallID == "" && errors.Is(err, errAIVoiceWait):
 		return aivoice.Queued, "line_wait"
 	case call.Status == phone.StatusBusy || call.Outcome == "busy":
 		return aivoice.Failed, "busy"
@@ -311,7 +309,7 @@ func (w *aiVoiceWorker) canDial(ctx context.Context, batch aivoice.Batch, item a
 	if count != 0 {
 		return errAIVoiceOptOut
 	}
-	if strings.TrimSpace(item.ConsentRef) == "" {
+	if strings.TrimSpace(item.ConsentRef) == "" && !current.ContactAuthorized {
 		return errAIVoiceStop
 	}
 	if !current.CanDial(time.Now()) {
@@ -320,74 +318,55 @@ func (w *aiVoiceWorker) canDial(ctx context.Context, batch aivoice.Batch, item a
 	return nil
 }
 
-func (s *Server) placeAIVoiceCall(ctx context.Context, batch aivoice.Batch, item aivoice.Recipient, samples []int16) (phone.PromptResult, error) {
-	if s.phone == nil || s.dispatcher == nil || s.pool == nil || s.resourceCatalog == nil {
-		return phone.PromptResult{}, errAIVoiceWait
+func (s *Server) placeAIVoiceCall(ctx context.Context, batch aivoice.Batch, item aivoice.Recipient, line aiVoiceLine, samples []int16) (phone.PromptResult, error) {
+	candidate := line.candidate
+	if batch.PoolID != "" {
+		candidate.PoolID = batch.PoolID
 	}
-	pool, err := s.resourceCatalog.GetNumberPool(ctx, batch.PoolID, batch.ApprovedBy, true)
-	if err != nil || !pool.Enabled {
-		return phone.PromptResult{}, errAIVoiceWait
-	}
-	candidates, err := s.buildDispatchCandidates(ctx, true, pool)
-	if err != nil {
-		return phone.PromptResult{}, err
-	}
-	candidates, err = filterDestinationCandidates(candidates, map[string]resourcecatalog.NumberPoolView{pool.ID: pool}, item.Phone)
-	if err != nil {
-		return phone.PromptResult{}, err
-	}
-	ready := candidates[:0]
-	for _, candidate := range candidates {
-		if candidate.AlreadyActive && s.pool.IsVoWiFiActive(candidate.DeviceID) && s.voiceAgentReady(candidate.DeviceID) {
-			ready = append(ready, candidate)
-		}
-	}
-	for len(ready) > 0 {
-		result, numberID, err := s.dialAIVoiceCandidate(ctx, batch, item, pool, ready, samples)
-		var limited *outbound.LimitedError
-		if result.CallID == "" && numberID != "" && errors.As(err, &limited) && limited.Reason == "source_number_daily" {
-			ready = excludeDispatchNumber(ready, numberID)
-			continue
-		}
-		return result, err
-	}
-	return phone.PromptResult{}, errAIVoiceWait
-}
-
-func (s *Server) dialAIVoiceCandidate(ctx context.Context, batch aivoice.Batch, item aivoice.Recipient, pool resourcecatalog.NumberPoolView, candidates []dispatch.Candidate, samples []int16) (phone.PromptResult, string, error) {
-	reservation, err := s.dispatcher.Reserve(ctx, dispatch.ReserveInput{UserID: batch.ApprovedBy, PoolID: pool.ID, Callee: item.Phone}, candidates)
+	reservation, err := s.dispatcher.Reserve(ctx, dispatch.ReserveInput{
+		UserID: batch.ApprovedBy, PoolID: candidate.PoolID, Callee: item.Phone,
+	}, []dispatch.Candidate{candidate})
 	if errors.Is(err, dispatch.ErrNoResource) {
-		return phone.PromptResult{}, "", errAIVoiceWait
+		return phone.PromptResult{}, errAIVoiceWait
 	}
 	if err != nil {
-		return phone.PromptResult{}, "", err
+		return phone.PromptResult{}, err
 	}
 	lease := reservation.Lease
-	managed := &managedOutboundLease{Reservation: reservation}
+	managed := &managedOutboundLease{Reservation: reservation, Resource: line.resource}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		s.releaseManagedOutbound(cleanup, managed, "ai_voice_attempt_closed", nil)
 	}()
-	member, ok := dispatchMember(pool, lease.NumberID)
-	if !ok || member.Card == nil || member.Profile == nil {
-		return phone.PromptResult{}, lease.NumberID, errAIVoiceWait
+	// A card can move or go offline while a batch is selecting its lines.
+	route, exists := s.routingDevice(ctx, lease.DeviceID)
+	if !exists || !route.Online || !route.VoiceReady || route.Busy || route.Switching ||
+		!sameICCID(route.ICCID, line.resource.Profile.ICCID) {
+		return phone.PromptResult{}, errAIVoiceWait
 	}
-	managed.Resource = resourcecatalog.CurrentVoiceResource{Number: member.Number, Profile: *member.Profile, Card: *member.Card}
-	if err := s.prepareManagedOutbound(ctx, managed); err != nil {
-		return phone.PromptResult{}, lease.NumberID, err
+	if err := s.transitionManagedOutbound(ctx, managed, dispatch.LeaseRegistering); err != nil {
+		return phone.PromptResult{}, err
 	}
-	destination, err := s.managedOutboundDestination(ctx, managed)
+	if err := s.transitionManagedOutbound(ctx, managed, dispatch.LeaseReady); err != nil {
+		return phone.PromptResult{}, err
+	}
+	number, err := s.resourceCatalog.GetPhoneNumber(ctx, lease.NumberID)
+	if err != nil || number.SubscriptionProfileID == nil || *number.SubscriptionProfileID != lease.ProfileID ||
+		number.E164 != line.resource.Number.E164 || strings.EqualFold(number.Status, "disabled") || strings.EqualFold(number.Status, "suspended") {
+		return phone.PromptResult{}, errAIVoiceWait
+	}
+	destination, err := checkOutboundDestination(number, item.Phone, line.resource.Profile.IMSI)
 	if err != nil {
-		return phone.PromptResult{}, lease.NumberID, err
+		return phone.PromptResult{}, errors.Join(errAIVoiceWait, err)
 	}
 	if err := s.aiVoice.canDial(ctx, batch, item); err != nil {
-		return phone.PromptResult{}, lease.NumberID, err
+		return phone.PromptResult{}, err
 	}
 	result, err := s.phone.PlayOutboundPrompt(ctx, phone.StartCallRequest{
 		Owner: batch.ApprovedBy, DeviceID: lease.DeviceID, Callee: item.Phone, DialDestination: destination,
 		PoolID: lease.PoolID, CardID: lease.CardID, ProfileID: lease.ProfileID, NumberID: lease.NumberID,
-		SourceNumber: member.Number.E164, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
+		SourceNumber: line.resource.Number.E164, ExpectedICCID: line.resource.Profile.ICCID, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
 	}, samples, callquality.OutreachSampleRate, func(callID string) error {
 		// Record the linked call before playback so recovery can show it even
 		// if the process stops during the call.
@@ -399,5 +378,10 @@ func (s *Server) dialAIVoiceCandidate(ctx context.Context, batch aivoice.Batch, 
 	if result.CallID != "" {
 		managed.finished = true // The phone service terminal observer owns this lease.
 	}
-	return result, lease.NumberID, err
+	var limited *outbound.LimitedError
+	if result.CallID == "" && (errors.Is(err, phone.ErrDeviceBusy) ||
+		(errors.As(err, &limited) && limited.Reason == "source_number_daily")) {
+		err = errors.Join(errAIVoiceWait, err)
+	}
+	return result, err
 }

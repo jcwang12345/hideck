@@ -3,9 +3,11 @@ package voice
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/iniwex5/vowifi-go/internal/vowifi/imscore"
+	"github.com/iniwex5/vowifi-go/internal/vowifi/logging"
 	"github.com/iniwex5/vowifi-go/internal/vowifi/voice/callstate"
 )
 
@@ -34,6 +36,12 @@ func (a *Agent) AnswerWithSDP(callID, clientSDP string) (InboundAnswer, error) {
 		return InboundAnswer{}, err
 	}
 	_, imsAnswer := call.localSDPs()
+	logging.Info("IMS inbound SDP negotiation",
+		"device", a.deviceID,
+		"offer_media", diagnosticMediaLines(call.remoteSDPValue()),
+		"answer_media", diagnosticMediaLines(imsAnswer),
+		"offer_qos", sdpHasPreconditions(call.remoteSDPValue()),
+		"answer_qos", sdpHasPreconditions(imsAnswer))
 	structured, err := a.answerStoredServerInvite(call, imsAnswer)
 	if err != nil {
 		a.releaseInboundCall(call, err, false)
@@ -52,6 +60,18 @@ func (a *Agent) AnswerWithSDP(callID, clientSDP string) (InboundAnswer, error) {
 	answer.State = call.CallState().String()
 	a.emitCallAnswered(call)
 	return answer, nil
+}
+
+// Media lines contain the media type, port, transport and payload numbers.
+// Exclude all session addresses, identities, attributes and key material.
+func diagnosticMediaLines(sdp string) []string {
+	var result []string
+	for _, line := range splitSDPTextLines(sdp) {
+		if strings.HasPrefix(line, "m=") {
+			result = append(result, line)
+		}
+	}
+	return result
 }
 
 // Reject sends a final failure response for a pending inbound call.
@@ -167,7 +187,9 @@ func (a *Agent) handleInboundBye(request imscore.InboundVoiceRequest, call *Call
 	defer call.inboundDecisionMu.Unlock()
 	state := call.CallState()
 	if state == callstate.StateConnected {
-		return voiceResult(200), a.finishRemoteBye(call, joinedRequestHeaders(request.Request, "Reason"))
+		reason := joinedRequestHeaders(request.Request, "Reason")
+		logging.Info("IMS 来电接听后收到 BYE", "device", a.deviceID, "causes", inboundWithdrawalCauses(reason))
+		return voiceResult(200), a.finishRemoteBye(call, reason)
 	}
 	if inboundAlerting(state) {
 		a.logInboundWithdrawal(request)

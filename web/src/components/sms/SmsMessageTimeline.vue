@@ -3,6 +3,7 @@ import { onUnmounted } from 'vue'
 import { Delete24Regular } from '@vicons/fluent'
 import type { SMSMessage } from '../../types/api'
 import { formatDeviceDateTime } from '../../utils/deviceTime'
+import { smsMessageLocalPhone } from '../../utils/smsPresentation'
 import EmptyState from '../EmptyState.vue'
 
 defineProps<{
@@ -109,6 +110,9 @@ onUnmounted(clearLongPress)
             <el-icon><Delete24Regular /></el-icon>
           </button>
         </div>
+        <div v-if="message.type === 1 || message.type === 2" class="sms-message-line">
+          {{ message.type === 1 ? '收信号码' : '发信号码' }} <strong>{{ smsMessageLocalPhone(message) || '未记录' }}</strong>
+        </div>
         <p>{{ message.content }}</p>
       </article>
     </section>
@@ -126,13 +130,16 @@ onUnmounted(clearLongPress)
 .sms-message { width: fit-content; max-width: 64%; margin-top: 16px; }
 .sms-message.is-outgoing { margin-left: auto; }
 .sms-message.is-highlighted p { border-color: var(--ui-primary); outline: 2px solid var(--ui-primary); outline-offset: 2px; }
-.sms-message-meta { min-height: 22px; margin-bottom: 5px; display: flex; align-items: center; gap: 7px; color: var(--ui-text-muted); }
+.sms-message-meta { min-height: 22px; margin-bottom: 5px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; color: var(--ui-text-muted); }
 .sms-message.is-outgoing .sms-message-meta { justify-content: flex-end; }
 .sms-message-meta strong { max-width: 150px; overflow: hidden; color: var(--ui-text); font-size: var(--ui-font-body-sm); text-overflow: ellipsis; white-space: nowrap; }
 .sms-message-meta time { font: var(--ui-font-caption) "v-mono", monospace; white-space: nowrap; }
 .sms-message-meta span { font-size: var(--ui-font-caption); white-space: nowrap; }
 .sms-message-meta .is-success { color: var(--ui-success); }
 .sms-message-meta .is-danger { color: var(--ui-danger); }
+.sms-message-line { margin-bottom: 5px; color: var(--ui-text-muted); font-size: var(--ui-font-body-sm); }
+.sms-message-line strong { color: var(--ui-text); }
+.sms-message.is-outgoing .sms-message-line { text-align: right; }
 
 .sms-message p {
   min-width: 82px;

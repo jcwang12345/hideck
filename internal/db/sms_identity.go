@@ -154,6 +154,9 @@ func SaveSMSForIdentity(input SMSRecord) error {
 		if err := tx.Create(&sms).Error; err != nil {
 			return err
 		}
+		if err := applyMarketingSMSOptOut(tx, sms); err != nil {
+			return err
+		}
 		if sms.Peer == "" {
 			return nil
 		}

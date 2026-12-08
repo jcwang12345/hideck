@@ -12,6 +12,22 @@ import 'package:path_provider/path_provider.dart';
 import 'api.dart';
 import 'update_download.dart';
 
+const _appUpdatesChannel = MethodChannel('hideck/app-updates');
+
+Future<String> androidAppVersion() async {
+  if (!Platform.isAndroid) return '';
+  try {
+    return await _appUpdatesChannel.invokeMethod<String>('versionName') ?? '';
+  } on PlatformException {
+    return '';
+  } on MissingPluginException {
+    return '';
+  }
+}
+
+Future<void> openAndroidAppSettings() =>
+    _appUpdatesChannel.invokeMethod<void>('openAppSettings');
+
 class _AndroidRelease {
   _AndroidRelease(JsonObject value)
     : name = textOf(value, 'version_name'),
@@ -55,7 +71,7 @@ class AndroidAppUpdates extends StatefulWidget {
 
 class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
     with WidgetsBindingObserver {
-  static const _channel = MethodChannel('hideck/app-updates');
+  static const _channel = _appUpdatesChannel;
   static final _latest = Uri.parse(
     '${HideckApi.server}/api/app-releases/android/latest',
   );
@@ -189,7 +205,7 @@ class _AndroidAppUpdatesState extends State<AndroidAppUpdates>
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            duration: const Duration(minutes: 15),
+            duration: androidUpdateDownloadTimeout,
             content: ValueListenableBuilder<int>(
               valueListenable: _downloadPercent,
               builder: (context, percent, child) => Row(

@@ -136,6 +136,9 @@ func (s *Server) executeMCPBusiness(ctx context.Context, operation mcpOperation,
 		body = json.RawMessage(`{}`)
 	}
 	call := &businessCall{ctx: ctx, arguments: args, body: body, headers: make(http.Header), status: http.StatusOK, progress: input.progress, cancel: cancel}
+	if s.terminalCenterOnly && operationRequiresTerminal(operation.path, operation.method) && !s.NetworkTerminalDevice(call.Param("device_id")) {
+		return mcpserver.Result{}, errors.New(localCardsDisabledMessage)
+	}
 	if operation.audio {
 		credentials, err := s.mcpConnections.Resolve(mcpserver.TokenID(ctx), call.Query("audio_connection_id"))
 		if err != nil {

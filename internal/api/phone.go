@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/identity"
 	"github.com/yibaiba/hideck/internal/phone"
+	"github.com/yibaiba/hideck/internal/terminal"
+	"github.com/yibaiba/hideck/internal/volte"
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
@@ -54,6 +57,7 @@ func (s *Server) registerPhoneRoutes(api *gin.RouterGroup) {
 	api.POST("/phone/calls", s.handlePhoneStartCall)
 	api.GET("/phone/calls/active", s.handlePhoneActiveCalls)
 	api.POST("/phone/calls/:call_id/answer", s.handlePhoneAnswer)
+	api.POST("/phone/calls/:call_id/join", s.handlePhoneJoin)
 	api.POST("/phone/calls/:call_id/reject", s.handlePhoneReject)
 	api.POST("/phone/calls/:call_id/dtmf", s.handlePhoneDTMF)
 	api.POST("/phone/calls/:call_id/hold", s.handlePhoneHold)
@@ -144,6 +148,19 @@ func (s *Server) usePhoneDevices(c businessContext) {
 			devices = append(devices, item)
 		}
 	}
+	for id, remote := range s.terminalResources.all(businessRequestContext(c)) {
+		if !remote.VoiceBridge || !remote.Online {
+			continue
+		}
+		terminalID, _, _ := terminal.ParseDeviceKey(id)
+		region := device.PhoneNumberRegionForIMSI(remote.IMSI)
+		devices = append(devices, gin.H{"id": id, "name": terminalID + " / " + remote.Name,
+			"iccid": remote.ICCID, "phone_mode": remote.PhoneMode, "phone_region": region,
+			"phone_country_code": phonenumbers.GetCountryCodeForRegion(region), "vowifi_enabled": remote.VoWiFiEnabled,
+			"vowifi_active": remote.VoWiFiActive,
+			"voice":         gin.H{"ready": remote.VoiceReady, "registered": remote.VoiceReady, "busy": remote.Busy},
+		})
+	}
 	c.JSON(http.StatusOK, gin.H{"devices": devices})
 }
 
@@ -217,9 +234,7 @@ func (s *Server) usePhoneStartCall(c businessContext) {
 	}
 	iccid := ""
 	if s.pool != nil {
-		if worker := s.pool.GetWorker(request.DeviceID); worker != nil {
-			iccid = worker.CurrentICCID()
-		}
+		iccid = s.ResolveVoiceICCID(request.DeviceID)
 	}
 	managed, err := s.reserveDirectOutbound(businessRequestContext(c), scope.UserID, request.DeviceID, iccid, "", request.Callee)
 	if err != nil {
@@ -294,6 +309,28 @@ func (s *Server) usePhoneAnswer(c businessContext) {
 
 func (s *Server) handlePhoneReject(c *gin.Context) {
 	s.usePhoneReject(c)
+}
+
+func (s *Server) handlePhoneJoin(c *gin.Context) {
+	scope, _, ok := s.phoneAccess(c)
+	if !ok || !s.requirePhone(c) {
+		return
+	}
+	release, ok := s.acquireBusinessMutation(c)
+	if !ok {
+		return
+	}
+	defer release()
+	request, ok := s.decodePhoneControl(c, scope)
+	if !ok {
+		return
+	}
+	call, err := s.phone.JoinScoped(c.Request.Context(), scope, request)
+	if err != nil {
+		s.respondPhoneError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, call)
 }
 
 func (s *Server) usePhoneReject(c businessContext) {
@@ -663,7 +700,7 @@ func (s *Server) phoneAccess(c businessContext) (phone.AccessScope, bool, bool) 
 		if !scope.Administrator && s.resourceInitErr == nil && s.resourceCatalog != nil {
 			ctx, userID := rest.Request.Context(), scope.UserID
 			scope.AllowIncoming = func(iccid, callee string) bool {
-				detected, err := db.GetLearnedPhoneNumberByICCID(iccid)
+				detected, err := s.learnedRoutingNumber(ctx, iccid)
 				if err != nil {
 					return false
 				}
@@ -675,9 +712,16 @@ func (s *Server) phoneAccess(c businessContext) (phone.AccessScope, bool, bool) 
 				if err != nil || id == "" {
 					return false
 				}
-				_, pools, err := s.memberPoolViews(ctx, userID)
+				access, pools, err := s.memberPoolViews(ctx, userID)
 				if err != nil {
 					return false
+				}
+				if access.Subscription != nil {
+					for _, line := range access.Subscription.Lines {
+						if line.NumberID == id && line.OutboundOnly {
+							return false
+						}
+					}
 				}
 				for _, pool := range pools {
 					for _, member := range pool.Members {
@@ -699,6 +743,23 @@ func (s *Server) phoneAccess(c businessContext) (phone.AccessScope, bool, bool) 
 	// MCP keeps its legacy administrator semantics while REST always uses the
 	// authenticated identity principal above.
 	return phone.AccessScope{UserID: userID, Administrator: true}, false, true
+}
+
+// SharedIncomingEnabled resolves the same live SIM and destination as incoming access.
+func (s *Server) SharedIncomingEnabled(ctx context.Context, iccid, callee string) bool {
+	if s.resourceInitErr != nil || s.resourceCatalog == nil || iccid == "" {
+		return false
+	}
+	detected, err := s.learnedRoutingNumber(ctx, iccid)
+	if err != nil {
+		return false
+	}
+	id, err := s.resourceCatalog.IncomingNumberID(ctx, iccid, callee, detected)
+	if err != nil || id == "" {
+		return false
+	}
+	number, err := s.resourceCatalog.GetPhoneNumber(ctx, id)
+	return err == nil && number.SharedIncoming
 }
 
 func (s *Server) decodePhoneControl(c businessContext, scope phone.AccessScope) (phone.ControlRequest, bool) {
@@ -760,6 +821,10 @@ func (s *Server) respondPhoneError(c businessContext, err error) {
 		status = http.StatusServiceUnavailable
 		code = "phone_hold_unavailable"
 		message = phone.ErrHoldUnavailable.Error()
+	case errors.Is(err, volte.ErrVoiceProxyRequired):
+		status = http.StatusServiceUnavailable
+		code = "phone_proxy_required"
+		message = volte.ErrVoiceProxyRequired.Error()
 	case strings.Contains(message, "lease"), strings.Contains(message, "another browser"):
 		status = http.StatusForbidden
 	case strings.Contains(message, "not found"):

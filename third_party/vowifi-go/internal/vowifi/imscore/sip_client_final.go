@@ -27,6 +27,8 @@ func (t *sipTransport) completeClientTransaction(
 		if err := sendClientTransaction(transaction, ack); err != nil {
 			return nil, t.failTransaction(transaction, transactionTransportError(err))
 		}
+		logging.Info("IMS 已发送失败响应的事务 ACK", "status", response.StatusCode,
+			"call_hash", inviteTraceID(requestCallID(transaction.parsed)))
 		transaction.mu.Lock()
 		transaction.ack = ack
 		transaction.mu.Unlock()

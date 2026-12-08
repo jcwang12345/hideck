@@ -40,6 +40,29 @@ func TestConnectRecordsProtectedIKEAuthAddressRejection(t *testing.T) {
 	}
 }
 
+func TestConnectRotatesDNSCandidatesAfterInitialIKENoReply(t *testing.T) {
+	store := NewEPDGCandidateStore(candidateResolver("192.0.2.1", "192.0.2.2"))
+	for _, want := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.1"} {
+		transport := newTestIKETransport()
+		session := NewSession(&Config{
+			EPDGAddr: "epdg.example", EPDGCandidates: store, IMSI: "001010123456789",
+			Retransmit: &RetransmitConfig{MaxRetries: 1, InitialDelay: 5 * time.Millisecond, Backoff: 1},
+			TransportFactory: func(_, remote string) (Transport, error) {
+				host, _, _ := net.SplitHostPort(remote)
+				transport.remoteIP = net.ParseIP(host)
+				return transport, nil
+			},
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		err := session.Connect(ctx)
+		cancel()
+		session.Shutdown()
+		if !errors.Is(err, ErrEPDGInitialResponseTimeout) || transport.remoteIP.String() != want || !transport.stopped.Load() {
+			t.Fatalf("target=%s want=%s stopped=%t err=%v", transport.remoteIP, want, transport.stopped.Load(), err)
+		}
+	}
+}
+
 func rejectTestIKEAuth(t *testing.T, session *Session, transport *testIKETransport) {
 	t.Helper()
 	_ = receiveFragmentPacket(t, transport.sentIKE)

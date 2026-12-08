@@ -196,7 +196,7 @@ onMounted(() => {
           <el-option
             v-for="device in labeledDevices"
             :key="device.id"
-            :label="`${device.name || device.id} · ${device.id}`"
+            :label="device.name && device.name !== device.id ? `${device.name} · ${device.id}` : device.id"
             :value="device.id"
           />
         </el-select>

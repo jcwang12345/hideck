@@ -64,6 +64,7 @@ type PhoneNumber struct {
 	CreatedAt             time.Time `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt             time.Time `gorm:"column:updated_at" json:"updated_at"`
 	AllowedCallingCodes   []string  `gorm:"column:allowed_calling_codes;serializer:json;type:text" json:"allowed_calling_codes,omitempty"`
+	SharedIncoming        bool      `gorm:"not null;default:false" json:"shared_incoming"`
 }
 
 func (PhoneNumber) TableName() string { return "resource_phone_numbers" }

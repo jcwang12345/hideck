@@ -13,22 +13,26 @@ const (
 	Processing = "processing"
 	Ready      = "ready"
 	Failed     = "failed"
+
+	PlatformRuleScope = "platform"
 )
 
 type Job struct {
-	CallID       string    `gorm:"primaryKey" json:"call_id"`
-	EnterpriseID string    `gorm:"index" json:"-"`
-	Status       string    `gorm:"index" json:"status"`
-	Attempts     int       `json:"-"`
-	RunToken     string    `json:"-"`
-	NextRun      time.Time `gorm:"index" json:"-"`
-	AudioMode    string    `json:"audio_mode"`
-	Failure      string    `json:"failure,omitempty"`
-	Segments     []Segment `gorm:"serializer:json" json:"segments,omitempty"`
-	SemanticRows []Segment `gorm:"serializer:json" json:"-"`
-	Findings     []Finding `gorm:"serializer:json" json:"findings,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	CreatedAt    time.Time `json:"-"`
+	CallID             string    `gorm:"primaryKey" json:"call_id"`
+	EnterpriseID       string    `gorm:"index" json:"-"`
+	Status             string    `gorm:"index" json:"status"`
+	Attempts           int       `json:"-"`
+	RunToken           string    `json:"-"`
+	NextRun            time.Time `gorm:"index" json:"-"`
+	RemoteDurationMS   *int64    `json:"-"`
+	AudioMode          string    `json:"audio_mode"`
+	Failure            string    `json:"failure,omitempty"`
+	Segments           []Segment `gorm:"serializer:json" json:"segments,omitempty"`
+	TranscriptRevision int       `gorm:"not null;default:0" json:"transcript_revision"`
+	SemanticRows       []Segment `gorm:"serializer:json" json:"-"`
+	Findings           []Finding `gorm:"serializer:json" json:"findings,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	CreatedAt          time.Time `json:"-"`
 }
 
 func (Job) TableName() string { return "call_quality_jobs" }
@@ -52,6 +56,7 @@ type Rule struct {
 	Window     int      `json:"window_seconds"`
 	Phrases    []string `gorm:"serializer:json" json:"phrases"`
 	Exclusions []string `gorm:"serializer:json" json:"exclusions"`
+	UserIDs    []string `gorm:"serializer:json" json:"user_ids"`
 	Enabled    bool     `json:"enabled"`
 	Semantic   bool     `json:"semantic"`
 }
@@ -71,13 +76,14 @@ type Finding struct {
 }
 
 type Review struct {
-	ID        uint      `gorm:"primaryKey" json:"-"`
-	CallID    string    `gorm:"index" json:"-"`
-	RuleID    string    `json:"rule_id"`
-	Decision  string    `json:"decision"`
-	Note      string    `json:"note,omitempty"`
-	Reviewer  string    `json:"reviewer"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                 uint      `gorm:"primaryKey" json:"-"`
+	CallID             string    `gorm:"index" json:"-"`
+	RuleID             string    `json:"rule_id"`
+	TranscriptRevision int       `gorm:"not null;default:0" json:"-"`
+	Decision           string    `json:"decision"`
+	Note               string    `json:"note,omitempty"`
+	Reviewer           string    `json:"reviewer"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 func (Review) TableName() string { return "call_quality_reviews" }
@@ -108,6 +114,7 @@ func cleanPhrases(values []string) ([]string, error) {
 }
 
 var ErrRule = errors.New("请填写有效的规则名称、类型、检查时段和匹配表达")
+var ErrRuleUsers = errors.New("请选择至少一个有效的适用用户")
 
 func (rule *Rule) Validate() error {
 	rule.Name = strings.TrimSpace(rule.Name)
@@ -123,7 +130,39 @@ func (rule *Rule) Validate() error {
 	if rule.Exclusions, err = cleanPhrases(rule.Exclusions); err != nil {
 		return err
 	}
+	if len(rule.UserIDs) == 0 || len(rule.UserIDs) > 500 {
+		return ErrRuleUsers
+	}
+	seen := make(map[string]bool, len(rule.UserIDs))
+	ids := make([]string, 0, len(rule.UserIDs))
+	for _, id := range rule.UserIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 128 {
+			return ErrRuleUsers
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	rule.UserIDs = ids
 	return nil
+}
+
+// CanAssessAgent requires a real local channel or a complete manual labeling
+// of a legacy mixed transcript before it can be sent for agent-only review.
+func CanAssessAgent(mode string, segments []Segment) bool {
+	if mode != "both" && mode != "mixed" {
+		return false
+	}
+	agent := false
+	for _, segment := range segments {
+		agent = agent || segment.Role == "agent"
+		if mode == "mixed" && segment.Role != "agent" && segment.Role != "remote" {
+			return false
+		}
+	}
+	return agent
 }
 
 func normalize(text string) string {

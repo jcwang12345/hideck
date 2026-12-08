@@ -36,6 +36,41 @@ func enrichDiscoveredQMIDeviceATFirst(dev QMIDevice, timeout time.Duration, allo
 	return resolveDiscoveredQMIDeviceFn(dev, timeout, allowQMIIMEIProbe)
 }
 
+// resolveManagedQMIAttachment checks the recorded control node first, then
+// searches the remaining nodes by IMEI when Linux has reused or renumbered it.
+func resolveManagedQMIAttachment(cfg config.DeviceConfig, recorded QMIDevice, discovered []QMIDevice, workers WorkerDiscoveryIndex) (QMIDevice, bool) {
+	lookup := func(candidate QMIDevice) (QMIDevice, bool) {
+		if live, found := workers.Lookup(candidate.ControlPath, candidate.USBPath, candidate.NetInterface); found &&
+			containsPort(candidate.ATPorts, live.ATPort) {
+			candidate.ATPort = live.ATPort
+		}
+		matched, imei := enrichDiscoveredQMIDeviceATFirst(candidate, 1600*time.Millisecond, true)
+		return matched, config.IMEIMatches(cfg.ModemIMEI, imei)
+	}
+	for _, candidate := range discovered {
+		if candidate.ControlPath == recorded.ControlPath {
+			if matched, ok := lookup(candidate); ok {
+				return matched, true
+			}
+			break
+		}
+	}
+	for _, candidate := range discovered {
+		if candidate.ControlPath != recorded.ControlPath {
+			if matched, ok := lookup(candidate); ok {
+				return matched, true
+			}
+		}
+	}
+	if len(discovered) == 0 {
+		// Without sysfs there is no evidence that the saved tty belongs
+		// to the saved control node. Check the control node itself.
+		_, imei := resolveDiscoveredQMIDeviceFn(QMIDevice{ControlPath: recorded.ControlPath}, 1600*time.Millisecond, true)
+		return recorded, config.IMEIMatches(cfg.ModemIMEI, imei)
+	}
+	return QMIDevice{}, false
+}
+
 func atProbeTimeoutOrDefault(timeout time.Duration) time.Duration {
 	if timeout > 0 {
 		return timeout

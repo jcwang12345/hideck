@@ -3,14 +3,14 @@ import { createPinia } from 'pinia'
 import router from './router'
 import App from './App.vue'
 import { debugCollector } from './debug/collector'
+import { isChunkLoadLikeError } from './utils/chunkLoadError'
 import 'vfonts/FiraSans.css'
 import 'vfonts/FiraCode.css'
-import './styles/flag-icons.scss'
 import 'element-plus/dist/index.css'
 // Element Plus: 暗色主题变量（全局需要）
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import './style.css'
-import { ElLoading } from 'element-plus'
+import { ElLoading } from 'element-plus/es/components/loading/index.mjs'
 
 let bootFinished = false
 let bootErrorOverlay: HTMLDivElement | null = null
@@ -34,13 +34,6 @@ function toErrorText(err: unknown) {
   } catch {
     return String(err)
   }
-}
-
-function isChunkLoadLikeError(err: unknown) {
-  const msg = (err instanceof Error ? err.message : typeof err === 'string' ? err : '') || ''
-  return /Loading chunk|ChunkLoadError|dynamically imported module|Importing a module script failed|Failed to fetch dynamically imported module/i.test(
-    msg
-  )
 }
 
 function isScriptLoadErrorEvent(e: Event) {

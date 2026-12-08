@@ -65,6 +65,7 @@ type PhoneNumberInput struct {
 	Label                 string
 	Status                string
 	AllowedCallingCodes   []string
+	SharedIncoming        *bool
 }
 
 type DispatchPolicyInput struct {
@@ -383,11 +384,20 @@ func (s *Service) ImportDeviceNumber(ctx context.Context, actorID string, input 
 			if *number.SubscriptionProfileID != profileID {
 				return errors.New("resource catalog: 此号码已绑定到另一张 SIM")
 			}
-			if codes == nil {
+			columns := []string{"updated_at"}
+			if codes != nil {
+				number.AllowedCallingCodes = codes
+				columns = append(columns, "allowed_calling_codes")
+			}
+			if input.SharedIncoming != nil {
+				number.SharedIncoming = *input.SharedIncoming
+				columns = append(columns, "shared_incoming")
+			}
+			if len(columns) == 1 {
 				return nil
 			}
-			number.AllowedCallingCodes, number.UpdatedAt = codes, now
-			if err := tx.Model(&number).Select("allowed_calling_codes", "updated_at").Updates(number).Error; err != nil {
+			number.UpdatedAt = now
+			if err := tx.Model(&number).Select(columns).Updates(number).Error; err != nil {
 				return err
 			}
 			return createAudit(tx, actorID, "phone_number.upserted", "phone_number", number.ID, number, now)
@@ -400,6 +410,9 @@ func (s *Service) ImportDeviceNumber(ctx context.Context, actorID string, input 
 			}
 			number = PhoneNumber{ID: uuid.NewString(), SubscriptionProfileID: &profileID, E164: input.E164,
 				DisplayNumber: strings.TrimSpace(input.DisplayNumber), Label: strings.TrimSpace(input.Label), Status: status, AllowedCallingCodes: codes, CreatedAt: now, UpdatedAt: now}
+			if input.SharedIncoming != nil {
+				number.SharedIncoming = *input.SharedIncoming
+			}
 			if err := tx.Create(&number).Error; err != nil {
 				return err
 			}
@@ -408,6 +421,10 @@ func (s *Service) ImportDeviceNumber(ctx context.Context, actorID string, input 
 		default:
 			// Preserve an old unbound record and any existing references to it.
 			updates := map[string]any{"subscription_profile_id": profileID, "updated_at": now}
+			if input.SharedIncoming != nil {
+				number.SharedIncoming = *input.SharedIncoming
+				updates["shared_incoming"] = number.SharedIncoming
+			}
 			if label := strings.TrimSpace(input.Label); label != "" {
 				updates["label"], number.Label = label, label
 			}
@@ -445,6 +462,9 @@ func (s *Service) UpsertPhoneNumber(ctx context.Context, actorID string, input P
 	}
 	now := time.Now().UTC()
 	number := PhoneNumber{ID: strings.TrimSpace(input.ID), E164: e164, DisplayNumber: strings.TrimSpace(input.DisplayNumber), Label: strings.TrimSpace(input.Label), Status: status, AllowedCallingCodes: codes, UpdatedAt: now}
+	if input.SharedIncoming != nil {
+		number.SharedIncoming = *input.SharedIncoming
+	}
 	if number.ID == "" {
 		number.ID, number.CreatedAt = uuid.NewString(), now
 	}
@@ -462,6 +482,11 @@ func (s *Service) UpsertPhoneNumber(ctx context.Context, actorID string, input P
 		if err := tx.Where("id = ?", number.ID).First(&existing).Error; err == nil {
 			number.CreatedAt = existing.CreatedAt
 			columns := []string{"subscription_profile_id", "e164", "display_number", "label", "status", "updated_at"}
+			if input.SharedIncoming != nil {
+				columns = append(columns, "shared_incoming")
+			} else {
+				number.SharedIncoming = existing.SharedIncoming
+			}
 			if codes != nil {
 				columns = append(columns, "allowed_calling_codes")
 			} else {

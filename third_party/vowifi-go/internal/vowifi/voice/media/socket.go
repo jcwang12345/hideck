@@ -56,6 +56,32 @@ func listenIMSPacket(listener imsendpoint.PacketListener, addr *net.UDPAddr) (ne
 	return net.ListenUDP(udpNetwork(addr.IP), addr)
 }
 
+// Match the RTP/RTCP port convention used by IMS peers that derive RTCP
+// from the media port. Bind both sockets through the same IMS network.
+func listenIMSRTPPair(listener imsendpoint.PacketListener, ip net.IP) (net.PacketConn, net.PacketConn, error) {
+	const attempts = 32
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		rtp, err := listenIMSPacket(listener, &net.UDPAddr{IP: ip})
+		if err != nil {
+			return nil, nil, fmt.Errorf("media: bind IMS RTP: %w", err)
+		}
+		port := packetConnPort(rtp)
+		if port > 0 && port%2 == 0 {
+			rtcp, err := listenIMSPacket(listener, &net.UDPAddr{IP: ip, Port: port + 1})
+			if err == nil {
+				return rtp, rtcp, nil
+			}
+			lastErr = err
+		}
+		_ = rtp.Close()
+	}
+	if lastErr != nil {
+		return nil, nil, fmt.Errorf("media: bind consecutive IMS RTP/RTCP ports: %w", lastErr)
+	}
+	return nil, nil, errors.New("media: unable to allocate an even IMS RTP port")
+}
+
 func listenLANRTPPair(address string, start, end int) (*net.UDPConn, *net.UDPConn, error) {
 	bindIP := net.ParseIP(strings.Trim(strings.TrimSpace(address), "[]"))
 	if bindIP == nil {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
+	"github.com/yibaiba/hideck/internal/terminal"
 )
 
 type smsDeviceInfo struct {
@@ -33,6 +35,13 @@ func (s *Server) resolveSMSICCID(deviceID, imsi string) (string, int, string) {
 	}
 	if s.pool == nil {
 		return "", http.StatusServiceUnavailable, "设备服务未就绪"
+	}
+	if s.NetworkTerminalDevice(deviceID) {
+		d, ok := s.terminalDeviceResource(context.Background(), deviceID)
+		if !ok || !d.Online || d.ICCID == "" || (imsi != "" && d.IMSI != imsi) {
+			return "", http.StatusConflict, "远端线路的 SIM 身份暂不可用"
+		}
+		return d.ICCID, 0, ""
 	}
 	iccid, err := s.pool.ResolveSMSICCID(deviceID)
 	if err != nil {
@@ -188,6 +197,12 @@ func (s *Server) smsDeviceInfoByICCID() map[string]smsDeviceInfo {
 			continue
 		}
 		s.addSMSDeviceInfo(result, worker.ID, worker.Config.Name)
+	}
+	for id, remote := range s.terminalResources.all(context.Background()) {
+		if _, exists := result[remote.ICCID]; remote.Online && remote.ICCID != "" && !exists {
+			terminalID, _, _ := terminal.ParseDeviceKey(id)
+			result[remote.ICCID] = smsDeviceInfo{id: id, name: terminalID + " / " + remote.Name}
+		}
 	}
 	return result
 }

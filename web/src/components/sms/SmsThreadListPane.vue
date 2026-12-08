@@ -84,7 +84,7 @@ onUnmounted(clearLongPress)
       </button>
       <el-input
         :model-value="modelValue"
-        placeholder="搜索联系人/内容"
+        placeholder="搜索联系人、本机号码或内容"
         clearable
         aria-label="搜索短信会话"
         @update:model-value="updateSearch"
@@ -130,11 +130,12 @@ onUnmounted(clearLongPress)
             <span class="sms-thread-avatar" aria-hidden="true">{{ smsPeerInitial(thread.peer) }}</span>
             <span class="sms-thread-copy">
               <strong :title="thread.peer || '未知联系人'">{{ thread.peer || '未知联系人' }}</strong>
+              <small v-if="thread.localPhone" :title="`本机 ${thread.localPhone}`">本机 {{ thread.localPhone }}</small>
               <small>{{ thread.lastMessage || '暂无短信内容' }}</small>
             </span>
             <span class="sms-thread-meta">
               <time>{{ formatDeviceTime(thread.lastTs, { fallback: '时间未知' }) }}</time>
-              <small>{{ thread.localPhone || thread.lastDeviceName || '设备未提供' }}</small>
+              <small v-if="!thread.localPhone && thread.lastDeviceName" :title="thread.lastDeviceName">{{ thread.lastDeviceName }}</small>
               <i v-if="smsUnreadBadge(thread.unreadCount || 0)" aria-label="未读消息">
                 {{ Math.min(smsUnreadBadge(thread.unreadCount || 0), 99) }}
               </i>
@@ -251,6 +252,7 @@ onUnmounted(clearLongPress)
 
 .sms-thread-copy strong { font-size: 13px; }
 .sms-thread-copy small { margin-top: 5px; color: var(--ui-text-muted); font-size: var(--ui-font-body-sm); }
+.sms-thread-copy small + small { margin-top: 3px; }
 
 .sms-thread-meta {
   align-self: stretch;

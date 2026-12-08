@@ -40,7 +40,7 @@ import {
 } from '@vicons/fluent'
 
 const props = defineProps<{
-  networkTerminal?: boolean
+  terminalId?: string
   deviceId: string
   deviceImei?: string
   isActive?: boolean
@@ -785,7 +785,6 @@ onBeforeUnmount(() => {
               改名
             </el-button>
             <el-button
-              v-if="!networkTerminal"
               size="small"
               :type="expandedPolicyIccid === p.iccid ? 'primary' : 'default'"
               @click="togglePolicyPanel(p.iccid)"
@@ -805,9 +804,10 @@ onBeforeUnmount(() => {
             </el-button>
           </div>
         </div>
-          <div v-if="!networkTerminal && expandedPolicyIccid === p.iccid" class="px-4 pb-3 border-t-0">
+          <div v-if="expandedPolicyIccid === p.iccid" class="px-4 pb-3 border-t-0">
             <EsimCardPolicyInline
               :device-id="props.deviceId"
+              :terminal-id="props.terminalId"
               :iccid="p.iccid"
               :is-active-card="p.state === 1"
               :device-online="props.deviceOnline === true"
@@ -867,7 +867,7 @@ onBeforeUnmount(() => {
       </el-dialog>
 
       <!-- 下载新 Profile -->
-      <section v-if="chipInfo && !networkTerminal" class="esim-install-panel ui-panel-muted p-4">
+      <section v-if="chipInfo" class="esim-install-panel ui-panel-muted p-4">
       <div class="flex items-center gap-2 mb-3">
         <div class="w-7 h-7 rounded-[var(--ui-radius-sm)] bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
           <el-icon size="16"><Add24Regular /></el-icon>

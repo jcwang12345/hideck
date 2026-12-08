@@ -24,7 +24,6 @@ import {
 import { t } from '../i18n'
 
 type DashboardDeviceRuntime = DashboardDevice & {
-  interface?: string
 }
 
 const props = withDefaults(defineProps<{
@@ -50,10 +49,9 @@ const e911Copy = computed(() => e911AddressPresentation(props.e911AddressConfigu
 const stages = computed(() => presentation.value?.stages || emptyStages)
 const pathIsFlowing = computed(() => !!props.device && canAnimateDashboardConnection(props.device))
 const runtimeDevice = computed(() => props.device as DashboardDeviceRuntime | undefined)
-const deviceInterface = computed(() => String(runtimeDevice.value?.interface || '').trim() || '--')
 const focusMeta = computed(() => {
   if (!props.device || !presentation.value) return t('dashboard.waitDevice')
-  return [props.device.id, deviceInterface.value, presentation.value.connectionType].join(' · ')
+  return [props.device.id, presentation.value.connectionType].join(' · ')
 })
 const focusDetail = computed(() => {
   if (!props.device) return t('dashboard.addDeviceFirst')

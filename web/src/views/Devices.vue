@@ -24,7 +24,8 @@ import { useDevicesStore } from '../stores/devices'
 import { debugCollector } from '../debug/collector'
 import { isManagedDeviceBackendSwitch, isWwanQmiControlPath } from '../utils/deviceBackend'
 import { firstRemainingDeviceId, isPCSCServiceUnavailable, routeDeviceStillManaged, suggestedAddDeviceId } from '../utils/deviceSelection'
-import { isControlOnline, isRecoveryPhase } from '../utils/deviceLifecycle'
+import { isControlOnline, isDeviceMissing, isRecoveryPhase, type DeviceStatusFilter } from '../utils/deviceLifecycle'
+import { deviceIMEI, duplicateIMEISuffixes, railPhone } from '../utils/deviceRail'
 import { createDeviceRequestScope } from '../utils/deviceRequestScope'
 import { e911AddressPresentation } from '../utils/e911AddressPresentation'
 import { getMccMncIndex, lookupMccMncRow, mccMncCountryCode, type MccMncRow } from '../utils/mcc-mnc'
@@ -59,16 +60,65 @@ const detailPollWarned = ref(false)
 const listPollWarned = ref(false)
 
 const networkTerminals = ref<NetworkTerminal[]>([])
+const localCardsEnabled = ref(false)
+const terminalInventoryLoaded = ref(false)
 const selectedTerminal = ref('')
+const railIdentitiesByTerminal = reactive(new Map<string, DeviceMgmtListItem[]>())
+let railIdentityRequest: AbortController | undefined
 const addTerminal = ref('')
 const addTerminalName = computed(() => networkTerminals.value.find((terminal) => terminal.id === addTerminal.value)?.name)
 let addDiscoveryVersion = 0
-const selectedTerminalOnline = computed(() => !selectedTerminal.value ||
-  networkTerminals.value.some((terminal) => terminal.id === selectedTerminal.value && terminal.online))
+const selectedTerminalOnline = computed(() => selectedTerminal.value
+  ? networkTerminals.value.some((terminal) => terminal.id === selectedTerminal.value && terminal.online)
+  : localCardsEnabled.value)
 
 async function refreshNetworkTerminals() {
   const result = await devicesService.listTerminals()
-  if (result.ok) networkTerminals.value = result.data
+  if (!result.ok) {
+    if (!terminalInventoryLoaded.value) {
+      loadError.value = result.error
+      loading.value = false
+    }
+    return
+  }
+  const initial = !terminalInventoryLoaded.value
+  terminalInventoryLoaded.value = true
+  localCardsEnabled.value = result.data.localCardsEnabled
+  networkTerminals.value = result.data.terminals
+  void refreshOtherRailIdentities()
+  if (!localCardsEnabled.value && !networkTerminals.value.some(terminal => terminal.id === selectedTerminal.value)) {
+    const deviceID = firstQueryValue(route.query.device).trim()
+    const terminal = networkTerminals.value.find(item => deviceID.startsWith(item.id + '~'))
+      || networkTerminals.value.find(item => item.online)
+      || networkTerminals.value[0]
+    if (terminal || selectedTerminal.value) {
+      await changeTerminal(terminal?.id || '')
+    } else {
+      loadError.value = null
+      loading.value = false
+    }
+  } else if (initial) {
+    await fetchAll()
+  }
+}
+
+async function refreshOtherRailIdentities() {
+  railIdentityRequest?.abort()
+  const request = new AbortController()
+  railIdentityRequest = request
+  const sources = networkTerminals.value.filter(terminal => terminal.online).map(terminal => terminal.id)
+  if (localCardsEnabled.value) sources.push('')
+  for (const id of railIdentitiesByTerminal.keys()) {
+    if (id ? !networkTerminals.value.some(terminal => terminal.id === id) : !localCardsEnabled.value) {
+      railIdentitiesByTerminal.delete(id)
+    }
+  }
+  await Promise.all(sources.filter(id => id !== selectedTerminal.value).map(async id => {
+    const result = await devicesService.listManaged(request.signal, id, 'imei')
+    if (result.ok && !request.signal.aborted && id !== selectedTerminal.value) {
+      railIdentitiesByTerminal.set(id, result.data.devices)
+    }
+  }))
 }
 
 async function changeTerminal(terminalID: string) {
@@ -95,9 +145,13 @@ const activeTab = ref('overview')
 const loadLastOkAt = ref<number | null>(null)
 const loadError = ref<{ message: string; status?: number; method?: string; url?: string } | null>(null)
 const devices = ref<DeviceMgmtListItem[]>([])
+const repeatedRailSuffixes = computed(() => duplicateIMEISuffixes([
+  ...devices.value,
+  ...Array.from(railIdentitiesByTerminal).flatMap(([id, rows]) => id === selectedTerminal.value ? [] : rows),
+]))
 const discovered = ref<DiscoveredDevice[]>([])
 const query = ref('')
-const statusFilter = ref<'all' | 'online' | 'offline'>('all')
+const statusFilter = ref<DeviceStatusFilter>('present')
 const sortKey = ref<'name' | 'signal'>('name')
 const sortDir = ref<'asc' | 'desc'>('asc')
 const selectedId = ref('')
@@ -160,6 +214,10 @@ const addConfig = ref<DeviceConfigDTO>({
   control_device: '',
   device_backend: 'at'
 })
+const managedDeviceIds = computed(() => devices.value.map(device => device.local_device_id || device.id))
+const addDeviceIdError = computed(() => managedDeviceIds.value.includes(addConfig.value.id.trim())
+  ? '此设备 ID 已被占用，请使用其他 ID。'
+  : '')
 
 const discovering = ref(false)
 
@@ -172,20 +230,40 @@ type RollingTrafficSample = {
 const realtimeTrafficWindowMs = 60_000
 let rollingTrafficWindow: RollingTrafficSample[] = []
 
+const missingDeviceCount = computed(() => devices.value.filter(isDeviceMissing).length)
+watch(missingDeviceCount, (count) => {
+  if (count === 0 && statusFilter.value === 'missing') statusFilter.value = 'present'
+})
+
+function toggleMissingDevices() {
+  if (statusFilter.value === 'missing') {
+    statusFilter.value = 'present'
+    return
+  }
+  query.value = ''
+  statusFilter.value = 'missing'
+}
+
 const filteredDevices = computed<DeviceMgmtListItem[]>(() => {
   const q = String(query.value || '').trim().toLowerCase()
   let list = devices.value.slice()
 
-  if (statusFilter.value === 'online') {
+  if (statusFilter.value === 'present') {
+    list = list.filter(d => !isDeviceMissing(d))
+  } else if (statusFilter.value === 'missing') {
+    list = list.filter(isDeviceMissing)
+  } else if (statusFilter.value === 'online') {
     list = list.filter(d => isControlOnline(d))
   } else if (statusFilter.value === 'offline') {
-    list = list.filter(d => !d?.running && !isRecoveryPhase(d.lifecycle_phase))
+    list = list.filter(d => !d.running && !isDeviceMissing(d) && !isRecoveryPhase(d.lifecycle_phase))
   }
 
   if (q) {
+    const phoneQuery = /^\+?[\d\s().-]+$/.test(q) ? q.replace(/\D/g, '') : ''
     list = list.filter(d => {
-      const hay = `${d?.local_device_id || d.id || ''} ${d?.name || ''} ${d?.modem?.iccid || ''} ${d?.modem?.imei || ''} ${d?.interface || ''}`.toLowerCase()
-      return hay.includes(q)
+      const hay = [deviceIMEI(d), railPhone(d), d.modem?.iccid, d.name, d.local_device_id || d.id]
+      return hay.some(value => value?.toLowerCase().includes(q)) ||
+        Boolean(phoneQuery && railPhone(d).replace(/\D/g, '').includes(phoneQuery))
     })
   }
 
@@ -193,8 +271,8 @@ const filteredDevices = computed<DeviceMgmtListItem[]>(() => {
     let av = 0
     let bv = 0
     if (sortKey.value === 'name') {
-      const an = (a.name || a.id || '').toLowerCase()
-      const bn = (b.name || b.id || '').toLowerCase()
+      const an = deviceIMEI(a)
+      const bn = deviceIMEI(b)
       if (an < bn) return sortDir.value === 'asc' ? -1 : 1
       if (an > bn) return sortDir.value === 'asc' ? 1 : -1
       return 0
@@ -261,6 +339,9 @@ function applyRouteSelection(): boolean {
     return false
   }
 
+  if (statusFilter.value === 'present' && isDeviceMissing(devices.value.find(d => d.id === deviceID))) {
+    statusFilter.value = 'missing'
+  }
   selectedId.value = deviceID
   hasAutoSelected.value = true
   return true
@@ -706,7 +787,7 @@ watch(
 )
 
 async function fetchCardPolicy(iccid: string | undefined) {
-  const cardID = selectedTerminal.value ? '' : String(iccid || '').trim()
+  const cardID = String(iccid || '').trim()
   const requestToken = cardPolicyRequestScope.begin(cardID)
   cardPolicy.value = null
   cardPolicyError.value = null
@@ -714,7 +795,7 @@ async function fetchCardPolicy(iccid: string | undefined) {
   if (!cardID) return
 
   try {
-    const result = await cardsService.getPolicy(cardID)
+    const result = await cardsService.getPolicy(cardID, selectedTerminal.value || undefined)
     const currentCardID = String(selectedDetail.value?.modem?.iccid || '').trim()
     if (!cardPolicyRequestScope.isCurrent(requestToken, currentCardID)) return
     if (!result.ok) {
@@ -750,6 +831,7 @@ watch(
 )
 
 async function fetchAll() {
+  if (!selectedTerminalOnline.value) return
   loading.value = true
   loadError.value = null
   listAbort?.abort()
@@ -757,14 +839,18 @@ async function fetchAll() {
   listAbort = request
   try {
     const prevSelected = selectedId.value
-    const listResult = await devicesStore.fetchList(request.signal, selectedTerminal.value)
+    const listResult = await devicesStore.fetchList(request.signal, selectedTerminal.value, true)
     if (request.signal.aborted || request !== listAbort) return
     if (!listResult.ok) throw new Error(listResult.error.message)
     devices.value = listResult.data.devices as DeviceMgmtListItem[]
+    railIdentitiesByTerminal.set(selectedTerminal.value, devices.value)
     loadLastOkAt.value = Date.now()
     applyRouteSelection()
 
-    const nextSelected = firstRemainingDeviceId(devices.value.map((item) => item.id), selectedId.value)
+    const selectableIds = devices.value
+      .filter(item => item.id === selectedId.value || !isDeviceMissing(item))
+      .map(item => item.id)
+    const nextSelected = firstRemainingDeviceId(selectableIds, selectedId.value)
     if (nextSelected !== selectedId.value) {
       selectedId.value = nextSelected
     }
@@ -798,14 +884,15 @@ async function refreshListOnly() {
     if (listAbort) listAbort.abort()
     listAbort = new AbortController()
     const request = listAbort
-    const listResult = await devicesStore.fetchList(request.signal, selectedTerminal.value)
+    const listResult = await devicesStore.fetchList(request.signal, selectedTerminal.value, true)
     if (request.signal.aborted || request !== listAbort) return
     if (!listResult.ok) throw new Error(listResult.error.message)
     devices.value = listResult.data.devices as DeviceMgmtListItem[]
+    railIdentitiesByTerminal.set(selectedTerminal.value, devices.value)
     // 自动刷新时如果当前选中的设备突然不在列表中，不要强行将其重置。
     // 这可以避免正在配置某设备时，因为网络或拔插一秒钟的掉线导致系统强制关闭当前配置并把页面顶上去拉回到第一项。
-    if (!hasAutoSelected.value && !selectedId.value && devices.value.length) {
-      selectedId.value = devices.value[0]?.id || ''
+    if (!hasAutoSelected.value && !selectedId.value) {
+      selectedId.value = devices.value.find(item => !isDeviceMissing(item))?.id || ''
       hasAutoSelected.value = !!selectedId.value
     }
     const selectedStillExists = selectedId.value
@@ -1171,7 +1258,7 @@ async function refreshDiscoveredForAdd() {
 function applyDiscoveredToAddConfig(d: DiscoveredDevice | null) {
   if (!d) return
   if (!String(addConfig.value.id || '').trim()) {
-    addConfig.value.id = suggestedAddDeviceId(d)
+    addConfig.value.id = suggestedAddDeviceId(d, managedDeviceIds.value)
   }
   addConfig.value.interface = d.net_interface || ''
   addConfig.value.at_port = d.at_port || ''
@@ -1200,6 +1287,10 @@ function selectDiscoveredForAdd(d: DiscoveredDevice) {
     ElMessage.warning(d.hardware_kind === 'pcsc' ? '读卡器内没有可用卡片' : '无法读取该设备 IMEI（可能控制口挂死），请执行 AT!RESET 或切换组态后重试')
     return
   }
+  const previousSuggestion = suggestedAddDeviceId(addSelected.value, managedDeviceIds.value)
+  if (addConfig.value.id.trim() === previousSuggestion) {
+    addConfig.value.id = suggestedAddDeviceId(d, managedDeviceIds.value)
+  }
   addSelected.value = d
   applyDiscoveredToAddConfig(d)
 }
@@ -1212,6 +1303,7 @@ async function addDevice() {
       return
     }
     applyDiscoveredToAddConfig(addSelected.value)
+    if (addDeviceIdError.value) return
     const result = await devicesService.addManaged(addConfig.value, addTerminal.value)
     if (!result.ok) throw new Error(result.error.message || '添加失败')
     const warning = result.data.warning
@@ -1290,13 +1382,13 @@ watch(activeTab, (tab, prevTab) => {
 
 onMounted(() => {
   void refreshNetworkTerminals()
-  void fetchAll()
   getMccMncIndex().then(index => {
     mccMncIndex.value = index
   }).catch(() => {})
 })
 
 onBeforeUnmount(() => {
+  railIdentityRequest?.abort()
   if (listAbort) listAbort.abort()
   if (detailAbort) detailAbort.abort()
   if (trafficAbort) trafficAbort.abort()
@@ -1306,7 +1398,7 @@ onBeforeUnmount(() => {
 // 由于 SSE 只订阅当前选中的单设备详情，恢复列表的低频拉取（无 IPC 开销）以同步左右设备增减和状态跳变。
 usePollingScheduler(refreshNetworkTerminals, 15000, { immediate: false, maxIntervalMs: 60000 })
 watch(selectedTerminalOnline, (online) => {
-  if (online && selectedTerminal.value) void fetchAll()
+  if (online && selectedTerminal.value && !loading.value) void fetchAll()
   if (!online && selectedTerminal.value) {
     listAbort?.abort()
     detailAbort?.abort()
@@ -1333,6 +1425,9 @@ function handleOverviewEvent(data: OverviewSSEPayload) {
   const found = data.devices[0]
   const idx = devices.value.findIndex(d => d.id === found.id)
   if (idx !== -1) {
+    if (devices.value[idx].modem?.iccid !== found.modem?.iccid || isDeviceMissing(found)) {
+      devices.value[idx].rail_phone = undefined
+    }
     Object.assign(devices.value[idx], found)
     devices.value = [...devices.value]
   }
@@ -1424,12 +1519,12 @@ usePollingScheduler(async () => {
       <div class="device-global-actions">
         <el-select
           v-if="networkTerminals.length"
-          :model-value="selectedTerminal || 'local'"
+          :model-value="selectedTerminal || (localCardsEnabled ? 'local' : '')"
           aria-label="选择插卡终端"
           class="device-terminal-select"
           @change="changeTerminal($event === 'local' ? '' : $event)"
         >
-          <el-option label="本机" value="local" />
+          <el-option v-if="localCardsEnabled" label="主机插卡" value="local" />
           <el-option
             v-for="terminal in networkTerminals"
             :key="terminal.id"
@@ -1437,7 +1532,18 @@ usePollingScheduler(async () => {
             :value="terminal.id"
           />
         </el-select>
-        <RefreshButton :loading="loading" @click="fetchAll" />
+        <el-button
+          class="device-missing-filter"
+          :type="statusFilter === 'missing' ? 'primary' : missingDeviceCount > 0 ? 'warning' : 'default'"
+          :aria-pressed="statusFilter === 'missing'"
+          :disabled="loading || !selectedTerminalOnline"
+          plain
+          @click="toggleMissingDevices"
+        >
+          <el-icon><Sim24Regular /></el-icon>
+          {{ loading || !selectedTerminalOnline ? t('devices.missingDevices') : t('devices.missingCount', { count: missingDeviceCount }) }}
+        </el-button>
+        <RefreshButton :loading="loading" @click="selectedTerminalOnline ? fetchAll() : refreshNetworkTerminals()" />
         <el-button @click="rescanDevices" :loading="rescanning" :disabled="!selectedTerminalOnline" class="ui-glass-border !border-0">
           <el-icon><ArrowSync24Regular /></el-icon>
           {{ t('devices.rescan') }}
@@ -1487,6 +1593,7 @@ usePollingScheduler(async () => {
         :sort-dir="sortDir"
         :selected-id="selectedId"
         :filtered-devices="filteredDevices"
+        :repeated-imei-suffixes="repeatedRailSuffixes"
         :device-count="devices.length"
         :device-limit="deviceLimit"
         @update:query="query = $event"
@@ -1500,7 +1607,8 @@ usePollingScheduler(async () => {
         <section class="device-workspace-shell ui-card">
           <DeviceDetailHeader
             :device="selectedDevice"
-            :network-terminal="Boolean(selectedTerminal)"
+            :rail-imei="deviceIMEI(selectedListItem)"
+            :terminal-id="selectedTerminal || undefined"
             :rotating="rotating"
             :rebooting="rebooting"
             :reconnecting="reconnectingVoWiFi"
@@ -1512,6 +1620,9 @@ usePollingScheduler(async () => {
             @reconnect-vowifi="reconnectVoWiFi"
           />
           <div class="device-workspace-surface">
+            <p v-if="isDeviceMissing(selectedListItem || selectedDevice)" class="device-missing-note" role="status">
+              {{ t('devices.missingDetail') }}
+            </p>
             <el-tabs v-model="activeTab" class="device-detail-tabs">
               <el-tab-pane :label="t('devices.overview')" name="overview">
               <div class="space-y-6">
@@ -1544,7 +1655,7 @@ usePollingScheduler(async () => {
               </div>
             </el-tab-pane>
             <el-tab-pane :label="t('devices.esim')" name="esim" lazy>
-              <DeviceEsimTab :key="selectedDevice.id" :network-terminal="Boolean(selectedTerminal)" :device-id="selectedDevice.id" :device-imei="selectedDevice.modem?.imei || ''" :is-active="activeTab === 'esim'" :device-online="selectedDevice.running === true" />
+              <DeviceEsimTab :key="selectedDevice.id" :terminal-id="selectedTerminal || undefined" :device-id="selectedDevice.id" :device-imei="selectedDevice.modem?.imei || ''" :is-active="activeTab === 'esim'" :device-online="selectedDevice.running === true" />
             </el-tab-pane>
             <el-tab-pane :label="t('devices.at')" name="at" lazy>
               <DeviceAtTab
@@ -1557,7 +1668,7 @@ usePollingScheduler(async () => {
             <el-tab-pane :label="t('devices.ussd')" name="ussd" lazy>
               <DeviceUssdTab :device-id="selectedDevice.id" />
             </el-tab-pane>
-            <el-tab-pane v-if="!selectedTerminal" :label="t('devices.policy')" name="card" lazy>
+            <el-tab-pane :label="t('devices.policy')" name="card" lazy>
               <div v-if="cardPolicyLoading" class="tab-loading-state ui-panel-muted">
                 <el-skeleton :rows="4" animated />
               </div>
@@ -1576,6 +1687,7 @@ usePollingScheduler(async () => {
                 :device-id="selectedDevice.id"
                 :iccid="selectedDetail?.modem?.iccid"
                 :policy="cardPolicy"
+                :terminal-id="selectedTerminal || undefined"
                 :device-online="selectedDevice.running === true"
                 :rf-lock="selectedDetail?.rf_lock"
                 @policy-changed="onCardPolicyChanged"
@@ -1599,7 +1711,7 @@ usePollingScheduler(async () => {
                 v-else
                 :edit-config="editConfig"
                 :device-status="selectedDetail"
-                :network-terminal="Boolean(selectedTerminal)"
+                :terminal-id="selectedTerminal || undefined"
                 :saving="saving"
                 :deleting="deleting"
                 :retrying-pin="retryingPIN"
@@ -1630,8 +1742,8 @@ usePollingScheduler(async () => {
             <el-icon><Sim24Regular /></el-icon>
           </div>
           <span>DEVICE WORKSPACE</span>
-          <h2>{{ !selectedTerminalOnline ? '插卡终端离线' : loadError ? '设备数据不可用' : '等待设备接入' }}</h2>
-          <p>{{ !selectedTerminalOnline ? '终端重新连上后会自动加载设备。' : loadError ? '请根据上方错误信息重试真实请求' : '添加或选择设备后，可在这里管理连接、eSIM 与终端' }}</p>
+          <h2>{{ loadError ? '设备数据不可用' : !selectedTerminalOnline ? (selectedTerminal ? '插卡终端离线' : '等待插卡终端接入') : '等待设备接入' }}</h2>
+          <p>{{ loadError ? '可点击刷新重试。' : !selectedTerminalOnline ? '终端连上后会自动加载设备。' : '添加或选择设备后，可在这里管理连接、eSIM 与终端' }}</p>
         </section>
       </main>
     </div>
@@ -1644,6 +1756,7 @@ usePollingScheduler(async () => {
     :unconfigured-discovered="addableDiscovered"
     :add-selected="addSelected"
     :add-config="addConfig"
+    :id-error="addDeviceIdError"
     :add-saving="addSaving"
     @select-device="selectDiscoveredForAdd"
     @save="addDevice"
@@ -1767,6 +1880,14 @@ usePollingScheduler(async () => {
   margin: 0 -20px 20px;
   padding: 0 20px;
   background: color-mix(in srgb, var(--ui-surface-strong) 72%, var(--ui-surface));
+}
+
+.device-missing-note {
+  margin: 0;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--ui-border);
+  color: var(--ui-warning);
+  font-size: var(--ui-font-body-sm);
 }
 
 .device-detail-tabs :deep(.el-tabs__nav-wrap::after) {
