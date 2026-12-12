@@ -29,28 +29,31 @@ var memberRouteAllowlist = map[memberRouteKey]struct{}{
 	{http.MethodGet, "/api/settings/password"}:  {},
 	{http.MethodPost, "/api/settings/password"}: {},
 
-	{http.MethodGet, "/api/number-pools"}:                     {},
-	{http.MethodGet, "/api/call-records"}:                     {},
-	{http.MethodGet, "/api/call-records/filters"}:             {},
-	{http.MethodGet, "/api/enterprise/users"}:                 {},
-	{http.MethodGet, "/api/call-quality/calls"}:               {},
-	{http.MethodGet, "/api/call-quality/calls/:id"}:           {},
-	{http.MethodGet, "/api/call-quality/calls/:id/audio"}:     {},
-	{http.MethodPost, "/api/call-quality/calls/:id/queue"}:    {},
-	{http.MethodPatch, "/api/call-quality/calls/:id/roles"}:   {},
-	{http.MethodPost, "/api/call-quality/calls/:id/semantic"}: {},
-	{http.MethodPost, "/api/call-quality/calls/:id/reviews"}:  {},
-	{http.MethodGet, "/api/call-quality/rules"}:               {},
-	{http.MethodPut, "/api/call-quality/rules"}:               {},
-	{http.MethodGet, "/api/enterprise/billing"}:               {},
-	{http.MethodGet, "/api/enterprise/dashboard"}:             {},
-	{http.MethodGet, "/api/call-tasks"}:                       {},
-	{http.MethodPatch, "/api/call-tasks/:id/note"}:            {},
-	{http.MethodPost, "/api/call-tasks/import"}:               {},
-	{http.MethodPost, "/api/call-tasks/import-key"}:           {},
-	{http.MethodDelete, "/api/call-tasks/import-key"}:         {},
-	{http.MethodGet, "/api/phone/dispatch-status"}:            {},
-	{http.MethodPost, "/api/phone/call-requests"}:             {},
+	{http.MethodGet, "/api/number-pools"}:                      {},
+	{http.MethodGet, "/api/call-records"}:                      {},
+	{http.MethodGet, "/api/call-records/filters"}:              {},
+	{http.MethodGet, "/api/enterprise/users"}:                  {},
+	{http.MethodGet, "/api/enterprise/users/:id/call-records"}: {},
+	{http.MethodGet, "/api/enterprise/call-records/export"}:    {},
+	{http.MethodGet, "/api/enterprise/recordings/export"}:      {},
+	{http.MethodGet, "/api/call-quality/calls"}:                {},
+	{http.MethodGet, "/api/call-quality/calls/:id"}:            {},
+	{http.MethodGet, "/api/call-quality/calls/:id/audio"}:      {},
+	{http.MethodPost, "/api/call-quality/calls/:id/queue"}:     {},
+	{http.MethodPatch, "/api/call-quality/calls/:id/roles"}:    {},
+	{http.MethodPost, "/api/call-quality/calls/:id/semantic"}:  {},
+	{http.MethodPost, "/api/call-quality/calls/:id/reviews"}:   {},
+	{http.MethodGet, "/api/call-quality/rules"}:                {},
+	{http.MethodPut, "/api/call-quality/rules"}:                {},
+	{http.MethodGet, "/api/enterprise/billing"}:                {},
+	{http.MethodGet, "/api/enterprise/dashboard"}:              {},
+	{http.MethodGet, "/api/call-tasks"}:                        {},
+	{http.MethodPatch, "/api/call-tasks/:id/note"}:             {},
+	{http.MethodPost, "/api/call-tasks/import"}:                {},
+	{http.MethodPost, "/api/call-tasks/import-key"}:            {},
+	{http.MethodDelete, "/api/call-tasks/import-key"}:          {},
+	{http.MethodGet, "/api/phone/dispatch-status"}:             {},
+	{http.MethodPost, "/api/phone/call-requests"}:              {},
 
 	{http.MethodPost, "/api/phone/media"}:                 {},
 	{http.MethodDelete, "/api/phone/media/:media_id"}:     {},
@@ -99,11 +102,30 @@ func memberRouteAllowed(method, routePath string) bool {
 	return ok
 }
 
+// The mobile app uses its existing personal calling, messaging and task APIs.
+// Keep the member allowlist as the exact method and route check for these areas.
+func appRouteAllowed(method, routePath string) bool {
+	if !memberRouteAllowed(method, routePath) {
+		return false
+	}
+	switch routePath {
+	case "/api/auth/me", "/api/auth/logout", "/api/settings/password",
+		"/api/call-records/filters", "/api/call-tasks", "/api/call-tasks/:id/note":
+		return true
+	default:
+		return strings.HasPrefix(routePath, "/api/phone/") || strings.HasPrefix(routePath, "/api/sms/")
+	}
+}
+
 func (s *Server) memberRouteGuardMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		principal, ok := CurrentPrincipal(c)
 		if !ok {
 			abortAuthorization(c, http.StatusUnauthorized, "unauthorized", "未授权")
+			return
+		}
+		if principal.Client == identity.SessionApp && !appRouteAllowed(c.Request.Method, c.FullPath()) {
+			abortAuthorization(c, http.StatusForbidden, "forbidden", "请在网页后台访问此功能")
 			return
 		}
 		if principal.Role == identity.RoleAdmin {

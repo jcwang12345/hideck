@@ -59,6 +59,9 @@ func (p *Pool) restoreNetworkAfterVoWiFiStartupFailure(traceID, deviceID string,
 	defer func() {
 		w.restoreNetworkAfterVoWiFi = false
 	}()
+	if p.IsTerminalSIMReserved(deviceID) {
+		return
+	}
 	nc := w.NetworkController()
 	if nc == nil || !w.restoreNetworkAfterVoWiFi || w.Backend == nil {
 		return

@@ -309,6 +309,17 @@ func (m *Manager) withDMSRecovery(op string, fn func(dms *qmi.DMSService) error)
 
 func withDMSRecoveryValue[T any](m *Manager, op string, fn func(dms *qmi.DMSService) (T, error)) (T, error) {
 	var zero T
+	if m != nil && m.cfg.SIMOnly {
+		// DMS supplies optional modem information on a card-only terminal.
+		// Its timeouts must not rebind the transport or interrupt UIM/AKA.
+		m.mu.RLock()
+		dms := m.dms
+		m.mu.RUnlock()
+		if dms == nil {
+			return zero, ErrServiceNotReady("DMS")
+		}
+		return fn(dms)
+	}
 
 	dms, err := m.ensureDMSService()
 	if err != nil {

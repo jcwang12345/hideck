@@ -124,7 +124,12 @@ func (p *Pool) runHealthCheckTick() bool {
 			needRescan = true
 			continue
 		}
+		releasePoll, ready := p.tryCardOnlyQMIPoll(w)
+		if !ready {
+			continue
+		}
 		healthy, healthErr := w.ProbeDeviceHealth()
+		releasePoll()
 		w.setCachedHealthy(healthy)
 		if healthy {
 			layer := HealthLayerAT
@@ -343,7 +348,9 @@ func (p *Pool) healthCheckLoop() {
 								},
 							)
 						}
-						_ = worker.RefreshRuntime(nil, "health_sync")
+						if !p.isCardOnlyQMI(worker) {
+							_ = worker.RefreshRuntime(nil, "health_sync")
+						}
 						p.PersistRuntimeState(worker)
 						p.reconcilePolledSIM(worker)
 						close(done)

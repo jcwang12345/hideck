@@ -135,12 +135,12 @@ func (s *Server) authSnapshot() config.WebConfig {
 	return s.auth
 }
 
-func (s *Server) createLoginSession(ctx context.Context, username string, password string, client identity.SessionClient) (authenticatedSession, bool, error) {
+func (s *Server) createLoginSession(ctx context.Context, username string, password string, client identity.SessionClient, turnstileVerified bool) (authenticatedSession, bool, error) {
 	if s.identityInitErr != nil {
 		return authenticatedSession{}, true, s.identityInitErr
 	}
 	if s.identityService != nil {
-		result, err := s.identityService.LoginForClient(ctx, username, password, client)
+		result, err := s.identityService.LoginForClient(ctx, username, password, client, turnstileVerified)
 		if errors.Is(err, identity.ErrInvalidCredentials) {
 			return authenticatedSession{}, false, nil
 		}
@@ -158,6 +158,9 @@ func (s *Server) createLoginSession(ctx context.Context, username string, passwo
 			User:       identity.ViewUser(result.User),
 			Session:    identity.ViewSession(result.Session),
 		}, true, nil
+	}
+	if client == identity.SessionApp || s.loginTurnstile != nil {
+		return authenticatedSession{}, true, errIdentityRequiredForLogin
 	}
 	s.authChangeMu.Lock()
 	defer s.authChangeMu.Unlock()

@@ -229,7 +229,15 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	reply, err := s.networkTerminals.Call(ctx, terminalID, request)
+	generation := s.networkTerminals.ConnectionGeneration(terminalID)
+	var reply terminal.Reply
+	var stale bool
+	var err error
+	if operation == "GET /devices" {
+		reply, stale, err = s.terminalResources.readDeviceList(ctx, terminalID, generation, request)
+	} else {
+		reply, err = s.networkTerminals.Call(ctx, terminalID, request)
+	}
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		code := "terminal_offline"
@@ -249,16 +257,48 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"message": "终端返回无效响应"})
 		return
 	}
+	if operation == "GET /devices/:device_id/esim" && reply.Status == http.StatusInternalServerError {
+		// Older agents include the transport error in their generic scan failure.
+		var legacy struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(reply.Body, &legacy) == nil && strings.HasSuffix(strings.TrimSpace(legacy.Error), "QMI 服务未就绪: UIM") {
+			respondEsimUIMNotReady(c)
+			return
+		}
+	}
 	if reply.Status == http.StatusOK && c.Request.Method == http.MethodGet {
 		switch path {
 		case "/devices", "/devices/:device_id/overview", "/devices/:device_id/status":
-			body, err := mapTerminalDeviceIDs(reply.Body, terminalID, path == "/devices/:device_id/status")
+			var project func(string, map[string]json.RawMessage)
+			var inventory map[string]terminalDeviceResource
+			if !stale && path != "/devices/:device_id/status" && (s.cloudSIMVoiceState != nil || rail == railWithPhone) {
+				inventoryCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				inventory = s.terminalResources.read(inventoryCtx, terminalID)
+				cancel()
+			}
+			if stale {
+				c.Header("X-Device-Inventory-Stale", "true")
+				project = func(_ string, device map[string]json.RawMessage) {
+					for _, field := range []string{"control_online", "healthy", "vowifi_active", "network_connected"} {
+						device[field] = json.RawMessage("false")
+					}
+					for _, field := range []string{"vowifi_health", "vowifi_runtime", "rail_phone"} {
+						delete(device, field)
+					}
+				}
+			} else if path != "/devices/:device_id/status" && s.cloudSIMVoiceState != nil {
+				project = func(id string, device map[string]json.RawMessage) {
+					s.projectCloudSIMDeviceView(id, generation, device, path == "/devices/:device_id/overview", inventory)
+				}
+			}
+			body, err := mapTerminalDeviceIDs(reply.Body, terminalID, path == "/devices/:device_id/status", project)
 			if err != nil {
 				c.JSON(http.StatusBadGateway, gin.H{"message": "无法读取终端设备状态"})
 				return
 			}
-			if rail == railWithPhone || rail == railIMEIOnly {
-				body = s.addTerminalRailIdentities(ctx, terminalID, body, rail == railWithPhone)
+			if !stale && (rail == railWithPhone || rail == railIMEIOnly) {
+				body = s.addTerminalRailIdentities(ctx, terminalID, body, inventory, rail == railWithPhone)
 			}
 			reply.Body = body
 		}
@@ -266,7 +306,7 @@ func (s *Server) networkTerminalMiddleware(c *gin.Context) {
 	c.Data(reply.Status, "application/json; charset=utf-8", reply.Body)
 }
 
-func mapTerminalDeviceIDs(body []byte, terminalID string, single bool) ([]byte, error) {
+func mapTerminalDeviceIDs(body []byte, terminalID string, single bool, project func(string, map[string]json.RawMessage)) ([]byte, error) {
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, err
@@ -283,6 +323,9 @@ func mapTerminalDeviceIDs(body []byte, terminalID string, single bool) ([]byte, 
 		device["id"], _ = json.Marshal(key)
 		device["terminal_id"], _ = json.Marshal(terminalID)
 		device["local_device_id"], _ = json.Marshal(id)
+		if project != nil {
+			project(key, device)
+		}
 		return nil
 	}
 	if single {
@@ -304,7 +347,7 @@ func mapTerminalDeviceIDs(body []byte, terminalID string, single bool) ([]byte, 
 	return json.Marshal(payload)
 }
 
-func NewTerminalDeviceHandler(cfg *config.Config, pool *device.Pool, voice *voicehost.Gateway, proxyMgr *server.Manager, configPath string) terminal.Handler {
+func NewTerminalDeviceHandler(cfg *config.Config, pool *device.Pool, voice *voicehost.Gateway, proxyMgr *server.Manager, configPath string, remoteSIMDeviceIDs ...string) terminal.Handler {
 	s := &Server{
 		cfg: cfg.Server, fullCfg: cfg, pool: pool, voiceGW: voice, configPath: configPath,
 		cardPolicies: databaseCardPolicyStore{}, proxyRepo: repo.NewDBRepo(), proxyMgr: proxyMgr,
@@ -319,10 +362,14 @@ func NewTerminalDeviceHandler(cfg *config.Config, pool *device.Pool, voice *voic
 		pool.OnDataConnected(func(string) { syncConfig() })
 		syncConfig()
 	}
-	return s.terminalDeviceHandler()
+	return s.terminalDeviceHandler(remoteSIMDeviceIDs...)
 }
 
-func (s *Server) terminalDeviceHandler() terminal.Handler {
+func (s *Server) terminalDeviceHandler(remoteSIMDeviceIDs ...string) terminal.Handler {
+	handleRemoteSIM := newTerminalSIMHandler(s.pool, remoteSIMDeviceIDs)
+	if len(remoteSIMDeviceIDs) == 1 && remoteSIMDeviceIDs[0] == "*" {
+		handleRemoteSIM = terminalSIMHandler(s.pool, s.pool.IsTerminalSIMReserved)
+	}
 	router := gin.New()
 	router.RedirectTrailingSlash = false
 	// A failed hardware handler should return an error to the center without
@@ -339,6 +386,13 @@ func (s *Server) terminalDeviceHandler() terminal.Handler {
 			return s.terminalResourceInventory(request)
 		}
 		switch request.Operation {
+		case terminal.SIMSlotsOperation:
+			if request.DeviceID != "" || len(request.Body) != 0 || request.Query != "" || len(request.Params) != 0 || request.Progress {
+				return terminalSIMFailure(http.StatusBadRequest, "invalid_request")
+			}
+			return terminalSIMSuccess(s.pool.TerminalSIMSlots())
+		case terminal.SIMIdentityOperation, terminal.SIMProfileOperation, terminal.SIMISIMIdentityOperation, terminal.SIMAKAOperation, terminal.SIMSMSCOperation:
+			return handleRemoteSIM(ctx, request)
 		case terminalESIMDownload, terminalOperatorScan:
 			return s.terminalProgress(ctx, request)
 		case terminalRotateOperation:

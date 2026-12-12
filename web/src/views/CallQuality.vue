@@ -4,12 +4,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowClockwise24Regular, ChevronRight24Regular, Search24Regular } from '@vicons/fluent'
 import PageHeader from '../components/PageHeader.vue'
 import { billingDateTime } from '../services/billing'
-import { callQuality, type QualityCall, type QualityEnterprise, type QualityUser, type Rule } from '../services/call-quality'
+import { callQuality, type QualityCall, type QualityEnterprise, type QualitySchedule, type QualityUser, type Rule } from '../services/call-quality'
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
 import { emptyQualityFilters, useCallQualityList } from '../stores/callQualityList'
 import { canAccess } from '../utils/accessControl'
-import { qualityDirection, qualityStatus } from '../utils/callQuality'
+import { qualityDirection, qualityQueueStatus, qualityStatus } from '../utils/callQuality'
 import { formatDuration } from '../utils/phone'
 
 const auth = useAuthStore()
@@ -29,6 +29,16 @@ const listError = ref('')
 const busy = ref(false)
 const writing = ref(false)
 const total = ref(0)
+const schedule = ref<QualitySchedule>()
+const hasPendingWork = computed(() => rows.value.some(row => row.status === 'queued' || row.status === 'processing'))
+const scheduleNotice = computed(() => {
+  const status = schedule.value
+  if (!status || !hasPendingWork.value || status.state === 'running' || status.state === 'idle') return ''
+  const next = status.next_check.startsWith('0001-') ? '' : ` · 下次检查 ${billingDateTime(status.next_check)}`
+  if (status.state === 'busy') return `通话占用 ${status.occupied}/${status.usable}，已暂停质检${next}`
+  if (status.state === 'unavailable') return `暂未取得可通话卡状态，等待检查${next}`
+  return `等待下一次质检调度${next}`
+})
 const draft = ref({ ...navigation.filters })
 const ruleDialog = ref(false)
 const ruleForm = ref<Rule>(newRule())
@@ -95,6 +105,7 @@ async function load(quiet = false) {
         rows.value = result.calls
         total.value = result.total
         modeEnabled.value = result.transcriber_available
+        schedule.value = result.schedule
         navigation.ids = result.calls.map(row => row.id)
       }
     }
@@ -161,7 +172,7 @@ onMounted(() => {
     workspace.value?.closest('.app-main')?.scrollTo(0, navigation.scrollTop)
   })
   refresh = setInterval(() => {
-    if (tab.value === 'calls' && !busy.value && rows.value.some(row => ['queued', 'processing'].includes(row.status))) void load(true)
+    if (tab.value === 'calls' && !busy.value && hasPendingWork.value) void load(true)
   }, 5000)
 })
 onUnmounted(() => {
@@ -208,6 +219,7 @@ onUnmounted(() => {
             </div>
           </form>
           <el-alert v-if="!busy && !modeEnabled && !listError" title="本机转写服务不可用" type="warning" :closable="false" />
+          <el-alert v-else-if="scheduleNotice" :title="scheduleNotice" type="info" :closable="false" />
           <div v-loading="busy" class="record-body">
             <template v-if="rows.length">
               <div class="record-grid column-heading" aria-hidden="true">
@@ -230,10 +242,12 @@ onUnmounted(() => {
                       <small>{{ formatDuration(row.duration_seconds) }}</small>
                     </div>
                     <div class="review-cell">
-                      <span v-if="row.needs_review" class="review-chip pending">{{ row.needs_review }} 项待复核</span>
-                      <span v-else-if="row.suspected" class="review-chip neutral">已复核</span>
-                      <span v-else class="review-chip" :class="row.status">{{ qualityStatus(row.status) }}</span>
+                      <span v-if="!row.queue && row.needs_review" class="review-chip pending">{{ row.needs_review }} 项待复核</span>
+                      <span v-else-if="!row.queue && row.suspected" class="review-chip neutral">已复核</span>
+                      <span v-else class="review-chip" :class="row.queue?.state || row.status">{{ qualityQueueStatus(row) }}</span>
                       <small v-if="row.needs_review && row.suspected">{{ row.suspected }} 项疑似违规</small>
+                      <small v-if="row.queue?.reason">{{ row.queue.reason }}</small>
+                      <small v-if="row.queue?.next_at">{{ row.queue.state === 'retry' ? '最早重试' : '下次检查' }} {{ billingDateTime(row.queue.next_at) }}</small>
                     </div>
                     <span class="record-action">查看质检<el-icon><ChevronRight24Regular /></el-icon></span>
                   </router-link>
@@ -333,7 +347,7 @@ onUnmounted(() => {
 .date-cell, .review-cell { display: grid; justify-items: start; gap: 4px; font-size: 13px; }
 .date-cell { font-variant-numeric: tabular-nums; }
 .review-chip { white-space: nowrap; border-radius: 5px; padding: 3px 7px; background: var(--ui-surface-muted); color: var(--ui-text-muted); font-size: 12px; font-weight: 550; }
-.review-chip.pending { background: var(--ui-warning-surface); color: var(--ui-warning); }
+.review-chip.pending, .review-chip.paused, .review-chip.retry { background: var(--ui-warning-surface); color: var(--ui-warning); }
 .review-chip.ready { background: var(--ui-success-surface); color: var(--ui-success); }
 .review-chip.failed { background: var(--ui-danger-surface); color: var(--ui-danger); }
 .record-action { display: flex; align-items: center; gap: 4px; color: var(--ui-primary); font-size: 12px; white-space: nowrap; }

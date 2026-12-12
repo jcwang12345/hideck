@@ -30,7 +30,7 @@ const upstreamEditor = await readFile(
 
 test('proxy page uses the compact production inventory workspace', () => {
   assert.match(proxyView, /<PageHeader :title="t\('proxy.title'\)"/)
-  assert.match(proxyView, /<section v-else-if="hasProxyTarget" class="proxy-workspace ui-card ui-workspace-glow">/)
+  assert.match(proxyView, /<section class="proxy-workspace ui-card ui-workspace-glow">/)
   assert.match(proxyView, /<el-option v-if="localCardsEnabled" label="本机" value="" \/>/)
   assert.match(proxyView, /<ProxyModeSwitch/)
   assert.match(proxyView, /<ProxyUpstreamInventory/)
@@ -98,7 +98,7 @@ test('outbound editing never falls back to incomplete overview data', () => {
 test('only the latest upstream refresh owns page errors and loading flags', () => {
   const fetchStart = proxyView.indexOf('async function fetchUpstream')
   const requestStart = proxyView.indexOf('const request = upstreamRequestGate.begin()', fetchStart)
-  const awaitStore = proxyView.indexOf('await upstreamStore.fetchAll(targetTerminal.value)', requestStart)
+  const awaitStore = proxyView.indexOf('await upstreamStore.fetchAll()', requestStart)
   const staleResultGuard = proxyView.indexOf('if (!request.isCurrent()) return', awaitStore)
   const resultRead = proxyView.indexOf('const error = result.ok', staleResultGuard)
   const catchStart = proxyView.indexOf('} catch (e: unknown) {', resultRead)
@@ -120,6 +120,15 @@ test('only the latest upstream refresh owns page errors and loading flags', () =
   assert.ok(refreshingClear > loadingClear)
   assert.match(proxyView, /upstreamLoading\.value = isInitial/)
   assert.match(proxyView, /upstreamRefreshing\.value = !isInitial && !silent/)
+})
+
+test('the terminal picker scopes local egress and leaves roaming proxies on the server', () => {
+  assert.match(proxyView, /<el-select\s+v-if="activeTab === 'outbound' && terminals.length"/)
+  assert.match(proxyView, /await proxyStore\.fetchOverview\(targetTerminal\.value\)/)
+  for (const line of proxyView.split('\n').filter(line => line.includes('upstreamStore.'))) {
+    assert.doesNotMatch(line, /targetTerminal/)
+  }
+  assert.match(proxyView, /await upstreamStore\.upsertCountryRule\(selectedCountryCode\.value, \{[^}]+\}\)/)
 })
 
 test('upstream save keeps a public DNS probe warning visible', () => {

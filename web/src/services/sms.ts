@@ -164,7 +164,7 @@ export const smsService = {
         destination: res.data.destination,
         poolId: res.data.pool_id,
         numberId: res.data.number_id,
-        queuedNotice: res.data.status === 'queued' ? (message || '短信已排队') : '',
+        ...(res.data.status === 'queued' ? { queuedNotice: message || '短信已排队' } : {}),
         submissionWarning: uncertain ? (message || '短信提交未完全确认，请勿重发整条') : ''
       }
     })

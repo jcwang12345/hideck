@@ -45,11 +45,13 @@ const props = defineProps<{
   deviceImei?: string
   isActive?: boolean
   deviceOnline?: boolean
+  deviceRecovering?: boolean
 }>()
 
 // 数据状态
 const loading = ref(false)
 const profilesRefreshing = ref(false)
+const uimPending = ref(false)
 const chipInfo = ref<EsimChipInfo | null>(null)
 const profiles = ref<EsimEUICCProfiles[]>([])
 
@@ -215,6 +217,12 @@ function resetDownloadForm(aidHex: string, imei: string) {
 
 let fetchAbortController: AbortController | null = null
 let fetchOverviewRequestId = 0
+let uimRetry: number | undefined
+
+function cancelUIMRetry() {
+  window.clearTimeout(uimRetry)
+  uimRetry = undefined
+}
 
 function normalizeAidHex(aidHex: string | undefined | null): string {
   return (aidHex || '').trim().toUpperCase()
@@ -295,12 +303,19 @@ async function retryNotification(item: EsimNotificationItem) {
 }
 
 // 获取 eSIM 总览数据
-async function fetchOverview(refresh = false) {
+async function fetchOverview(refresh = false, attempt = 0) {
+  cancelUIMRetry()
   fetchOverviewRequestId += 1
   const requestId = fetchOverviewRequestId
 
   if (fetchAbortController) {
     fetchAbortController.abort()
+  }
+  if (props.deviceRecovering) {
+    uimPending.value = true
+    loading.value = false
+    profilesRefreshing.value = false
+    return
   }
   const controller = new AbortController()
   fetchAbortController = controller
@@ -322,7 +337,18 @@ async function fetchOverview(refresh = false) {
       shouldResetLoading = false
       return
     }
-    if (!result.ok) throw result.error
+    if (!result.ok) {
+      if (result.error.code === 'esim_uim_not_ready') {
+        uimPending.value = true
+        if (attempt < 2 && props.isActive) {
+          uimRetry = window.setTimeout(() => void fetchOverview(false, attempt + 1), 3000 * (attempt + 1))
+        }
+        return
+      }
+      uimPending.value = false
+      throw result.error
+    }
+    uimPending.value = false
     chipInfo.value = result.data.chipInfo
     profiles.value = result.data.profiles
     downloadForm.value.aidHex = pickNextDownloadAid(chipInfo.value, currentAidHex)
@@ -561,6 +587,7 @@ async function downloadProfile() {
 watch(
   [() => props.deviceId, () => props.isActive],
   ([newId, newActive]) => {
+    cancelUIMRetry()
     if (fetchAbortController) {
       fetchAbortController.abort()
     }
@@ -570,6 +597,7 @@ watch(
     clearRecentSpaceDelta()
     chipInfo.value = null
     profiles.value = []
+    uimPending.value = false
     downloadForm.value.aidHex = ''
     applyDeviceImeiDefault(true)
     fetchOverview()
@@ -577,11 +605,16 @@ watch(
   { immediate: true }
 )
 
+watch(() => props.deviceRecovering, () => {
+  if (props.deviceId && props.isActive) void fetchOverview()
+})
+
 watch(() => props.deviceImei, () => {
   applyDeviceImeiDefault(false)
 })
 
 onBeforeUnmount(() => {
+  cancelUIMRetry()
   resetQrDropState()
   clearRecentSpaceDelta()
   if (fetchAbortController) {
@@ -639,6 +672,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <p v-else-if="uimPending" class="ui-panel-muted p-4" role="status">
+      QMI 读卡服务尚未就绪，暂时无法读取 eSIM 档案。
+    </p>
     <template v-else>
       <!-- 芯片信息 -->
       <section v-if="chipInfo" class="esim-chip-strip ui-panel-muted p-4 relative">

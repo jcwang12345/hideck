@@ -1,11 +1,13 @@
 package device
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
 
 	qmiq "github.com/iniwex5/quectel-qmi-go/pkg/qmi"
+	"github.com/yibaiba/hideck/internal/backend"
 	"github.com/yibaiba/hideck/internal/config"
 )
 
@@ -420,7 +422,18 @@ func TestConfiguredDeviceIndexLookupByIMEINormalizes(t *testing.T) {
 	}
 }
 
+type discoveryStatusBackend struct {
+	workerStatusBackendStub
+	operatingModeReads int
+}
+
+func (b *discoveryStatusBackend) GetOperatingMode(context.Context) (backend.OperatingMode, error) {
+	b.operatingModeReads++
+	return backend.ModeOnline, nil
+}
+
 func TestBuildWorkerDiscoveryIndexIncludesRuntimeStatus(t *testing.T) {
+	deviceBackend := &discoveryStatusBackend{workerStatusBackendStub: workerStatusBackendStub{mode: "qmi"}}
 	worker := &Worker{
 		ID: "dev-live",
 		Config: config.DeviceConfig{
@@ -431,10 +444,13 @@ func TestBuildWorkerDiscoveryIndexIncludesRuntimeStatus(t *testing.T) {
 			ATPort:        "/dev/ttyUSB9",
 			ModemIMEI:     "config-imei",
 		},
-		Backend: &workerStatusBackendStub{mode: "qmi"},
+		Backend: deviceBackend,
 	}
 
 	idx := BuildWorkerDiscoveryIndex([]*Worker{worker}, true)
+	if deviceBackend.operatingModeReads != 0 {
+		t.Fatalf("device discovery made %d hardware status calls, want none", deviceBackend.operatingModeReads)
+	}
 	info, ok := idx.Lookup("/dev/cdc-wdm5", "/sys/bus/usb/devices/5-1", "wwan5")
 	if !ok {
 		t.Fatal("expected live worker lookup to succeed")

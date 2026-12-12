@@ -65,18 +65,15 @@ func (s *Service) SaveEnterprise(ctx context.Context, id, name string) (Enterpri
 
 func (s *Service) DeleteEnterprise(ctx context.Context, id string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		lock := tx.Exec("UPDATE enterprises SET updated_at = updated_at WHERE id = ?", id)
-		if err := lock.Error; err != nil {
+		if err := lockEnterprise(tx, id); err != nil {
 			return err
 		}
-		if lock.RowsAffected == 0 {
-			return ErrEnterpriseNotFound
-		}
-		var count int64
-		if err := tx.Model(&User{}).Where("enterprise_id = ?", id).Count(&count).Error; err != nil {
+		var used bool
+		if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM users WHERE enterprise_id = ?)
+			OR EXISTS (SELECT 1 FROM enterprise_departments WHERE enterprise_id = ?)`, id, id).Scan(&used).Error; err != nil {
 			return err
 		}
-		if count > 0 {
+		if used {
 			return ErrEnterpriseInUse
 		}
 		return tx.Delete(&Enterprise{}, "id = ?", id).Error
@@ -90,14 +87,7 @@ func validateEnterpriseMembership(tx *gorm.DB, role Role, id string, enterpriseR
 	if id == "" || role != RoleMember || (enterpriseRole != EnterpriseAdmin && enterpriseRole != EnterpriseEmployee) {
 		return ErrEnterpriseInvalid
 	}
-	result := tx.Exec("UPDATE enterprises SET updated_at = updated_at WHERE id = ?", id)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return ErrEnterpriseNotFound
-	}
-	return nil
+	return lockEnterprise(tx, id)
 }
 
 func (s *Service) EnterpriseUsers(ctx context.Context, principal Principal) ([]User, error) {

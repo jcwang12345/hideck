@@ -42,6 +42,9 @@ func (p *Pool) RestoreNativeVoLTE(ctx context.Context, deviceID string) error {
 }
 
 func (p *Pool) EnableNativeVoLTE(deviceID string) error {
+	if p.IsTerminalSIMReserved(deviceID) {
+		return ErrTerminalSIMReserved
+	}
 	if err := p.CheckMBNIdle(deviceID); err != nil {
 		return err
 	}
@@ -138,6 +141,9 @@ func (p *Pool) scheduleNativeVoLTE(deviceID, reason string) {
 		return
 	}
 	deviceID = strings.TrimSpace(deviceID)
+	if p.IsTerminalSIMReserved(deviceID) {
+		return
+	}
 	start := p.beginNativeVoLTESchedule(deviceID)
 	if start == nil {
 		return
@@ -198,6 +204,9 @@ func (p *Pool) stopSoftwareIMS(deviceID string, restoreRadio bool) error {
 }
 
 func (p *Pool) SetNativeIMS(ctx context.Context, deviceID string, enabled bool) error {
+	if enabled && p.IsTerminalSIMReserved(deviceID) {
+		return ErrTerminalSIMReserved
+	}
 	w := p.GetWorker(deviceID)
 	if w == nil || w.QMICore == nil {
 		return fmt.Errorf("设备 %s 没有 QMI", deviceID)

@@ -199,6 +199,9 @@ func (p *Pool) EnableVoWiFi(deviceID string) error {
 }
 
 func (p *Pool) enableVoWiFi(deviceID string, lifecycleGeneration uint64) error {
+	if p.IsTerminalSIMReserved(deviceID) {
+		return ErrTerminalSIMReserved
+	}
 	if err := p.CheckMBNIdle(deviceID); err != nil {
 		return err
 	}

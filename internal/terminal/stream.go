@@ -191,6 +191,18 @@ func SendProgress(ctx context.Context, body json.RawMessage) error {
 }
 
 func (r Request) timeoutLimit() time.Duration {
+	switch r.Operation {
+	case SIMIdentityOperation, SIMSlotsOperation:
+		return simIdentityTimeout
+	case SIMProfileOperation:
+		return simProfileTimeout
+	case SIMAKAOperation:
+		return simAKATimeout
+	case SIMISIMIdentityOperation:
+		return simISIMIdentityTimeout
+	case SIMSMSCOperation:
+		return simSMSCTimeout
+	}
 	if r.Progress {
 		return maxProgressTimeout
 	}

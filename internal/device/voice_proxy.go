@@ -190,6 +190,20 @@ func directVoWiFiTestEnabled() bool {
 	return os.Getenv("SKY_CARD_DIRECT_VOWIFI_TEST") == "1"
 }
 
+func ResolveCloudSIMVoiceProxies(ctx context.Context, deviceID, terminalID, iccid, mcc, traceID string) ([]runtimehost.ProxyConfig, error) {
+	for id := range strings.SplitSeq(os.Getenv("SKY_CARD_DIRECT_VOWIFI_TEST_TERMINALS"), ",") {
+		if strings.TrimSpace(id) == terminalID {
+			return nil, nil
+		}
+	}
+	if directVoWiFiTestEnabled() {
+		return nil, errors.New("cloud SIM direct testing requires an explicit terminal")
+	}
+	return resolveRequiredVoiceProxies(voWiFiProxyResolveRequest{
+		Ctx: ctx, HomeMCC: mcc, TraceID: traceID, DeviceID: deviceID, ICCID: iccid,
+	})
+}
+
 // VoiceUsesProxy checks whether the current software IMS registration is
 // eligible for calls under the proxy policy or the explicit terminal test mode.
 func (p *Pool) VoiceUsesProxy(deviceID string) bool {

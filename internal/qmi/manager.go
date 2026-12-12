@@ -814,6 +814,14 @@ type HealthEvent struct {
 // New 创建 QMI Core 管理器
 // modemDev 参数可以为 nil，表示使用配置文件中的设备路径
 func New(cfg config.DeviceConfig, modemDev *qmimanager.ModemDevice) *Manager {
+	return newManager(cfg, modemDev, false)
+}
+
+func NewSIMOnly(cfg config.DeviceConfig, modemDev *qmimanager.ModemDevice) *Manager {
+	return newManager(cfg, modemDev, true)
+}
+
+func newManager(cfg config.DeviceConfig, modemDev *qmimanager.ModemDevice, simOnly bool) *Manager {
 	m := &Manager{
 		cfg:          cfg,
 		chanMu:       make(map[byte]*sync.Mutex),
@@ -839,6 +847,11 @@ func New(cfg config.DeviceConfig, modemDev *qmimanager.ModemDevice) *Manager {
 
 	// 构建 quectel-qmi-go 配置
 	qmiCfg := buildQMIManagerConfig(cfg, device)
+	if simOnly {
+		qmiCfg.SIMOnly = true
+		qmiCfg.DataPlanePolicy = qmimanager.DataPlanePolicyDisabled
+		qmiCfg.ClientOptions.DisableOpenHandshake = true
+	}
 
 	// 创建 QMI 管理器
 	openFields := clientOpenModeSummary(cfg)

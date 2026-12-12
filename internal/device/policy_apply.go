@@ -60,6 +60,12 @@ func (p *Pool) resolveAndApplyPolicy(worker *Worker, reason string) policyApplyR
 		return policyApplyResult{ICCID: iccid, Reason: "apply_failed", Err: err}
 	}
 	pol = effectiveCardPhonePolicy(worker, pol, class)
+	reserved := p.IsTerminalSIMReserved(worker.ID)
+	if reserved {
+		pol.VoWiFiEnabled = false
+		pol.NetworkEnabled = false
+		pol.AirplaneEnabled = true
+	}
 	// Finish the old call before projecting a policy that disallows new calls.
 	// Failed hangup leaves the current session and policy available for retry.
 	var finishNativeTransition func()
@@ -117,7 +123,7 @@ func (p *Pool) resolveAndApplyPolicy(worker *Worker, reason string) policyApplyR
 	}
 	var mbnPending bool
 	var mbnErr error
-	if reason != "mbn_operation_finished" && p.mbnService != nil {
+	if !reserved && reason != "mbn_operation_finished" && p.mbnService != nil {
 		transition.Unlock()
 		mbnPending, mbnErr = p.reconcileMBN(worker)
 		transition.Lock()

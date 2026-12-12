@@ -20,6 +20,15 @@ func TestParseUSIMAuthResponseRejectsEmptySuccessResponseClearly(t *testing.T) {
 	}
 }
 
+func TestParseUSIMAuthResponseClassifiesMACRejection(t *testing.T) {
+	for _, response := range [][]byte{{0x98, 0x62}, {0xdd, 0x00, 0x90, 0x00}} {
+		result, err := ParseUSIMAuthResponse("test", response)
+		if !errors.Is(err, swusim.ErrAuthFailure) || len(result.RES)+len(result.CK)+len(result.IK)+len(result.AUTS) != 0 {
+			t.Fatalf("response %x produced %+v and %v, want empty result and typed authentication failure", response, result, err)
+		}
+	}
+}
+
 func TestParseUSIMAuthResponseSyncFailureReturnsErrSyncFailureWithAUTS(t *testing.T) {
 	auts := bytes.Repeat([]byte{0xCC}, 14)
 	resp := append([]byte{0xDC, 0x0E}, auts...)

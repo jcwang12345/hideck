@@ -260,7 +260,10 @@ func BuildWorkerDiscoveryIndex(workers []*Worker, includeRuntimeStatus bool) Wor
 			idx.atIdentityByPort[resolveUSBPathForScan(port)] = owner
 		}
 		if includeRuntimeStatus && !worker.atDeviceRules().verifyLiveIMEI {
-			status := worker.GetDeviceStatus()
+			// The add-device scan only needs observed identities for existing
+			// workers. Refreshing each worker here blocks on its hardware and
+			// competes with control-plane recovery.
+			status := worker.GetCachedDeviceStatus()
 			if imei := strings.TrimSpace(status.IMEI); imei != "" {
 				info.IMEI = imei
 			}

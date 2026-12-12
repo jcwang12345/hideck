@@ -85,6 +85,7 @@ func (s *Server) useListDevices(c businessContext) {
 	if rest, ok := c.(*gin.Context); ok {
 		if principal, authenticated := CurrentPrincipal(rest); authenticated && principal.Role == identity.RoleAdmin {
 			for id, d := range s.terminalResources.all(businessRequestContext(c)) {
+				d = s.projectCloudSIMVoice(d)
 				node, _, _ := terminal.ParseDeviceKey(id)
 				list = append(list, DeviceStatus{ID: id, Name: node + " / " + d.Name, Healthy: d.Online, Operator: d.Operator,
 					Interface: d.Interface, PhoneMode: d.PhoneMode, VoWiFiActive: d.VoWiFiActive,

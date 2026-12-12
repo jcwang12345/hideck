@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"strings"
 
 	"github.com/emiago/sipgo/sip"
@@ -26,6 +27,7 @@ type sipResponse struct {
 	Headers    map[string]string
 	Body       []byte
 	parsed     *sip.Response
+	peer       net.Conn
 }
 
 func (r *sipResponse) Header(name string) string {

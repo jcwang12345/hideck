@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,10 +174,11 @@ func (s *Service) Subscriptions(ctx context.Context, userID string) ([]Subscript
 }
 
 type UserPlanSummary struct {
-	Name        string `json:"name"`
-	StartsOn    string `json:"starts_on"`
-	NumberCount int    `json:"number_count"`
-	Pending     bool   `json:"pending"`
+	Name            string   `json:"name"`
+	StartsOn        string   `json:"starts_on"`
+	NumberCount     int      `json:"number_count"`
+	Pending         bool     `json:"pending"`
+	IncomingNumbers []string `json:"incoming_numbers" gorm:"serializer:json"`
 }
 
 func (s *Service) UserPlanSummaries(ctx context.Context) (map[string]UserPlanSummary, error) {
@@ -186,8 +188,12 @@ func (s *Service) UserPlanSummaries(ctx context.Context) (map[string]UserPlanSum
 		UserPlanSummary `gorm:"embedded"`
 	}
 	err := s.db.WithContext(ctx).Table("billing_subscriptions AS sub").
-		Select("sub.user_id, sub.plan_name AS name, sub.starts_on, COUNT(line.number_id) AS number_count").
+		Select(`sub.user_id, sub.plan_name AS name, sub.starts_on, COUNT(line.number_id) AS number_count,
+			json_group_array(DISTINCT COALESCE(NULLIF(number.e164, ''), line.number)) FILTER (
+				WHERE sub.starts_on <= ? AND NOT line.outbound_only AND (number.e164 <> '' OR line.number <> '')
+			) AS incoming_numbers`, day).
 		Joins("LEFT JOIN billing_lines AS line ON line.subscription_id = sub.id").
+		Joins("LEFT JOIN resource_phone_numbers AS number ON number.id = line.number_id").
 		Where("sub.cancelled = ? AND (sub.ends_on = '' OR (sub.ends_on > ? AND sub.ends_on > sub.starts_on))", false, day).
 		Group("sub.id, sub.user_id, sub.plan_name, sub.starts_on").
 		Order("sub.starts_on ASC, sub.id ASC").Scan(&rows).Error
@@ -199,6 +205,7 @@ func (s *Service) UserPlanSummaries(ctx context.Context) (map[string]UserPlanSum
 		// For each user the current contract sorts before scheduled changes.
 		if _, ok := summaries[row.UserID]; !ok {
 			row.Pending = row.StartsOn > day
+			slices.Sort(row.IncomingNumbers)
 			summaries[row.UserID] = row.UserPlanSummary
 		}
 	}
@@ -209,15 +216,41 @@ func (s *Service) Access(ctx context.Context, userID string) (Access, error) {
 	return currentAccess(s.db.WithContext(ctx), userID, s.today())
 }
 
-func (s *Service) CountryRouting(ctx context.Context, userID string) (bool, error) {
-	var user identity.User
-	err := s.db.WithContext(ctx).Select("country_routing").First(&user, "id = ? AND role = ?", userID, identity.RoleMember).Error
-	return user.CountryRouting, notFound(err)
+type RoutingSettings struct {
+	CountryRouting bool `json:"country_routing"`
+	CanadaFromUS   bool `json:"canada_from_us"`
+	NANPOnly       bool `json:"nanp_only"`
 }
 
-func (s *Service) SetCountryRouting(ctx context.Context, userID string, enabled bool) error {
+type RoutingUpdate struct {
+	CountryRouting *bool `json:"country_routing,omitempty"`
+	CanadaFromUS   *bool `json:"canada_from_us,omitempty"`
+	NANPOnly       *bool `json:"nanp_only,omitempty"`
+}
+
+func (s *Service) Routing(ctx context.Context, userID string) (RoutingSettings, error) {
+	var user identity.User
+	err := s.db.WithContext(ctx).Select("country_routing", "canada_from_us", "nanp_only").
+		First(&user, "id = ? AND role = ?", userID, identity.RoleMember).Error
+	return RoutingSettings{CountryRouting: user.CountryRouting, CanadaFromUS: user.CanadaFromUS, NANPOnly: user.NANPOnly}, notFound(err)
+}
+
+func (s *Service) SetRouting(ctx context.Context, userID string, update RoutingUpdate) error {
+	changes := map[string]any{}
+	if update.CountryRouting != nil {
+		changes["country_routing"] = *update.CountryRouting
+	}
+	if update.CanadaFromUS != nil {
+		changes["canada_from_us"] = *update.CanadaFromUS
+	}
+	if update.NANPOnly != nil {
+		changes["nanp_only"] = *update.NANPOnly
+	}
+	if len(changes) == 0 {
+		return ErrInvalid
+	}
 	result := s.db.WithContext(ctx).Model(&identity.User{}).Where("id = ? AND role = ?", userID, identity.RoleMember).
-		Update("country_routing", enabled)
+		Updates(changes)
 	if result.Error == nil && result.RowsAffected == 0 {
 		return ErrNotFound
 	}

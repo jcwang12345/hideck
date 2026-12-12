@@ -1,14 +1,55 @@
 package device
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/iniwex5/vowifi-go/runtimehost/eventhost"
 	"github.com/iniwex5/vowifi-go/runtimehost/messaging"
 	"github.com/yibaiba/hideck/internal/db"
 )
+
+func TestCloudSIMMessagingPersistsIncomingSMSForItsCard(t *testing.T) {
+	previousDB := db.DB
+	if err := db.Init(filepath.Join(t.TempDir(), "inbox.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		db.DB = previousDB
+	})
+	pool := NewPool(nil)
+	t.Cleanup(pool.cancel)
+	_, dispatch := pool.VoWiFiMessaging()
+	const iccid = "8944100000000000001"
+	const imsi = "310240000000001"
+	const sender = "+12025550123"
+	result := make(chan error, 1)
+	incoming := eventhost.SMSReceived{
+		DevID: "test-capable-host~d3dhbjk", ICCID: iccid, IMSI: imsi,
+		Sender: sender, Content: "IMS inbound fixture", Time: time.Now(), PersistenceResult: result,
+	}
+	for range 2 {
+		dispatch.Dispatch(context.Background(), incoming)
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("IMS did not receive a persistence result")
+		}
+	}
+	var count int64
+	if err := db.DB.Model(&db.SMS{}).Where("iccid = ? AND imsi = ? AND type = 1 AND sender = ?", iccid, imsi, sender).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("stored inbox count = %d, err = %v", count, err)
+	}
+}
 
 var _ messaging.InboundFragmentStore = vowifiDeliveryStore{}
 var _ messaging.InboundFragmentLifecycleStore = vowifiDeliveryStore{}

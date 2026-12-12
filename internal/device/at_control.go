@@ -35,6 +35,9 @@ func (p *Pool) ExecuteAT(deviceID, command string, timeout time.Duration) (strin
 }
 
 func (p *Pool) ExecuteATContext(ctx context.Context, request ATRequest) (string, error) {
+	if p.IsTerminalSIMReserved(request.DeviceID) {
+		return "", ErrTerminalSIMReserved
+	}
 	return p.executeATContextFor(ctx, request, nil, 0)
 }
 

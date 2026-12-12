@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,6 +109,88 @@ func TestDialogACKUsesLatestReinviteCSeq(t *testing.T) {
 	}
 	if got := rawSIPHeaderValue(waitTransactionWrite(t, writes), "CSeq"); got != fmt.Sprintf("%d ACK", sequence) {
 		t.Fatalf("re-INVITE ACK CSeq = %q, want %d ACK", got, sequence)
+	}
+}
+
+func Test310280ReplaysInitialACKOnItsOriginalFlow(t *testing.T) {
+	service := newRegisteredClientInviteService(t)
+	service.cfg.IMSI = "310280000000001"
+	dialog := testClientDialog(t, service, "dialog-ack-interconnect")
+	dialog.inviteRequest.SetTransport("TCP")
+	initial := make(chan string, 1)
+	delivered := make(chan string, 2)
+	var attempts atomic.Int32
+	dialog.sender = func(wire string) error {
+		// Simulate a successful write whose ACK is lost at a downstream hop.
+		if attempts.Add(1) == 1 {
+			initial <- wire
+			return nil
+		}
+		delivered <- wire
+		return nil
+	}
+	if _, err := service.SendDialogRequest(t.Context(), service.DeviceID(), dialog,
+		testDialogTemplate(t, sip.ACK), imsendpoint.DialogRequestOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	original := <-initial
+	for attempt := 0; attempt < 2; attempt++ {
+		select {
+		case wire := <-delivered:
+			if attempt == 0 {
+				if wire != original {
+					t.Fatal("first replay changed the ACK wire message")
+				}
+				continue
+			}
+			firstVia := rawSIPHeaderValue(original, "Via")
+			lastVia := rawSIPHeaderValue(wire, "Via")
+			if firstVia == lastVia || strings.Replace(wire, lastVia, firstVia, 1) != original {
+				t.Fatal("last replay must change only the hop-by-hop Via branch")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the ACK did not reach the peer after the first write was lost")
+		}
+	}
+}
+
+func Test310280InitialACKUsesProtectedResponseConnection(t *testing.T) {
+	service := newRegisteredClientInviteService(t)
+	service.cfg.IMSI = "310280000000001"
+	local, peer := net.Pipe()
+	defer local.Close()
+	defer peer.Close()
+	requireRead := make(chan string, 1)
+	go func() {
+		buffer := make([]byte, 4096)
+		count, _ := peer.Read(buffer)
+		requireRead <- string(buffer[:count])
+	}()
+	service.mu.Lock()
+	service.registrationTCP = local
+	service.registrationTCPProtected = true
+	service.mu.Unlock()
+	dialog := testClientDialog(t, service, "dialog-ack-response-flow")
+	dialog.inviteRequest.SetTransport("TCP")
+	dialog.initialACKPeer = local
+	request, sender, _, err := service.prepareDialogRequest(dialog, testDialogTemplate(t, sip.ACK))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Contact() != nil {
+		t.Fatal("initial ACK unexpectedly advertises a Contact binding")
+	}
+	wire := request.String()
+	if err := sender(wire); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-requireRead:
+		if got != wire {
+			t.Fatal("the protected response flow did not receive the ACK")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ACK was not sent on the protected response flow")
 	}
 }
 

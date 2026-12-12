@@ -87,7 +87,7 @@ func (p *channelOrAuthAKAProvider) calculate(rand16, autn16 []byte, preference s
 		return res, err
 	}
 	if isUICCChannelOpenError(err) && allowsMBIMAuthFallback(preference) {
-		logger.Warn("[sim] 逻辑通道开通道失败，降级到 MBIM Auth AKA", "err", err)
+		logger.Warn("[sim] 逻辑通道开通道失败，降级到 MBIM Auth AKA", "error_category", akaErrorCategory(err))
 		return p.auth.CalculateAKA(rand16, autn16)
 	}
 	return res, err

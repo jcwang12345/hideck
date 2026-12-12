@@ -28,7 +28,7 @@ func railIMEI(values ...string) string {
 	return ""
 }
 
-func (s *Server) addTerminalRailIdentities(ctx context.Context, terminalID string, body []byte, withPhone bool) []byte {
+func (s *Server) addTerminalRailIdentities(ctx context.Context, terminalID string, body []byte, inventory map[string]terminalDeviceResource, withPhone bool) []byte {
 	var payload map[string]json.RawMessage
 	var devices []map[string]json.RawMessage
 	if json.Unmarshal(body, &payload) != nil || json.Unmarshal(payload["devices"], &devices) != nil || len(devices) == 0 {
@@ -40,14 +40,10 @@ func (s *Server) addTerminalRailIdentities(ctx context.Context, terminalID strin
 	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 	var group errgroup.Group
-	group.SetLimit(6)
+	group.SetLimit(2)
 	phones := make([]string, len(devices))
-	if withPhone {
+	if withPhone && len(inventory) != 0 {
 		group.Go(func() error {
-			inventory := s.terminalResources.read(ctx, terminalID)
-			if len(inventory) == 0 {
-				return nil
-			}
 			index, _ := db.GetLearnedSIMPhoneNumberIndex()
 			for i, row := range devices {
 				var id string
@@ -62,7 +58,7 @@ func (s *Server) addTerminalRailIdentities(ctx context.Context, terminalID strin
 					!d.Online || d.Switching || !sameICCID(d.ICCID, modem.ICCID) {
 					continue
 				}
-				phone := d.Number
+				phone := s.projectCloudSIMVoice(d).Number
 				if !resourcecatalog.ValidE164(phone) {
 					phone = learnedProfileNumber(index, modem.ICCID, d.IMSI)
 				}

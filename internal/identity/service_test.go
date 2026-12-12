@@ -311,7 +311,7 @@ func TestWebAndAppSessionsReplaceOnlyTheSameClient(t *testing.T) {
 	}
 	login := func(client SessionClient) string {
 		t.Helper()
-		result, err := service.LoginForClient(ctx, user.Username, password, client)
+		result, err := service.LoginForClient(ctx, user.Username, password, client, false)
 		if err != nil {
 			t.Fatal(err)
 		}

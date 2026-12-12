@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +27,14 @@ type Handler func(context.Context, Request) Reply
 type ConnectHandler func(context.Context, *Session) Handler
 
 type Agent struct {
-	id          string
-	endpoint    string
-	token       string
-	tls         *tls.Config
-	qualityURL  string
-	qualityHTTP *http.Client
+	id           string
+	endpoint     string
+	token        string
+	tls          *tls.Config
+	dialer       *net.Dialer
+	qualityURL   string
+	qualityHTTP  *http.Client
+	qualityAudio *http.Client
 }
 
 func NewAgent(id, centerURL, tokenFile string) (*Agent, error) {
@@ -39,6 +43,12 @@ func NewAgent(id, centerURL, tokenFile string) (*Agent, error) {
 
 // NewAgentWithCA accepts a private trust anchor for the center connection only.
 func NewAgentWithCA(id, centerURL, tokenFile, caFile string) (*Agent, error) {
+	return NewAgentWithCenterDNS(id, centerURL, tokenFile, caFile, "")
+}
+
+// NewAgentWithCenterDNS optionally resolves the center through a dedicated DNS server.
+// The URL hostname remains the TLS server name and the HTTP host.
+func NewAgentWithCenterDNS(id, centerURL, tokenFile, caFile, dnsServer string) (*Agent, error) {
 	if !validID(id) {
 		return nil, errors.New("invalid terminal ID")
 	}
@@ -89,10 +99,25 @@ func NewAgentWithCA(id, centerURL, tokenFile, caFile string) (*Agent, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsConfig
+	var dialer *net.Dialer
+	if dnsServer != "" {
+		host, port, err := net.SplitHostPort(dnsServer)
+		portNumber, portErr := strconv.ParseUint(port, 10, 16)
+		if err != nil || portErr != nil || portNumber == 0 || net.ParseIP(host) == nil {
+			return nil, errors.New("terminal center DNS server must be a literal IP and port")
+		}
+		dnsDialer := &net.Dialer{}
+		resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dnsDialer.DialContext(ctx, network, dnsServer)
+		}}
+		dialer = &net.Dialer{Timeout: 8 * time.Second, Resolver: resolver}
+		transport.DialContext = dialer.DialContext
+	}
 	client := &http.Client{Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Agent{id: id, endpoint: address.String(), token: token, tls: tlsConfig,
-		qualityURL: quality.String(), qualityHTTP: client}, nil
+	audioClient := &http.Client{Transport: transport.Clone(), CheckRedirect: client.CheckRedirect}
+	return &Agent{id: id, endpoint: address.String(), token: token, tls: tlsConfig, dialer: dialer,
+		qualityURL: quality.String(), qualityHTTP: client, qualityAudio: audioClient}, nil
 }
 
 func (a *Agent) QualityRequest(ctx context.Context, method, action, runToken string, body io.Reader) (*http.Response, error) {
@@ -112,6 +137,10 @@ func (a *Agent) QualityRequest(ctx context.Context, method, action, runToken str
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	// Keep long audio responses off the connection used for lease renewal.
+	if action == "audio" {
+		return a.qualityAudio.Do(request)
 	}
 	return a.qualityHTTP.Do(request)
 }
@@ -166,13 +195,14 @@ func (a *Agent) runConnection(ctx context.Context, connect ConnectHandler) error
 	}()
 	var tasks sync.WaitGroup
 	slots := make(chan struct{}, 8)
+	inventorySlots := make(chan struct{}, 2)
 	defer func() {
 		cancel()
 		tasks.Wait()
 		<-mediaDone
 	}()
 	for {
-		err = readAgentControl(sessionCtx, session, link, handle, &tasks, slots)
+		err = readAgentControl(sessionCtx, session, link, handle, &tasks, slots, inventorySlots)
 		session.control.CompareAndSwap(link, nil)
 		if !session.resumable || sessionCtx.Err() != nil {
 			return err
@@ -216,6 +246,9 @@ func (a *Agent) resumeControl(ctx context.Context, key string) (*controlLink, er
 
 func (a *Agent) dialControl(ctx context.Context, key string, resume bool) (*controlLink, *http.Response, error) {
 	dialer := websocket.Dialer{HandshakeTimeout: 8 * time.Second, TLSClientConfig: a.tls}
+	if a.dialer != nil {
+		dialer.NetDialContext = a.dialer.DialContext
+	}
 	header := make(http.Header)
 	header.Set("Authorization", "Bearer "+a.token)
 	header.Set("X-Sky-Card-Terminal", a.id)
@@ -240,7 +273,9 @@ func (a *Agent) dialControl(ctx context.Context, key string, resume bool) (*cont
 	return newControlLink(conn, "terminal", a.id), response, nil
 }
 
-func readAgentControl(ctx context.Context, session *Session, link *controlLink, handle Handler, tasks *sync.WaitGroup, slots chan struct{}) error {
+const DeviceInventoryOperation = "inventory.devices"
+
+func readAgentControl(ctx context.Context, session *Session, link *controlLink, handle Handler, tasks *sync.WaitGroup, slots, inventorySlots chan struct{}) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() {
@@ -273,17 +308,23 @@ func readAgentControl(ctx context.Context, session *Session, link *controlLink, 
 		if err := json.Unmarshal(message, &request); err != nil {
 			continue
 		}
+		requestSlots := slots
+		switch request.Operation {
+		case "GET /devices", DeviceInventoryOperation:
+			// Cached inventory can still be served while hardware operations wait.
+			requestSlots = inventorySlots
+		}
 		select {
-		case slots <- struct{}{}:
+		case requestSlots <- struct{}{}:
 		default:
-			reply := Reply{ID: request.ID, Status: http.StatusServiceUnavailable, Body: []byte(`{"message":"终端正在处理其他操作，请稍后再试"}`)}
+			reply := Reply{ID: request.ID, Status: http.StatusServiceUnavailable, Body: []byte(`{"code":"terminal_busy","message":"终端正在处理其他操作，请稍后再试"}`)}
 			if err := session.writeReply(link, reply); err != nil {
 				return err
 			}
 			continue
 		}
 		tasks.Go(func() {
-			defer func() { <-slots }()
+			defer func() { <-requestSlots }()
 			ms := max(int64(1), min(request.TimeoutMS, request.timeoutLimit().Milliseconds()))
 			callCtx, stopCall := context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
 			defer stopCall()

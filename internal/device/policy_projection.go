@@ -102,6 +102,24 @@ func clearConnectHoldRF(w *Worker) {
 	}
 }
 
+func (p *Pool) applyPolicyRadioOff(w *Worker, ctrl backend.OperatingModeController) (bool, error) {
+	ctx := p.Context()
+	if p.isCardOnlyQMI(w) && w.QMICore != nil {
+		if err := p.verifyTerminalSIMRFOff(ctx, w); err == nil {
+			return true, nil
+		}
+		// Policy owns the slot lock. Bound the QMI write so a slow DMS
+		// service cannot keep cloud authentication waiting for recovery.
+		writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return false, ctrl.SetOperatingMode(writeCtx, backend.ModeRFOff)
+	}
+	if cur, err := ctrl.GetOperatingMode(ctx); err == nil && isPersistFlightOperatingMode(cur) {
+		return true, nil
+	}
+	return false, ctrl.SetOperatingMode(ctx, backend.ModeRFOff)
+}
+
 // holdRadioOffOnConnect 连接期暂扣射频：控制口刚恢复时先 RFOff，不改卡策略里的 AirplaneEnabled。
 // 成功（已飞或刚切到 RFOff）后清掉 ConnectHoldRF，避免 QMI 后台重试再打一轮飞。
 func (p *Pool) holdRadioOffOnConnect(w *Worker, reason string) {
@@ -128,12 +146,13 @@ func (p *Pool) holdRadioOffOnConnect(w *Worker, reason string) {
 		clearConnectHoldRF(w)
 		return
 	}
-	if cur, err := ctrl.GetOperatingMode(p.ctx); err == nil && isPersistFlightOperatingMode(cur) {
+	alreadyOff, err := p.applyPolicyRadioOff(w, ctrl)
+	if alreadyOff {
 		logger.Info("连接期射频已处于飞行，保持暂扣", "device", w.ID, "reason", reason)
 		clearConnectHoldRF(w)
 		return
 	}
-	if err := ctrl.SetOperatingMode(p.ctx, backend.ModeRFOff); err != nil {
+	if err != nil {
 		logger.Warn("连接期暂扣射频失败", "device", w.ID, "reason", reason, "err", err)
 		if p.radioOffOverAT(w, reason, err) {
 			// AT+CFUN=4 may not persist: keep ConnectHoldRF so the QMI
@@ -184,10 +203,11 @@ func (p *Pool) enterAirplaneModeFromPolicy(w *Worker, reason string) {
 		logger.Warn("设备不支持射频控制，无法投影飞行模式", "device", w.ID, "reason", reason)
 		return
 	}
-	if cur, err := ctrl.GetOperatingMode(p.ctx); err == nil && isPersistFlightOperatingMode(cur) {
+	alreadyOff, err := p.applyPolicyRadioOff(w, ctrl)
+	if alreadyOff {
 		return
 	}
-	if err := ctrl.SetOperatingMode(p.ctx, backend.ModeRFOff); err != nil {
+	if err != nil {
 		logger.Warn("投影飞行模式失败", "device", w.ID, "reason", reason, "err", err)
 		if !p.radioOffOverAT(w, reason, err) {
 			return

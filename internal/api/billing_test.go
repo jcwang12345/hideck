@@ -74,6 +74,7 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 	})
 	s.registerBillingRoutes(group)
 	s.registerDispatchRoutes(group)
+	s.registerPhoneRoutes(group)
 	dial := func(numberID string) *httptest.ResponseRecorder {
 		t.Helper()
 		request, err := json.Marshal(dispatchCallRequest{PoolID: pool.ID, Callee: "+12025550165", MediaID: "test-media", NumberID: numberID})
@@ -135,13 +136,14 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 	now = now.AddDate(0, 0, 1)
 	access := resourceRequest(router, "member", http.MethodGet, "/api/phone/dispatch-status", "")
 	var allowed struct {
-		Authorized   bool `json:"authorized"`
-		Managed      bool `json:"managed"`
-		Lines        []struct{ ID string }
-		NextNumberID *string `json:"next_number_id"`
+		Authorized     bool `json:"authorized"`
+		Managed        bool `json:"managed"`
+		CountryRouting bool `json:"country_routing"`
+		Lines          []struct{ ID string }
+		NextNumberID   *string `json:"next_number_id"`
 	}
 	if err := json.Unmarshal(access.Body.Bytes(), &allowed); access.Code != http.StatusOK || err != nil ||
-		!allowed.Authorized || !allowed.Managed || len(allowed.Lines) != 2 || allowed.NextNumberID == nil || *allowed.NextNumberID != "" {
+		!allowed.Authorized || !allowed.Managed || !allowed.CountryRouting || len(allowed.Lines) != 2 || allowed.NextNumberID == nil || *allowed.NextNumberID != "" {
 		t.Fatalf("member line access HTTP %d: %s", access.Code, access.Body.String())
 	}
 	_, views, err := s.memberPoolViews(ctx, test.member.ID)
@@ -153,7 +155,7 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 		status   int
 		code     string
 	}{
-		{"", http.StatusConflict, "no_resource"},
+		{"", http.StatusConflict, "destination_country_unavailable"},
 		{members[2].PhoneNumberID, http.StatusForbidden, "number_not_bound"},
 		{lines[0].NumberID, http.StatusConflict, "no_resource"},
 	} {
@@ -162,6 +164,12 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 		if response.Code != trial.status || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Code != trial.code {
 			t.Fatalf("dial using %q: %d %s", trial.numberID, response.Code, response.Body.String())
 		}
+	}
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", `{"callee":"2025550165","media_id":"test-media"}`); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "destination_country_unavailable") {
+		t.Fatalf("national destination with one authorized region: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", `{"callee":"+60123456789","media_id":"test-media"}`); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "destination_country_unbound") {
+		t.Fatalf("automatic selection outside authorized country: %d %s", response.Code, response.Body.String())
 	}
 	routing := "/api/billing/users/" + test.member.ID + "/routing"
 	if response := resourceRequest(router, "member", http.MethodPatch, routing, `{"country_routing":true}`); response.Code != http.StatusForbidden {
@@ -179,6 +187,55 @@ func TestBillingMemberCanRotateBoundSources(t *testing.T) {
 	}
 	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", `{"callee":"+60123456789","media_id":"test-media"}`); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "destination_country_unbound") {
 		t.Fatalf("MY destination without a bound line: %d %s", response.Code, response.Body.String())
+	}
+	const canadianDial = `{"callee":"+14165550123","media_id":"test-media"}`
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", canadianDial); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "destination_country_unbound") {
+		t.Fatalf("Canada must require explicit authorization: %d %s", response.Code, response.Body.String())
+	}
+	var history struct {
+		Records []phone.CallRecord `json:"records"`
+	}
+	const historyPath = "/api/phone/history?offset=0&limit=50"
+	if response := resourceRequest(router, "member", http.MethodGet, historyPath, ""); response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &history) != nil || len(history.Records) == 0 {
+		t.Fatalf("member App history: %d %s", response.Code, response.Body.String())
+	}
+	record := history.Records[0]
+	if record.Peer != "+14165550123" || record.Status != phone.StatusFailed || record.EndReason != "destination_country_unbound" ||
+		record.OutcomeKind != phone.OutcomeNotPlaced || record.AnsweredAt != nil || record.EndedAt == nil || record.RequestID != "" {
+		t.Fatalf("latest rejected dial should appear as one unbilled attempt: %+v", record)
+	}
+	if response := resourceRequest(router, "admin", http.MethodGet, historyPath, ""); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"records":[]`) {
+		t.Fatalf("attempt leaked into another account's history: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"canada_from_us":true}`); response.Code != http.StatusOK {
+		t.Fatalf("enable US to Canada: %d %s", response.Code, response.Body.String())
+	}
+	status = resourceRequest(router, "member", http.MethodGet, "/api/phone/dispatch-status", "")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"region":"CA"`) {
+		t.Fatalf("Canadian destination should appear after authorization: %d %s", status.Code, status.Body.String())
+	}
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", canadianDial); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "destination_country_unavailable") {
+		t.Fatalf("authorized Canadian dial should reach availability check: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"canada_from_us":false}`); response.Code != http.StatusOK {
+		t.Fatalf("disable US to Canada: %d %s", response.Code, response.Body.String())
+	}
+	const jamaicanDial = `{"callee":"+18765550123","destination_region":"US","media_id":"test-media"}`
+	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"nanp_only":true}`); response.Code != http.StatusOK {
+		t.Fatalf("enable +1 routing: %d %s", response.Code, response.Body.String())
+	}
+	status = resourceRequest(router, "member", http.MethodGet, "/api/phone/dispatch-status", "")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"name":"北美编号区"`) {
+		t.Fatalf("+1 calling group should appear: %d %s", status.Code, status.Body.String())
+	}
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", jamaicanDial); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "destination_country_unavailable") {
+		t.Fatalf("+1 dial should reach availability check regardless of selected region: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "member", http.MethodPost, "/api/phone/call-requests", `{"callee":"+442079460123","media_id":"test-media"}`); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "destination_not_allowed") {
+		t.Fatalf("non-+1 destination should be denied: %d %s", response.Code, response.Body.String())
+	}
+	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"nanp_only":false}`); response.Code != http.StatusOK {
+		t.Fatalf("disable +1 routing: %d %s", response.Code, response.Body.String())
 	}
 	if response := resourceRequest(router, "admin", http.MethodPatch, routing, `{"country_routing":false}`); response.Code != http.StatusOK {
 		t.Fatalf("disable country routing: %d %s", response.Code, response.Body.String())

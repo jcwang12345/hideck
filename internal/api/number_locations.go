@@ -41,6 +41,7 @@ func (s *Server) reconcileLiveNumberLocations(ctx context.Context) error {
 	}
 	locations := make([]resourcecatalog.ObservedNumberLocation, 0, len(remote))
 	for id, device := range remote {
+		device = s.projectCloudSIMVoice(device)
 		if device.Online && device.ICCID != "" {
 			number, card := "", resourcecatalog.CardObservation{}
 			if !device.Switching {

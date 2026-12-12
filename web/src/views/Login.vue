@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElButton } from 'element-plus/es/components/button/index.mjs'
 import { ElDialog } from 'element-plus/es/components/dialog/index.mjs'
 import { ElInput } from 'element-plus/es/components/input/index.mjs'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
-import { useAuthStore } from '../stores/auth'
+import { api, useAuthStore } from '../stores/auth'
 import { useRoute, useRouter } from 'vue-router'
 import { Person24Regular, LockClosed24Regular, ArrowRight24Regular } from '@vicons/fluent'
+import LoginAppDownload from '../components/LoginAppDownload.vue'
+import LoginTurnstile from '../components/LoginTurnstile.vue'
 import { systemService } from '../services/system'
 import { t } from '../i18n'
 import { isChunkLoadLikeError } from '../utils/chunkLoadError'
@@ -25,6 +27,25 @@ const changingPassword = ref(false)
 const passwordChangeError = ref('')
 const newPasswordInput = ref<{ focus: () => void } | null>(null)
 const passwordChangeForm = ref({ old_password: '', new_password: '', confirm_password: '' })
+const turnstileSiteKey = ref<string>()
+const turnstileToken = ref('')
+const turnstileWidget = ref<{ reset: () => void }>()
+const loginConfigFailed = ref(false)
+const canSignIn = computed(() => turnstileSiteKey.value !== undefined &&
+  (!turnstileSiteKey.value || !!turnstileToken.value))
+
+async function loadLoginConfig() {
+  loginConfigFailed.value = false
+  try {
+    const { data } = await api.get<{ turnstile_site_key: string }>('/auth/login-config', { timeout: 8000 })
+    if (typeof data.turnstile_site_key !== 'string') throw new Error('Invalid login configuration')
+    turnstileSiteKey.value = data.turnstile_site_key
+  } catch {
+    loginConfigFailed.value = true
+  }
+}
+
+onMounted(loadLoginConfig)
 
 async function handleLogin() {
   if (loading.value || navigating.value || passwordChangeOpen.value) return
@@ -36,13 +57,20 @@ async function handleLogin() {
     ElMessage.warning(t('login.needCredentials'))
     return
   }
+  if (!canSignIn.value) return
 
   navigationError.value = ''
   loading.value = true
   try {
-    const result = await auth.login(form.value.username, form.value.password)
+    const result = await auth.login(form.value.username, form.value.password, turnstileToken.value)
     if (!result.ok) {
-      ElMessage.error(t('login.failed'))
+      turnstileWidget.value?.reset()
+      const message = result.code === 'turnstile_unavailable'
+        ? 'login.turnstileLoadFailed'
+        : result.code === 'turnstile_invalid' || result.code === 'turnstile_required'
+          ? 'login.turnstileTryAgain'
+          : 'login.failed'
+      ElMessage.error(t(message))
       return
     }
     if (await startPasswordRemediation(result.credential)) return
@@ -216,8 +244,14 @@ async function completeLogin(message: string) {
             />
           </div>
 
+          <LoginTurnstile v-if="turnstileSiteKey" ref="turnstileWidget"
+            v-model="turnstileToken" :site-key="turnstileSiteKey" />
+          <div v-else-if="loginConfigFailed" class="login-config-error" role="alert">
+            <span>{{ t('login.turnstileLoadFailed') }}</span>
+            <button type="button" @click="loadLoginConfig">{{ t('login.turnstileRetry') }}</button>
+          </div>
           <p v-if="navigationError" class="password-change-error" role="alert">{{ navigationError }}</p>
-          <button type="submit" :disabled="loading || navigating">
+          <button type="submit" :disabled="loading || navigating || (!canSignIn && !(auth.isAuthenticated && navigationError))">
             <span v-if="loading || navigating" class="login-spinner" aria-hidden="true" />
             <span>{{ loading || navigating ? t('login.verifying') : auth.isAuthenticated && navigationError ? t('login.enterWorkspace') : t('login.submit') }}</span>
             <ArrowRight24Regular v-if="!loading && !navigating" aria-hidden="true" />
@@ -227,6 +261,8 @@ async function completeLogin(message: string) {
         <footer>sky-card平台 · 2026</footer>
       </div>
     </section>
+
+    <LoginAppDownload />
 
     <el-dialog
       v-model="passwordChangeOpen"
@@ -604,6 +640,16 @@ button {
 button:hover:not(:disabled) { background: var(--ui-primary-hover); }
 button:disabled { opacity: .58; cursor: not-allowed; }
 button svg { width: 18px; height: 18px; }
+
+.login-config-error { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; color: var(--ui-text-muted); font-size: 13px; }
+.login-config-error button, .login-config-error button:hover {
+  height: auto;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ui-primary);
+  text-decoration: underline;
+}
 
 .login-spinner {
   width: 18px;

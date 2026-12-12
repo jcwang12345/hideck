@@ -160,6 +160,12 @@ Copy [config/config.example.yaml](config/config.example.yaml) to `config/config.
 
 Do not commit secrets. SIM PIN fields store environment variable *names* only (`HIDECK_SIM_PIN_READER1`). `PROXY_WEB_PASSWORD` overrides the file.
 
+### Cloudflare Turnstile
+
+Create a Managed widget in Cloudflare Turnstile and add the hostname of the login page. Set `SKY_CARD_TURNSTILE_SITE_KEY` and `SKY_CARD_TURNSTILE_SECRET_KEY` in the server environment, then restart the server. The browser receives the site key from `GET /api/auth/login-config`. The server uses the secret to validate the token, the `login` action and the request hostname.
+
+The web console signs in at `POST /api/auth/web-login`. When Turnstile is enabled, web sign-in and existing web sessions require a successful challenge. Existing Android versions continue signing in at `POST /api/auth/login` with `client_type: app` and keep their personal calling, SMS, and history access. An App session can use only the mobile API routes, with personal account permissions. Enterprise and platform management require a web session. End-to-end server validation requires a widget registered for the test hostname so Siteverify returns the expected hostname and action.
+
 ## Build
 
 Go `1.26.4+`, Node.js / npm. `make build-*` requires UPX.

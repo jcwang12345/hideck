@@ -279,6 +279,11 @@ func (m *Manager) GetIMSIStrictLive(ctx context.Context) (string, error) {
 	if m != nil && m.getIMSIStrictHook != nil {
 		return m.getIMSIStrictHook(ctx)
 	}
+	if m.cfg.SIMOnly {
+		return withUIMRecoveryValue(m, "GetIMSI.UIM", func(uim *qmi.UIMService) (string, error) {
+			return uim.GetIMSI(ctx)
+		})
+	}
 
 	var lastErr error
 
@@ -310,6 +315,11 @@ func (m *Manager) GetICCID(ctx context.Context) (string, error) {
 func (m *Manager) GetICCIDStrictLive(ctx context.Context) (string, error) {
 	if m != nil && m.getICCIDStrictHook != nil {
 		return m.getICCIDStrictHook(ctx)
+	}
+	if m.cfg.SIMOnly {
+		return withUIMRecoveryValue(m, "GetICCID", func(uim *qmi.UIMService) (string, error) {
+			return uim.GetICCID(ctx)
+		})
 	}
 
 	var lastErr error
@@ -557,19 +567,22 @@ func (m *Manager) UIMRefreshRegisterAll(ctx context.Context, req qmi.UIMRefreshR
 
 // GetSIMStatus 获取 SIM 卡状态
 func (m *Manager) GetSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
+	if m.cfg.SIMOnly {
+		return m.GetLiveSIMStatus(ctx)
+	}
 	return withDMSRecoveryValue(m, "GetSIMStatus", func(dms *qmi.DMSService) (qmi.SIMStatus, error) {
 		return dms.GetSIMStatus(ctx)
 	})
 }
 
-// GetLiveSIMStatus prefers the UIM card status for physical hotplug checks.
-// Older modems may only expose the status through DMS.
+// GetLiveSIMStatus prefers UIM for physical hotplug checks. Card-only
+// terminals need a live UIM result to establish that their reader is healthy.
 func (m *Manager) GetLiveSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
 	status, err := withUIMRecoveryValue(m, "GetLiveSIMStatus", func(uim *qmi.UIMService) (qmi.SIMStatus, error) {
 		return uim.GetCardStatus(ctx)
 	})
-	if err == nil {
-		return status, nil
+	if err == nil || m.cfg.SIMOnly {
+		return status, err
 	}
 	return m.GetSIMStatus(ctx)
 }

@@ -37,7 +37,7 @@ func callerRegion(number string) string {
 	return ""
 }
 
-func dialCountryOptions(lines []billing.Line) []dialCountryOption {
+func dialCountryOptions(lines []billing.Line, canadaFromUS bool) []dialCountryOption {
 	options := []dialCountryOption{}
 	seen := make(map[string]bool)
 	for _, line := range lines {
@@ -49,25 +49,21 @@ func dialCountryOptions(lines []billing.Line) []dialCountryOption {
 		name := display.Chinese.Regions().Name(language.MustParseRegion(region))
 		options = append(options, dialCountryOption{region, name, phonenumbers.GetCountryCodeForRegion(region)})
 	}
+	if canadaFromUS && seen["US"] && !seen["CA"] {
+		options = append(options, dialCountryOption{"CA", display.Chinese.Regions().Name(language.MustParseRegion("CA")), 1})
+	}
 	slices.SortFunc(options, func(a, b dialCountryOption) int { return strings.Compare(a.Region, b.Region) })
 	return options
 }
 
 func resolveDialCountry(callee, choice string) (destination, region string, err error) {
 	choice = strings.ToUpper(strings.TrimSpace(choice))
-	if strings.HasPrefix(callee, "00") {
-		callee = "+" + callee[2:]
-	}
-	if choice == "" && !strings.HasPrefix(callee, "+") {
+	if choice == "" && !strings.HasPrefix(callee, "+") && !strings.HasPrefix(callee, "00") {
 		return "", "", dispatchAttemptError{"destination_region_required", errors.New("请输入带 + 和国家区号的完整号码，或选择被叫国家或地区")}
 	}
-	digits := strings.TrimPrefix(callee, "+")
-	if len(digits) == 0 || strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) != -1 {
-		return "", "", dispatchAttemptError{"invalid_destination", errors.New("请输入有效的被叫号码")}
-	}
-	parsed, parseErr := phonenumbers.Parse(callee, choice)
-	if parseErr != nil || !phonenumbers.IsPossibleNumber(parsed) {
-		return "", "", dispatchAttemptError{"invalid_destination", errors.New("请输入有效的被叫号码")}
+	parsed, err := parseDialDestination(callee, choice)
+	if err != nil {
+		return "", "", err
 	}
 	regions := phoneRegions(parsed)
 	switch {
@@ -85,12 +81,56 @@ func resolveDialCountry(callee, choice string) (destination, region string, err 
 	return phonenumbers.Format(parsed, phonenumbers.E164), region, nil
 }
 
-func authorizedCountryNumbers(lines []billing.Line, region, selected string) ([]string, error) {
-	var numbers []string
-	for _, line := range lines {
-		if callerRegion(line.Number) == region {
-			numbers = append(numbers, line.NumberID)
+func parseDialDestination(callee, defaultRegion string) (*phonenumbers.PhoneNumber, error) {
+	if strings.HasPrefix(callee, "00") {
+		callee = "+" + callee[2:]
+	}
+	digits := strings.TrimPrefix(callee, "+")
+	if digits != "" && strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) == -1 {
+		if parsed, err := phonenumbers.Parse(callee, defaultRegion); err == nil && phonenumbers.IsPossibleNumber(parsed) {
+			return parsed, nil
 		}
+	}
+	return nil, dispatchAttemptError{"invalid_destination", errors.New("请输入有效的被叫号码")}
+}
+
+func resolveNANPDestination(callee string) (string, error) {
+	parsed, err := parseDialDestination(callee, "US")
+	if err != nil {
+		return "", err
+	}
+	if parsed.GetCountryCode() != 1 {
+		return "", dispatchAttemptError{"destination_not_allowed", errors.New("当前套餐仅支持 +1 区号")}
+	}
+	if phonenumbers.IsPossibleNumberWithReason(parsed) != phonenumbers.IS_POSSIBLE {
+		return "", dispatchAttemptError{"invalid_destination", errors.New("请输入 +1 区号下完整的 10 位号码")}
+	}
+	return phonenumbers.Format(parsed, phonenumbers.E164), nil
+}
+
+func nanpNumberIDs(lines []billing.Line) []string {
+	var ids []string
+	for _, line := range lines {
+		if strings.HasPrefix(line.Number, "+1") {
+			ids = append(ids, line.NumberID)
+		}
+	}
+	return ids
+}
+
+func authorizedCountryNumbers(lines []billing.Line, region, selected string, canadaFromUS bool) ([]string, error) {
+	var numbers []string
+	var usFallback []string
+	for _, line := range lines {
+		lineRegion := callerRegion(line.Number)
+		if lineRegion == region {
+			numbers = append(numbers, line.NumberID)
+		} else if region == "CA" && canadaFromUS && lineRegion == "US" {
+			usFallback = append(usFallback, line.NumberID)
+		}
+	}
+	if len(numbers) == 0 {
+		numbers = usFallback
 	}
 	if len(numbers) == 0 {
 		return nil, dispatchAttemptError{"destination_country_unbound", errors.New("当前套餐未开通该国家或地区的线路")}

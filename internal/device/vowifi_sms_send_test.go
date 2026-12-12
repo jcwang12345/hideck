@@ -191,8 +191,8 @@ func TestNormalizeRoutedSMSDestinationUsesSIMHomeRegion(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := normalizeRoutedSMSDestination(test.input, test.region); got != test.want {
-				t.Fatalf("normalizeRoutedSMSDestination(%q, %q)=%q want %q", test.input, test.region, got, test.want)
+			if got := NormalizeRoutedSMSDestination(test.input, test.region); got != test.want {
+				t.Fatalf("NormalizeRoutedSMSDestination(%q, %q)=%q want %q", test.input, test.region, got, test.want)
 			}
 		})
 	}

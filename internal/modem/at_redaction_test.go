@@ -51,3 +51,45 @@ func TestLateADBAuthResponseIsRedactedOutsideOriginalTransaction(t *testing.T) {
 		}
 	}
 }
+
+func TestSIMAPDULoggingRedactsCommandsAndLateResponses(t *testing.T) {
+	const payload = "DEADBEEF0123456789"
+	for _, operation := range []string{"CGLA", "CSIM"} {
+		t.Run(operation, func(t *testing.T) {
+			command := "AT+" + operation + `=16,"` + payload + `"`
+			response := "+" + operation + ": 16," + payload
+			if got := logATCommand(command); got != "AT+"+operation+" [redacted]" {
+				t.Fatal("APDU command payload was not redacted")
+			}
+			for _, active := range []string{command, "AT+CSQ"} {
+				if got := logATResponse(active, response+" | ERROR"); strings.Contains(got, payload) || !strings.Contains(got, "redacted") {
+					t.Fatal("APDU response payload was not redacted")
+				}
+			}
+			formatted := newRunningTestManager(t).formatURC(response)
+			if len(formatted.Fields) != 0 || !strings.Contains(formatted.Msg, "redacted") {
+				t.Fatal("late APDU appeared in URC diagnostics")
+			}
+		})
+	}
+	if got := logATResponse("AT+CSQ", "+CSQ: 20,99"); got != "+CSQ: 20,99" {
+		t.Fatal("ordinary modem diagnostics changed")
+	}
+}
+
+func TestSIMAPDURejectedResponseDoesNotReturnRawEcho(t *testing.T) {
+	const payload = "DEADBEEF0123456789"
+	m := newRunningTestManager(t)
+	m.port = &timeoutSerialPort{}
+	req := commandRequest{cmd: `AT+CGLA=2,18,"` + payload + `"`, timeout: time.Second, silent: true,
+		respChan: make(chan string, 1), errChan: make(chan error, 1)}
+	go func() {
+		m.rxChan <- rxMsg{Data: req.cmd}
+		m.rxChan <- rxMsg{Data: "ERROR"}
+	}()
+	m.handleCommand(req)
+	err := <-req.errChan
+	if err == nil || strings.Contains(err.Error(), payload) || !strings.Contains(err.Error(), "redacted") {
+		t.Fatal("silent APDU error exposed the command echo")
+	}
+}

@@ -88,6 +88,9 @@ func (m *Manager) formatURC(line string) urcFormatResult {
 	if hasADBAuthResponse(s) {
 		return urcFormatResult{Level: urcLogDebug, Key: "QADBKEY", Msg: "URC: ADB authorization [redacted]"}
 	}
+	if hasAPDUATResponse(s) {
+		return urcFormatResult{Level: urcLogDebug, Key: "SIM_APDU", Msg: "URC: SIM APDU exchange [redacted]"}
+	}
 	if s == "" {
 		return urcFormatResult{Level: urcLogDebug, Key: "", Msg: "URC"}
 	}

@@ -149,6 +149,7 @@ func (s *Server) usePhoneDevices(c businessContext) {
 		}
 	}
 	for id, remote := range s.terminalResources.all(businessRequestContext(c)) {
+		remote = s.projectCloudSIMVoice(remote)
 		if !remote.VoiceBridge || !remote.Online {
 			continue
 		}

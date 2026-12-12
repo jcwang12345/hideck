@@ -1485,7 +1485,8 @@ class _HistoryRow extends StatelessWidget {
     final started = record.startedAt?.toLocal();
     final dateTime = started == null
         ? null
-        : '${_twoDigits(started.hour)}:${_twoDigits(started.minute)}';
+        : '${started.year}-${_twoDigits(started.month)}-${_twoDigits(started.day)} '
+              '${_twoDigits(started.hour)}:${_twoDigits(started.minute)}';
     final secondary = theme.textTheme.bodyMedium?.copyWith(
       color: colors.onSurfaceVariant,
     );
@@ -1495,99 +1496,87 @@ class _HistoryRow extends StatelessWidget {
       _ => '',
     };
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact =
-            constraints.maxWidth < 331 ||
-            MediaQuery.textScalerOf(context).scale(18) > 21;
-        final time = dateTime == null ? null : Text(dateTime, style: secondary);
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 19,
-                backgroundColor: phoneControlSurface(colors),
-                child: Icon(
-                  inbound ? Icons.call_received : Icons.call_made,
-                  size: 22,
-                  color: failed
-                      ? colors.error
-                      : colors.brightness == Brightness.dark
-                      ? colors.primary
-                      : const Color(0xff176b45),
-                ),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Semantics(
-                  button: onNumberTap != null,
-                  hint: onNumberTap == null ? null : '填入拨号盘',
-                  child: InkWell(
-                    onTap: onNumberTap,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 48),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            record.peer.trim().isEmpty ? '未知号码' : record.peer,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: onNumberTap == null
-                                  ? null
-                                  : colors.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text.rich(
-                            TextSpan(
-                              style: secondary,
-                              children: [
-                                if (direction.isNotEmpty && !missed)
-                                  TextSpan(text: '$direction · '),
-                                TextSpan(
-                                  text: missed && !busy
-                                      ? '未接来电'
-                                      : inbound &&
-                                            status == '已结束' &&
-                                            record.answeredAt != null
-                                      ? '已接听'
-                                      : status,
-                                  style: failed
-                                      ? TextStyle(color: colors.error)
-                                      : null,
-                                ),
-                                if (record.answeredAt != null &&
-                                    duration != null &&
-                                    duration >= 0)
-                                  TextSpan(
-                                    text:
-                                        ' · ${_twoDigits(duration ~/ 60)}:${_twoDigits(duration % 60)}',
-                                  ),
-                              ],
-                            ),
-                          ),
-                          if (record.recordingName.isEmpty &&
-                              record.recordingError.isNotEmpty)
-                            Text('录音不可用', style: secondary),
-                          if (compact && time != null) time,
-                        ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 19,
+            backgroundColor: phoneControlSurface(colors),
+            child: Icon(
+              inbound ? Icons.call_received : Icons.call_made,
+              size: 22,
+              color: failed
+                  ? colors.error
+                  : colors.brightness == Brightness.dark
+                  ? colors.primary
+                  : const Color(0xff176b45),
+            ),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Semantics(
+              button: onNumberTap != null,
+              hint: onNumberTap == null ? null : '填入拨号盘',
+              child: InkWell(
+                onTap: onNumberTap,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        record.peer.trim().isEmpty ? '未知号码' : record.peer,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: onNumberTap == null ? null : colors.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 2),
+                      Text.rich(
+                        TextSpan(
+                          style: secondary,
+                          children: [
+                            if (direction.isNotEmpty && !missed)
+                              TextSpan(text: '$direction · '),
+                            TextSpan(
+                              text: missed && !busy
+                                  ? '未接来电'
+                                  : inbound &&
+                                        status == '已结束' &&
+                                        record.answeredAt != null
+                                  ? '已接听'
+                                  : status,
+                              style: failed
+                                  ? TextStyle(color: colors.error)
+                                  : null,
+                            ),
+                            if (record.answeredAt != null &&
+                                duration != null &&
+                                duration >= 0)
+                              TextSpan(
+                                text:
+                                    ' · ${_twoDigits(duration ~/ 60)}:${_twoDigits(duration % 60)}',
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (record.recordingName.isEmpty &&
+                          record.recordingError.isNotEmpty)
+                        Text('录音不可用', style: secondary),
+                      if (dateTime != null) Text(dateTime, style: secondary),
+                    ],
                   ),
                 ),
               ),
-              if (!compact && time != null)
-                Padding(padding: const EdgeInsets.only(left: 5), child: time),
-              trailing,
-            ],
+            ),
           ),
-        );
-      },
+          trailing,
+        ],
+      ),
     );
   }
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/yibaiba/hideck/internal/calltasks"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/identity"
+	"github.com/yibaiba/hideck/internal/phone"
 )
 
 func TestEnterpriseDashboardScopesMetricsAndAccess(t *testing.T) {
@@ -42,8 +43,11 @@ func TestEnterpriseDashboardScopesMetricsAndAccess(t *testing.T) {
 	}
 	ended := start.Add(2 * time.Minute)
 	for _, record := range []db.VoiceCallRecord{
+		{CallID: "previous", UserID: "e", Direction: "outbound", StartedAt: start.Add(-time.Minute), EndedAt: &ended},
+		{CallID: "previous-inbound", UserID: "e", Direction: "inbound", StartedAt: start.Add(-time.Minute), EndedAt: &ended},
 		{CallID: "answered", UserID: "e", Direction: "outbound", StartedAt: start, AnsweredAt: &start, EndedAt: &ended, DurationSeconds: 120, RecordingName: "recorded.mp3"},
 		{CallID: "missed", UserID: "e", Direction: "inbound", StartedAt: start, EndedAt: &ended, DurationSeconds: 14},
+		{CallID: "blocked", UserID: "e", Direction: "outbound", StartedAt: start, EndedAt: &ended, OutcomeKind: phone.OutcomeNotPlaced},
 		{CallID: "ringing", UserID: "e", Direction: "outbound", StartedAt: start},
 		{CallID: "outside", UserID: "e", Direction: "outbound", StartedAt: start.AddDate(0, 0, 1), EndedAt: &ended},
 		{CallID: "foreign", UserID: "o", Direction: "outbound", StartedAt: start, AnsweredAt: &start, EndedAt: &ended, DurationSeconds: 999, RecordingName: "foreign.mp3"},
@@ -103,6 +107,35 @@ func TestEnterpriseDashboardScopesMetricsAndAccess(t *testing.T) {
 	get("manager", "/api/enterprise/dashboard?from=2026-01-01&to=2026-12-06", http.StatusBadRequest)
 	get("manager", path+"&direction=unknown", http.StatusBadRequest)
 
+	employeeHistoryPath := "/api/enterprise/users/e/call-records?from=2026-12-06&to=2026-12-06"
+	get("employee", employeeHistoryPath, http.StatusForbidden)
+	get("platform", employeeHistoryPath, http.StatusForbidden)
+	get("other-manager", employeeHistoryPath, http.StatusNotFound)
+	get("manager", employeeHistoryPath+"&offset=-1", http.StatusBadRequest)
+	readHistory := func(url string) []enterpriseEmployeeCall {
+		t.Helper()
+		var payload struct {
+			Records []enterpriseEmployeeCall `json:"call_records"`
+		}
+		require.NoError(t, json.Unmarshal(get("manager", url, http.StatusOK), &payload))
+		return payload.Records
+	}
+	records := readHistory(employeeHistoryPath + "&direction=outbound")
+	require.Len(t, records, 2)
+	require.Equal(t, "blocked", records[0].CallID)
+	require.Equal(t, string(phone.OutcomeNotPlaced), records[0].OutcomeKind)
+	require.Equal(t, "answered", records[1].CallID)
+	require.Equal(t, int64(120), records[1].DurationSeconds)
+	records = readHistory(employeeHistoryPath + "&direction=inbound")
+	require.Len(t, records, 1)
+	require.Equal(t, "missed", records[0].CallID)
+	require.False(t, records[0].Answered)
+	require.Zero(t, records[0].DurationSeconds)
+	records = readHistory("/api/enterprise/users/t/call-records?from=2026-12-06&to=2026-12-06")
+	require.Len(t, records, 1)
+	require.Equal(t, "after-transfer", records[0].CallID)
+	require.Empty(t, readHistory(employeeHistoryPath+"&offset=50"))
+
 	readDashboard := func(actor, path string) (map[string]enterpriseDashboardRow, bool) {
 		t.Helper()
 		var payload struct {
@@ -128,6 +161,39 @@ func TestEnterpriseDashboardScopesMetricsAndAccess(t *testing.T) {
 	require.True(t, enabled)
 	require.Equal(t, EnterpriseCallStats{Calls: 1, Answered: 1, ConnectedSeconds: 120}, rows["e"].EnterpriseCallStats)
 	require.Equal(t, EnterpriseQualityStats{QualityCalls: 1, QualityReady: 1, QualityPending: 1, QualityConfirmed: 1}, rows["e"].EnterpriseQualityStats)
+	department, err := identityService.SaveDepartment(t.Context(), "one", "", "", "Operations")
+	require.NoError(t, err)
+	child, err := identityService.SaveDepartment(t.Context(), "one", "", department.ID, "Support")
+	require.NoError(t, err)
+	grandchild, err := identityService.SaveDepartment(t.Context(), "one", "", child.ID, "Team A")
+	require.NoError(t, err)
+	_, err = identityService.UpdateUser(t.Context(), employee.ID, identity.UserPatch{DepartmentID: &grandchild.ID})
+	require.NoError(t, err)
+	assignedRows, _ := readDashboard("manager", path+"&department_id="+department.ID)
+	require.Len(t, assignedRows, 1)
+	require.Equal(t, grandchild.ID, assignedRows["e"].DepartmentID)
+	require.Equal(t, EnterpriseCallStats{Calls: 2, Answered: 1, Unanswered: 1, ConnectedSeconds: 120}, assignedRows["e"].EnterpriseCallStats)
+	require.EqualValues(t, 2, assignedRows["e"].Tasks)
+	require.EqualValues(t, 1, assignedRows["e"].QualityCalls)
+	unassigned, _ := readDashboard("manager", path+"&department_id=unassigned")
+	require.Len(t, unassigned, 2)
+	require.NotContains(t, unassigned, "e")
+	get("other-manager", path+"&department_id="+department.ID, http.StatusNotFound)
+	var response struct {
+		Trend enterpriseDashboardTrend `json:"trend"`
+	}
+	trendPath := "/api/enterprise/dashboard?from=2026-12-06&to=2026-12-08&direction=outbound"
+	require.NoError(t, json.Unmarshal(get("manager", trendPath+"&department_id="+department.ID, http.StatusOK), &response))
+	require.Equal(t, EnterpriseAnswerStats{Calls: 1, Answered: 1}, response.Trend.Daily[0].EnterpriseAnswerStats)
+	require.NoError(t, json.Unmarshal(get("manager", trendPath, http.StatusOK), &response))
+	require.Equal(t, enterpriseDashboardTrend{
+		Daily: []enterpriseDashboardDay{
+			{Date: "2026-12-06", EnterpriseAnswerStats: EnterpriseAnswerStats{Calls: 2, Answered: 1}},
+			{Date: "2026-12-07", EnterpriseAnswerStats: EnterpriseAnswerStats{Calls: 1}},
+			{Date: "2026-12-08"},
+		},
+		Previous: EnterpriseAnswerStats{Calls: 1},
+	}, response.Trend)
 	other, enabled := readDashboard("other-manager", path)
 	require.False(t, enabled)
 	require.Len(t, other, 2)
@@ -137,4 +203,42 @@ func TestEnterpriseDashboardScopesMetricsAndAccess(t *testing.T) {
 	require.Contains(t, string(invoice), `"usage_cents":75`)
 	invoice = get("manager", "/api/enterprise/billing?month=2026-12&user_id=e", http.StatusOK)
 	require.Contains(t, string(invoice), `"usage_cents":33`)
+
+	t.Run("connected duration over ten seconds", func(t *testing.T) {
+		previous := start.Add(-time.Minute)
+		for _, record := range []db.VoiceCallRecord{
+			{CallID: "exactly-ten", StartedAt: start, AnsweredAt: &start, DurationSeconds: 10, RecordingName: "short.mp3"},
+			{CallID: "eleven", StartedAt: start, AnsweredAt: &start, DurationSeconds: 11},
+			{CallID: "previous-ten", StartedAt: previous, AnsweredAt: &previous, DurationSeconds: 10},
+			{CallID: "previous-eleven", StartedAt: previous, AnsweredAt: &previous, DurationSeconds: 11},
+		} {
+			end := record.AnsweredAt.Add(time.Duration(record.DurationSeconds) * time.Second)
+			record.DeviceID, record.UserID, record.Direction, record.Status, record.EndedAt = "fixture", "e", "outbound", phone.StatusCompleted, &end
+			require.NoError(t, env.db.Create(&record).Error)
+		}
+		require.NoError(t, env.db.Create(&callquality.Job{CallID: "exactly-ten", EnterpriseID: "one", Status: callquality.Ready}).Error)
+		scope := "&department_id=" + department.ID
+		allRows, _ := readDashboard("manager", path+scope+"&duration_gt_10=false")
+		require.Equal(t, EnterpriseCallStats{Calls: 4, Answered: 3, Unanswered: 1, ConnectedSeconds: 141}, allRows["e"].EnterpriseCallStats)
+		require.EqualValues(t, 2, allRows["e"].QualityCalls)
+
+		const filter = "&duration_gt_10=true"
+		filteredRows, _ := readDashboard("manager", path+scope+filter)
+		require.Equal(t, EnterpriseCallStats{Calls: 2, Answered: 2, ConnectedSeconds: 131}, filteredRows["e"].EnterpriseCallStats)
+		require.Equal(t, allRows["e"].EnterpriseTaskStats, filteredRows["e"].EnterpriseTaskStats)
+		require.EqualValues(t, 1, filteredRows["e"].QualityCalls)
+
+		var payload struct {
+			Trend enterpriseDashboardTrend `json:"trend"`
+		}
+		require.NoError(t, json.Unmarshal(get("manager", trendPath+scope+filter, http.StatusOK), &payload))
+		require.Equal(t, EnterpriseAnswerStats{Calls: 2, Answered: 2}, payload.Trend.Daily[0].EnterpriseAnswerStats)
+		require.Equal(t, EnterpriseAnswerStats{Calls: 1, Answered: 1}, payload.Trend.Previous)
+
+		filteredHistory := readHistory(employeeHistoryPath + filter)
+		require.Len(t, filteredHistory, 2)
+		require.Equal(t, "eleven", filteredHistory[0].CallID)
+		require.Equal(t, "answered", filteredHistory[1].CallID)
+		require.Empty(t, readHistory(employeeHistoryPath+"&direction=inbound"+filter))
+	})
 }

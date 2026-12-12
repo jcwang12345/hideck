@@ -534,6 +534,29 @@ func TestManagerTransmitBasicAPDUDoesNotRetryParseFailure(t *testing.T) {
 	}
 }
 
+func TestManagerMalformedAPDUResponseDoesNotReturnRawPayload(t *testing.T) {
+	const payload = "DEADBEEF0123456789"
+	for _, operation := range []string{"CGLA", "CSIM"} {
+		t.Run(operation, func(t *testing.T) {
+			m := newRunningTestManager(t)
+			go func() {
+				req := <-m.cmdChan
+				req.respChan <- "+" + operation + ": 18," + payload
+			}()
+			var response string
+			var err error
+			if operation == "CGLA" {
+				response, err = m.TransmitAPDU(2, "00A40000")
+			} else {
+				response, err = m.TransmitBasicAPDU("00A40000")
+			}
+			if response != "" || err == nil || strings.Contains(err.Error(), payload) || !strings.Contains(err.Error(), "解析") {
+				t.Fatal("malformed APDU payload was returned in the parse result or error")
+			}
+		})
+	}
+}
+
 func TestManagerTransmitBasicAPDURejectsInvalidHex(t *testing.T) {
 	for _, apduHex := range []string{"00A", "nothex"} {
 		t.Run(apduHex, func(t *testing.T) {

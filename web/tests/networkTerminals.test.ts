@@ -9,11 +9,14 @@ test('remote inventory, discovery, rescan and add target the selected terminal',
   const calls: Array<{ path: string | undefined; method: string | undefined; params: unknown }> = []
   api.defaults.adapter = async (config) => {
     calls.push({ path: config.url, method: config.method, params: config.params })
-    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+    const headers = config.params?.rail === '1' ? { 'x-device-inventory-stale': 'true' } : {}
+    return { data: {}, status: 200, statusText: 'OK', headers, config }
   }
 
   try {
     assert.equal((await devicesService.listManaged(undefined, 'rack-a')).ok, true)
+    const cached = await devicesService.listManaged(undefined, 'rack-a', '1')
+    assert.equal(cached.ok && cached.data.snapshotStale, true)
     assert.equal((await devicesService.listDiscovered('rack-b')).ok, true)
     assert.equal((await devicesService.rescanAll('rack-b')).ok, true)
     const device: DeviceConfigDTO = {
@@ -25,10 +28,11 @@ test('remote inventory, discovery, rescan and add target the selected terminal',
     api.defaults.adapter = original
   }
   assert.deepEqual(calls, [
-    { path: '/devices', method: 'get', params: { terminal_id: 'rack-a' } },
+    { path: '/devices', method: 'get', params: { terminal_id: 'rack-a', rail: undefined } },
+    { path: '/devices', method: 'get', params: { terminal_id: 'rack-a', rail: '1' } },
     { path: '/devices/discovered', method: 'get', params: { with_imei: 1, terminal_id: 'rack-b' } },
     { path: '/devices/actions/rescan', method: 'post', params: { terminal_id: 'rack-b' } },
     { path: '/devices', method: 'post', params: { terminal_id: 'rack-b' } },
-    { path: '/devices', method: 'get', params: {} }
+    { path: '/devices', method: 'get', params: { rail: undefined } }
   ])
 })

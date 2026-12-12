@@ -10,7 +10,7 @@ import { callQuality, type Finding, type QualityDetail, type Review, type Segmen
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
 import { useCallQualityList } from '../stores/callQualityList'
-import { needsQualityReview, qualityDirection, qualityStatus, speakerLabels } from '../utils/callQuality'
+import { needsQualityReview, qualityDirection, qualityQueueStatus, qualityStatus, speakerLabels } from '../utils/callQuality'
 import { formatDuration } from '../utils/phone'
 
 const route = useRoute()
@@ -255,7 +255,7 @@ onUnmounted(() => {
           </dl>
         </div>
         <div class="header-actions">
-          <el-tag :type="detail.job.status === 'failed' ? 'danger' : 'info'">{{ qualityStatus(detail.job.status) }}</el-tag>
+          <el-tag :type="detail.job.status === 'failed' ? 'danger' : 'info'">{{ qualityQueueStatus(detail.call) }}</el-tag>
           <el-button v-if="canQueue" type="primary" :loading="writing" @click="runWrite(() => callQuality.queue(callId))">
             {{ detail.job.status === 'failed' ? '重试转写' : '开始转写' }}
           </el-button>
@@ -268,7 +268,7 @@ onUnmounted(() => {
         <QualityRecordingPlayer ref="player" :call-id="callId" @position="time = $event" @ready="audioReady = $event" />
       </div>
 
-      <el-alert v-if="detail.job.failure" :title="detail.job.failure" type="warning" :closable="false" />
+      <el-alert v-if="detail.job.status === 'failed' && detail.job.failure" :title="detail.job.failure" type="warning" :closable="false" />
       <div v-if="detail.job.status === 'ready'" class="review-workspace">
         <section class="ui-card workspace-panel" aria-labelledby="transcript-title">
           <header class="panel-header">
@@ -380,8 +380,9 @@ onUnmounted(() => {
         </section>
       </div>
       <section v-else class="ui-card blank-state">
-        <h2>{{ processing ? '正在处理' : '暂无逐句转写' }}</h2>
-        <p v-if="processing">完成后会自动显示转写和判定。</p>
+        <h2>{{ processing ? qualityQueueStatus(detail.call) : '暂无逐句转写' }}</h2>
+        <p v-if="detail.call.queue?.reason">{{ detail.call.queue.reason }}</p>
+        <p v-if="detail.call.queue?.next_at">{{ detail.call.queue.state === 'retry' ? '最早重试' : '下次检查' }} {{ billingDateTime(detail.call.queue.next_at) }}</p>
       </section>
     </template>
 

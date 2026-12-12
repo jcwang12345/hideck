@@ -500,6 +500,18 @@ func (w *Worker) ProbeDeviceHealth() (bool, error) {
 		defer cancel()
 		return w.Backend.IsSimInserted(ctx)
 	}
+	if w != nil && w.Pool != nil && w.Pool.isCardOnlyQMI(w) {
+		if reader, ok := w.Backend.(interface {
+			IsSimInsertedLive(context.Context) (bool, error)
+		}); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			// A successful UIM status query shows the read-card service is
+			// responsive even when the slot has no card installed.
+			_, err := reader.IsSimInsertedLive(ctx)
+			return err == nil, err
+		}
+	}
 	if w.Backend != nil && w.Backend.Mode() != "at" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

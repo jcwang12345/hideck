@@ -1,6 +1,7 @@
 package qmicore
 
 import (
+	"os"
 	"strings"
 
 	qmiq "github.com/iniwex5/quectel-qmi-go/pkg/qmi"
@@ -23,7 +24,22 @@ func clientOptionsFromDeviceConfig(cfg config.DeviceConfig) (qmiq.ClientOptions,
 	}
 	decision := decideQMITransport(cfg, backend)
 	applyQMITransportDecision(&opts, decision)
+	if exclusiveDirectQMI() {
+		setExclusiveDirectQMI(&opts)
+		decision.UseProxy = false
+	}
 	return opts, decision
+}
+
+func exclusiveDirectQMI() bool {
+	return os.Getenv("HIDECK_QMI_EXCLUSIVE_DIRECT") == "1"
+}
+
+func setExclusiveDirectQMI(opts *qmiq.ClientOptions) {
+	opts.UseProxy = false
+	opts.ProxyFallbackToRaw = false
+	opts.ExclusiveRaw = true
+	opts.DisableOpenHandshake = true
 }
 
 func DiscoveryClientOptionsForControlDevice(controlDevice string) (qmiq.ClientOptions, bool) {
@@ -33,6 +49,10 @@ func DiscoveryClientOptionsForControlDevice(controlDevice string) (qmiq.ClientOp
 		return opts, true
 	}
 	holders, err := detectQMIControlDeviceHolders(controlDevice)
+	if exclusiveDirectQMI() {
+		setExclusiveDirectQMI(&opts)
+		return opts, err == nil && !holders.Unknown && len(holders.Holders) == 0
+	}
 	if err != nil || holders.Unknown {
 		forceProxy(&opts)
 		return opts, true
@@ -54,7 +74,7 @@ func DiscoveryClientOptionsForControlDevice(controlDevice string) (qmiq.ClientOp
 // holder; recovery still needs IMEI to rematch the configured device.
 func RecoveryClientOptionsForControlDevice(controlDevice string) qmiq.ClientOptions {
 	opts, ok := DiscoveryClientOptionsForControlDevice(controlDevice)
-	if ok {
+	if ok || exclusiveDirectQMI() {
 		return opts
 	}
 	opts = qmiq.DefaultClientOptions()

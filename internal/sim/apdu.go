@@ -34,6 +34,9 @@ func BuildUSIMAuthAPDU(rand16, autn16 []byte, includeLe bool) ([]byte, error) {
 
 // ParseUSIMAuthResponse 解析 USIM AKA 鉴权响应（支持成功/同步失败等分支）。
 func ParseUSIMAuthResponse(deviceID string, resp []byte) (AKAResult, error) {
+	if len(resp) >= 2 && resp[len(resp)-2] == 0x98 && resp[len(resp)-1] == 0x62 {
+		return AKAResult{}, fmt.Errorf("AKA MAC 校验失败: %w", swusim.ErrAuthFailure)
+	}
 	if len(resp) == 2 {
 		if resp[0] == 0x90 && resp[1] == 0x00 {
 			return AKAResult{}, errors.New("APDU AKA 响应缺少数据体: 状态码 9000")
@@ -99,7 +102,7 @@ func ParseUSIMAuthResponse(deviceID string, resp []byte) (AKAResult, error) {
 		return AKAResult{AUTS: auts}, swusim.ErrSyncFailure
 
 	case 0xDD:
-		return AKAResult{}, errors.New("AKA MAC 校验失败")
+		return AKAResult{}, fmt.Errorf("AKA MAC 校验失败: %w", swusim.ErrAuthFailure)
 	default:
 		_, err := parseTLVData(body)
 		if err != nil {

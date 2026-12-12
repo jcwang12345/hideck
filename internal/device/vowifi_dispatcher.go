@@ -6,12 +6,19 @@ import (
 	"time"
 
 	"github.com/iniwex5/vowifi-go/runtimehost/eventhost"
+	"github.com/iniwex5/vowifi-go/runtimehost/messaging"
 	"github.com/yibaiba/hideck/internal/smsnotify"
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
 type poolVoWiFiRuntimeDispatcher struct {
 	pool *Pool
+}
+
+// VoWiFiMessaging shares the inbox, delivery and notification paths between
+// local workers and IMS sessions hosted for remote cards.
+func (p *Pool) VoWiFiMessaging() (messaging.DeliveryStore, eventhost.Dispatcher) {
+	return vowifiDeliveryStore{}, poolVoWiFiRuntimeDispatcher{pool: p}
 }
 
 func reportVoWiFiSMSPersistence(result chan<- error, persistErr error) {

@@ -11,6 +11,7 @@ export type QualityCall = {
   status: string
   suspected: number
   needs_review: number
+  queue?: { state: 'waiting_terminal' | 'paused' | 'scheduled' | 'retry' | 'waiting_review'; reason?: string; next_at?: string }
 }
 export type Segment = { id: number; start_ms: number; end_ms: number; role: string; text: string; zh?: string }
 export type Finding = {
@@ -33,9 +34,15 @@ export type QualityDetail = {
 }
 
 const path = (id: string) => `/call-quality/calls/${encodeURIComponent(id)}`
+export type QualitySchedule = {
+  occupied: number
+  usable: number
+  state: 'running' | 'busy' | 'waiting' | 'idle' | 'unavailable'
+  next_check: string
+}
 export const callQuality = {
   async list(params: Record<string, string | number | undefined>) {
-    return (await api.get<{ calls: QualityCall[]; total: number; transcriber_available: boolean }>('/call-quality/calls', { params })).data
+    return (await api.get<{ calls: QualityCall[]; total: number; transcriber_available: boolean; schedule?: QualitySchedule }>('/call-quality/calls', { params })).data
   },
   async details(id: string) {
     return (await api.get<QualityDetail>(path(id))).data

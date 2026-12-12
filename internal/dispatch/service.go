@@ -47,7 +47,6 @@ type ReserveInput struct {
 	PoolID           string
 	Callee           string
 	EnforceUserLimit bool
-	roundRobinScope  []string
 }
 
 type Reservation struct {
@@ -123,13 +122,13 @@ func (s *Service) ReserveAutomatic(ctx context.Context, userID, callee string, c
 	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates, false)
 }
 
-func (s *Service) ReserveRoundRobin(ctx context.Context, userID, callee string, candidates []Candidate, numberScope ...string) (Reservation, error) {
-	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true, roundRobinScope: numberScope}, candidates, true)
+func (s *Service) ReserveLeastRecentlyUsed(ctx context.Context, userID, callee string, candidates []Candidate) (Reservation, error) {
+	return s.reserve(ctx, ReserveInput{UserID: userID, Callee: callee, EnforceUserLimit: true}, candidates, true)
 }
 
-func (s *Service) NextRoundRobinNumber(ctx context.Context, userID string, candidates []Candidate) (string, error) {
+func (s *Service) NextLeastRecentlyUsedNumber(ctx context.Context, userID string, candidates []Candidate) (string, error) {
 	ranked := s.rankCandidates(ctx, "", candidates, s.now())
-	if err := orderRoundRobin(s.db.WithContext(ctx), userID, ranked); err != nil {
+	if err := orderByLastCall(s.db.WithContext(ctx), userID, ranked); err != nil {
 		return "", err
 	}
 	if len(ranked) == 0 {
@@ -138,7 +137,7 @@ func (s *Service) NextRoundRobinNumber(ctx context.Context, userID string, candi
 	return ranked[0].NumberID, nil
 }
 
-func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []Candidate, roundRobin bool) (Reservation, error) {
+func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []Candidate, leastRecentlyUsed bool) (Reservation, error) {
 	input.UserID = strings.TrimSpace(input.UserID)
 	input.Callee = strings.TrimSpace(input.Callee)
 	if input.UserID == "" || input.Callee == "" {
@@ -166,8 +165,8 @@ func (s *Service) reserve(ctx context.Context, input ReserveInput, candidates []
 				return markRequestFailed(tx, &request, "user_busy", allocationErr.Error(), now)
 			}
 		}
-		if roundRobin {
-			if err := orderRoundRobin(tx, input.UserID, ranked, input.roundRobinScope...); err != nil {
+		if leastRecentlyUsed {
+			if err := orderByLastCall(tx, input.UserID, ranked); err != nil {
 				return err
 			}
 		}
@@ -314,18 +313,36 @@ func (s *Service) rankCandidates(ctx context.Context, poolID string, candidates 
 	return ranked
 }
 
-func orderRoundRobin(db *gorm.DB, userID string, candidates []Candidate, numberScope ...string) error {
+func orderByLastCall(db *gorm.DB, userID string, candidates []Candidate) error {
 	if len(candidates) < 2 {
 		return nil
 	}
-	var last CallRequest
-	// Advance from the last allocated line that actually bound an outbound call.
-	history := db.Select("selected_number_id").Where("user_id = ? AND call_id <> '' AND selected_number_id <> ''", userID)
-	if len(numberScope) > 0 {
-		history = history.Where("selected_number_id IN ?", numberScope)
+	numbers := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		numbers = append(numbers, candidate.NumberID)
 	}
-	if err := history.Order("created_at DESC, id DESC").Limit(1).Find(&last).Error; err != nil {
+
+	// A recorded outcome has the call's end time. A bound request also counts
+	// if the outcome is still being recorded or is absent from older data.
+	var history []struct {
+		NumberID string
+		LastCall float64
+	}
+	err := db.Raw(`
+		SELECT number_id, COALESCE(MAX(julianday(call_time)), 0) AS last_call
+		FROM (
+			SELECT number_id, observed_at AS call_time
+			FROM call_outcomes WHERE user_id = ? AND number_id IN ?
+			UNION ALL
+			SELECT selected_number_id AS number_id, created_at AS call_time
+			FROM call_requests WHERE user_id = ? AND selected_number_id IN ? AND call_id <> ''
+		) GROUP BY number_id`, userID, numbers, userID, numbers).Scan(&history).Error
+	if err != nil {
 		return err
+	}
+	lastCall := make(map[string]float64, len(history))
+	for _, row := range history {
+		lastCall[row.NumberID] = row.LastCall
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
@@ -333,9 +350,9 @@ func orderRoundRobin(db *gorm.DB, userID string, candidates []Candidate, numberS
 		if aReady != bReady {
 			return aReady
 		}
-		aAfter, bAfter := a.NumberID > last.SelectedNumberID, b.NumberID > last.SelectedNumberID
-		if aAfter != bAfter {
-			return aAfter
+		aLast, bLast := lastCall[a.NumberID], lastCall[b.NumberID]
+		if aLast != bLast {
+			return aLast < bLast
 		}
 		return a.NumberID < b.NumberID
 	})

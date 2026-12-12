@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,12 +21,31 @@ import (
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
-func runNetworkTerminal(agent *terminal.Agent, cfg *config.Config, pool *device.Pool, voice *voicehost.Gateway, proxyMgr *server.Manager, configPath string) {
+func parseTerminalSIMDevices(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	var ids []string
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(value, ",") {
+		id := strings.TrimSpace(part)
+		if id == "" || id == "." || id == ".." || (id == "*" && value != "*") || len(id) > 200 || strings.ContainsAny(id, "/\\\x00\r\n") {
+			return nil, errors.New("expected a list of valid local device IDs")
+		}
+		if _, exists := seen[id]; !exists {
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func runNetworkTerminal(agent *terminal.Agent, cfg *config.Config, pool *device.Pool, voice *voicehost.Gateway, proxyMgr *server.Manager, configPath string, remoteSIMDeviceIDs []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	defer qmi.StopStartedProxy()
 	logger.Info("插卡终端已启动，正在连接中心平台")
-	handler := api.NewTerminalDeviceHandler(cfg, pool, voice, proxyMgr, configPath)
+	handler := api.NewTerminalDeviceHandler(cfg, pool, voice, proxyMgr, configPath, remoteSIMDeviceIDs...)
 	gateway := &volte.Mux{IMS: voice, Native: pool.NativeVoLTEController(), IsNative: pool.IsNativeVoLTE,
 		Modem: pool.ModemVoiceController(), IsModem: pool.IsModemVoice, VoiceUsesProxy: pool.VoiceUsesProxy}
 	whisper := callquality.Whisper{

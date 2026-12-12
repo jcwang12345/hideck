@@ -119,7 +119,7 @@ func (p *Pool) SendRoutedSMSForIdentity(
 		return routedSMSSendResult{}, errors.New("sms route: worker is nil")
 	}
 	deviceID := worker.ID
-	destination := normalizeRoutedSMSDestination(phone, phoneNumberRegionForWorker(worker))
+	destination := NormalizeRoutedSMSDestination(phone, phoneNumberRegionForWorker(worker))
 	explicitSelector := selector != (SMSIdentity{})
 	selector = normalizeSMSIdentity(selector)
 	checkOwner := p.smsSendOwnerCheck(worker, selector)
@@ -191,11 +191,11 @@ func (p *Pool) SendRoutedSMSForIdentity(
 	return result, err
 }
 
-// normalizeRoutedSMSDestination interprets a national number in the home
+// NormalizeRoutedSMSDestination interprets a national number in the home
 // region of the selected SIM before both the VoWiFi and circuit-switched
 // send paths see it. Explicit international numbers, short codes, and SIP
 // destinations keep their existing meaning.
-func normalizeRoutedSMSDestination(raw, region string) string {
+func NormalizeRoutedSMSDestination(raw, region string) string {
 	destination := strings.TrimSpace(raw)
 	if destination == "" || strings.HasPrefix(strings.ToLower(destination), "sip:") {
 		return destination

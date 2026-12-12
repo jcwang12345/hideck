@@ -35,7 +35,7 @@ func (s *Server) currentDeviceNumber(ctx context.Context, index db.SIMPhoneNumbe
 		return ""
 	}
 	if _, _, remote := terminal.ParseDeviceKey(card.LastDeviceID); remote {
-		d, ok := s.terminalDeviceResource(ctx, card.LastDeviceID)
+		d, ok := s.routingDevice(ctx, card.LastDeviceID)
 		if !ok || !d.Online || d.Switching || !sameICCID(d.ICCID, profile.ICCID) {
 			return ""
 		}
@@ -93,6 +93,7 @@ func (s *Server) catalogNumberProfiles(ctx context.Context, service *resourcecat
 		for _, profile := range card.Profiles {
 			number := learnedProfileNumber(index, profile.ICCID, profile.IMSI)
 			if d, ok := remoteDevices[card.LastDeviceID]; ok && d.Online && !d.Switching {
+				d = s.projectCloudSIMVoice(d)
 				if learned := d.ProfileNumbers[db.CanonicalICCID(profile.ICCID)]; resourcecatalog.ValidE164(learned) {
 					number = learned
 				}

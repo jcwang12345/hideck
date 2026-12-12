@@ -179,7 +179,7 @@ func (p *Pool) isWorkerRebuilding(deviceID string) bool {
 }
 
 func (p *Pool) currentCardPolicyAllowsVoWiFi(w *Worker, statusICCID, reason string, class LebaraUKClass) bool {
-	if p == nil || w == nil {
+	if p == nil || w == nil || p.IsTerminalSIMReserved(w.ID) {
 		return false
 	}
 	deviceID := strings.TrimSpace(w.ID)
@@ -252,7 +252,7 @@ func (p *Pool) scheduleDesiredVoWiFiRecover(deviceID, reason string, now time.Ti
 		return false
 	}
 	deviceID = strings.TrimSpace(deviceID)
-	if deviceID == "" {
+	if deviceID == "" || p.IsTerminalSIMReserved(deviceID) {
 		return false
 	}
 	if reason = strings.TrimSpace(reason); reason == "" {

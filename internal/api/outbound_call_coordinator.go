@@ -110,7 +110,7 @@ func (s *Server) reserveDirectOutbound(ctx context.Context, actorID, deviceID, i
 	current := sameICCID(route.ICCID, resource.Profile.ICCID)
 	status := strings.ToLower(strings.TrimSpace(resource.Number.Status))
 	enabled := status != "disabled" && status != "suspended"
-	if !current && resource.Card.Type != resourcecatalog.CardContainerTypeEUICC {
+	if !current && (resource.Card.Type != resourcecatalog.CardContainerTypeEUICC || s.IsCloudSIMVoiceDevice(deviceID)) {
 		enabled = false
 	}
 	poolID, priority := dispatch.DirectPoolPrefix+resource.Number.ID, 0
@@ -296,6 +296,7 @@ func respondManagedOutboundError(c businessContext, err error) {
 	case "dispatch_unavailable":
 		status = http.StatusServiceUnavailable
 	}
+	noteOutboundAttemptFailure(c, code)
 	c.JSON(status, map[string]any{"status": "error", "code": code, "message": err.Error()})
 }
 
@@ -324,7 +325,13 @@ func (s *Server) RunManagedSimulatedCall(ctx context.Context, request notify.Man
 	req := voicehost.SimulateCallRequest{Callee: destination, HoldSeconds: request.HoldSeconds, OnConnected: request.OnConnected}
 	var result *voicehost.SimulateCallResult
 	var callErr error
-	if s.NetworkTerminalDevice(request.DeviceID) {
+	if s.IsCloudSIMVoiceDevice(request.DeviceID) {
+		dial := voicehost.BeginCallRequest{DeviceID: request.DeviceID, Callee: req.Callee,
+			ExpectedICCID: managed.Resource.Profile.ICCID, ExpectedSourceNumber: managed.Resource.Number.E164}
+		if callErr = s.AuthorizeCloudSIMVoiceDial(ctx, dial); callErr == nil {
+			result, callErr = s.voiceGW.SimulateCall(ctx, request.DeviceID, req)
+		}
+	} else if s.NetworkTerminalDevice(request.DeviceID) {
 		result, callErr = s.terminalTimedCall(ctx, request.DeviceID, managed.Resource.Profile.ICCID, req)
 	} else {
 		result, callErr = s.simulateCall(ctx, request.DeviceID, req)

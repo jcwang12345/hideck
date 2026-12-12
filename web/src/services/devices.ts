@@ -130,6 +130,7 @@ export const devicesService = {
       return {
         devices: (res.data?.devices || []) as DeviceListVM[],
         deviceLimit: (typeof res.data?.device_limit === 'number' ? res.data.device_limit : 0) as number,
+        snapshotStale: res.headers?.['x-device-inventory-stale'] === 'true',
       }
     })
   },

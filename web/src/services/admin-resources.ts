@@ -102,10 +102,10 @@ export const adminResourcesService = {
   async activateCardProfile(cardId: string, profileId: string) {
     await api.post(`/cards/${encodeURIComponent(cardId)}/profiles/${encodeURIComponent(profileId)}/actions/activate`, {})
   },
-  async createUser(input: { username: string; nickname?: string; password: string; role: 'admin' | 'member'; enterprise_id?: string; enterprise_role?: string }) {
+  async createUser(input: { username: string; nickname?: string; password: string; role: 'admin' | 'member'; enterprise_id?: string; enterprise_role?: string; department_id?: string }) {
     return (await api.post<{ user: ManagedUserResource }>('/admin/users', input)).data.user
   },
-  async updateUser(id: string, input: { username: string; nickname?: string; role: 'admin' | 'member'; disabled: boolean; enterprise_id?: string; enterprise_role?: string }) {
+  async updateUser(id: string, input: { username: string; nickname?: string; role: 'admin' | 'member'; disabled: boolean; enterprise_id?: string; enterprise_role?: string; department_id?: string }) {
     return (await api.patch<{ user: ManagedUserResource }>(`/admin/users/${encodeURIComponent(id)}`, input)).data.user
   },
   async deleteUser(id: string) {

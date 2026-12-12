@@ -193,8 +193,13 @@ func TestEnterpriseBillingTaskPermissionsAndThirdPartyImports(t *testing.T) {
 	now := time.Now().UTC()
 	started := time.Date(2026, time.December, 1, 2, 3, 4, 0, time.UTC)
 	for _, user := range []identity.User{member, foreign} {
+		peer := "+12025550126"
+		if user.ID == foreign.ID {
+			peer = "+12025550127"
+		}
 		if err := test.db.Create(&billing.CallCharge{RequestID: user.ID, UserID: user.ID, Username: user.Username, Month: "2026-12",
-			StartedAt: &started, EndedAt: &now, ChargeCents: 75, ConnectedSeconds: 31, BilledSeconds: 60, Peer: "+12025550126"}).Error; err != nil {
+			StartedAt: &started, EndedAt: &now, ChargeCents: 75, ConnectedSeconds: 31, BilledSeconds: 60,
+			SourceNumber: "+12025550124", Peer: peer}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -206,8 +211,8 @@ func TestEnterpriseBillingTaskPermissionsAndThirdPartyImports(t *testing.T) {
 		t.Fatal(invoices.Body.String())
 	}
 	details := require("one-admin", http.MethodGet, "/api/enterprise/billing?month=2026-12&include_call_times=1", 200)
-	if !strings.Contains(details.Body.String(), `"call_times":[{"started_at":"2026-12-01T02:03:04Z","connected_seconds":31}]`) ||
-		strings.Contains(details.Body.String(), foreign.Username) || strings.Contains(details.Body.String(), "+12025550126") {
+	if !strings.Contains(details.Body.String(), `"call_times":[{"started_at":"2026-12-01T02:03:04Z","connected_seconds":31,"source_number":"+12025550124","peer":"+12025550126"}]`) ||
+		strings.Contains(details.Body.String(), foreign.Username) || strings.Contains(details.Body.String(), "+12025550127") {
 		t.Fatal(details.Body.String())
 	}
 	page = require("one-admin", http.MethodGet, "/api/enterprise/billing?month=2026-12&user_id="+foreign.ID, 200)

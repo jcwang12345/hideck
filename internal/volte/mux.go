@@ -117,7 +117,11 @@ func (m *Mux) SubscribeIncomingCalls(handler func(voicehost.IncomingCall)) func(
 	}
 	var unsubs []func()
 	if m != nil && m.Remote != nil {
-		unsubs = append(unsubs, m.Remote.SubscribeIncomingCalls(guarded))
+		unsubs = append(unsubs, m.Remote.SubscribeIncomingCalls(func(call voicehost.IncomingCall) {
+			if m.IsRemote == nil || m.IsRemote(call.DeviceID) {
+				guarded(call)
+			}
+		}))
 	}
 	if m != nil && m.Modem != nil {
 		unsubs = append(unsubs, m.Modem.SubscribeIncomingCalls(guarded))
@@ -140,7 +144,11 @@ func (m *Mux) SubscribeIncomingCalls(handler func(voicehost.IncomingCall)) func(
 func (m *Mux) SubscribeCallEvents(handler func(voicehost.CallEvent)) func() {
 	var unsubs []func()
 	if m != nil && m.Remote != nil {
-		unsubs = append(unsubs, m.Remote.SubscribeCallEvents(handler))
+		unsubs = append(unsubs, m.Remote.SubscribeCallEvents(func(event voicehost.CallEvent) {
+			if m.IsRemote == nil || m.IsRemote(event.DeviceID) {
+				handler(event)
+			}
+		}))
 	}
 	if m != nil && m.Modem != nil {
 		unsubs = append(unsubs, m.Modem.SubscribeCallEvents(handler))

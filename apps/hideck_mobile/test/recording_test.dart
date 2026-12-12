@@ -14,6 +14,49 @@ import 'package:http/testing.dart';
 const _fileName = 'call_wwan3_sample.mp3';
 
 void main() {
+  testWidgets('每条通话记录显示手机时区的完整日期和时间', (tester) async {
+    const startedAt = '2026-12-10T16:05:00Z';
+    final dateTime = DateTime.parse(
+      startedAt,
+    ).toLocal().toIso8601String().substring(0, 16).replaceFirst('T', ' ');
+    final api = HideckApi(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'records': [
+              {
+                'call_id': 'outbound',
+                'direction': 'outbound',
+                'status': 'completed',
+                'started_at': startedAt,
+              },
+              {
+                'call_id': 'missed',
+                'direction': 'inbound',
+                'status': 'missed',
+                'started_at': startedAt,
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+    addTearDown(api.dispose);
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CallHistoryTab(api: api, onNumber: (_) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(dateTime), findsNWidgets(2));
+  });
+
   testWidgets('通话记录区分主叫忙线、被叫未接和已接通后的中断', (tester) async {
     final api = HideckApi(
       client: MockClient(
@@ -314,8 +357,18 @@ void main() {
       find.text('昨天 · ${yesterday.month}月${yesterday.day}日'),
       findsOneWidget,
     );
-    expect(find.text('10:24'), findsOneWidget);
-    expect(find.text('18:06'), findsOneWidget);
+    expect(
+      find.text(
+        today.toIso8601String().substring(0, 16).replaceFirst('T', ' '),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        yesterday.toIso8601String().substring(0, 16).replaceFirst('T', ' '),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('呼出 · 已挂断 · 00:38', findRichText: true), findsOneWidget);
     expect(find.text('未接来电', findRichText: true), findsOneWidget);
     expect(find.textContaining('00:17', findRichText: true), findsNothing);

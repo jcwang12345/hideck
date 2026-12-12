@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -57,6 +59,106 @@ func TestClientProxyOpenRunsBeforeInitialSync(t *testing.T) {
 	}
 	if err := <-errCh; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProxyOpenBudgetWaitsForSlot(t *testing.T) {
+	for range cap(proxyOpenSlots) {
+		proxyOpenSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(proxyOpenSlots) {
+			<-proxyOpenSlots
+		}
+	}()
+	restore := replaceProxyTransportForTest(t, func(context.Context, ClientOptions) (qmiTransport, error) {
+		t.Fatal("proxy dial bypassed the handshake limit")
+		return nil, nil
+	})
+	defer restore()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err := NewClientWithOptions(ctx, "/dev/cdc-wdm-test", ClientOptions{UseProxy: true})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued proxy open error = %v, want a deadline error", err)
+	}
+}
+
+func TestExclusiveRawClientReleasesControlOnClose(t *testing.T) {
+	restore := replaceRawTransportForTest(t, func(string) (qmiTransport, error) {
+		client, peer := net.Pipe()
+		t.Cleanup(func() { _ = peer.Close() })
+		return client, nil
+	})
+	defer restore()
+	opts := ClientOptions{ExclusiveRaw: true, DisableOpenHandshake: true}
+	path := "/dev/test-cdc-wdm-exclusive"
+	client, err := NewClientWithOptions(t.Context(), path, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := NewClientWithOptions(t.Context(), path, opts); err == nil {
+		_ = other.Close()
+		t.Fatal("opened a competing direct QMI client")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := NewClientWithOptions(t.Context(), path, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = again.Close()
+}
+
+func TestExclusiveRawControlCanReopenReenumeratedNode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cdc-wdm0")
+	first, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	releaseFirst, err := acquireRawControl(path, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseFirst()
+	if release, err := acquireRawControl(path, first); err == nil {
+		release()
+		t.Fatal("allowed duplicate ownership of the old node")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	releaseNext, err := acquireRawControl(path, next)
+	if err != nil {
+		t.Fatalf("removed node blocked its replacement: %v", err)
+	}
+	defer releaseNext()
+	releaseFirst()
+	if release, err := acquireRawControl(path, next); err == nil {
+		release()
+		t.Fatal("releasing the old node freed the replacement's lease")
+	}
+}
+
+func TestExclusiveRawClientClosesOnReadFailure(t *testing.T) {
+	conn, peer := net.Pipe()
+	c := newClientWithLease("test", normalizeClientOptions(ClientOptions{}), conn, func() {})
+	defer c.Close()
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-c.closeCh:
+	case <-time.After(time.Second):
+		t.Fatal("fatal read left the raw QMI client open")
 	}
 }
 
@@ -197,7 +299,6 @@ func TestAllocateClientIDWithContextUnknownServiceCacheFallsThrough(t *testing.T
 		t.Fatal(err)
 	}
 }
-
 
 func TestClientFallsBackToRawWhenProxyTransportOpenFails(t *testing.T) {
 	const devicePath = "/dev/cdc-wdm-fallback0"

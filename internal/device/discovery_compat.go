@@ -376,11 +376,15 @@ func ProbeIMEIViaQMIWithOptionsContext(
 	}
 	defer client.Close()
 
-	dms, err := qmi.NewDMSService(client)
+	dms, err := qmi.NewDMSServiceWithContext(ctx, client)
 	if err != nil {
 		return "", fmt.Errorf("初始化 DMS service 失败: %w", err)
 	}
-	defer dms.Close()
+	defer func() {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+		defer cancel()
+		_ = client.ReleaseClientIDWithContext(release, qmi.ServiceDMS, dms.ClientID())
+	}()
 
 	info, err := dms.GetDeviceSerialNumbers(ctx)
 	if err != nil {

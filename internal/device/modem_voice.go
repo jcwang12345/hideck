@@ -93,6 +93,9 @@ func (p *Pool) stopNativeVoLTEForModemVoice(id string) error {
 // This constructor is the infrastructure boundary. Optional tools and bundles
 // are accessed only after the user explicitly selects modem_voice.
 func (p *Pool) prepareModemVoice(ctx context.Context, id string) (*host.Resources, error) {
+	if p.IsTerminalSIMReserved(id) {
+		return nil, ErrTerminalSIMReserved
+	}
 	w := p.GetWorker(id)
 	if err := w.CheckPhoneModeSupported(PhoneModeModemVoice); err != nil {
 		return nil, err

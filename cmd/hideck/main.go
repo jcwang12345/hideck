@@ -50,7 +50,7 @@ func main() {
 	var backendOnly, terminalCenterOnly bool
 	var checkMP3Encoder bool
 	var terminalRegistry, terminalID, terminalCenter, terminalTokenFile string
-	var terminalCenterCA string
+	var terminalCenterCA, terminalCenterDNS, terminalSIMDevices, cloudSIMLinesPath string
 	flag.StringVar(&configPath, "c", "config/config.yaml", "config file path")
 	flag.BoolVar(&backendOnly, "backend-only", false, "run as backend-only (disable embedded web UI)")
 	flag.BoolVar(&checkMP3Encoder, "check-mp3-encoder", false, "verify the native MP3 recording encoder and exit")
@@ -60,9 +60,15 @@ func main() {
 	flag.StringVar(&terminalCenter, "terminal-center", "", "HTTPS origin of the central server")
 	flag.StringVar(&terminalTokenFile, "terminal-token-file", "", "file containing this terminal's access token")
 	flag.StringVar(&terminalCenterCA, "terminal-center-ca-file", "", "PEM CA certificate for private terminal center HTTPS")
+	flag.StringVar(&terminalCenterDNS, "terminal-center-dns", "", "optional terminal-only DNS server at IP:port")
+	flag.StringVar(&terminalSIMDevices, "terminal-sim-devices", "", "local device IDs permitted to serve remote SIM authentication, or * for a dedicated card-only terminal")
+	flag.StringVar(&cloudSIMLinesPath, "cloud-sim-lines", "", "JSON file enabling cloud VoWiFi for enrolled terminals and supplying known SIM carrier settings")
 	flag.Parse()
 	if terminalCenterOnly && terminalRegistry == "" {
 		log.Fatal("-terminal-center-only requires -terminal-registry")
+	}
+	if cloudSIMLinesPath != "" && terminalRegistry == "" {
+		log.Fatal("-cloud-sim-lines requires -terminal-registry")
 	}
 	if checkMP3Encoder {
 		if err := audiotranscode.New().CheckMP3Encoder(); err != nil {
@@ -74,11 +80,18 @@ func main() {
 
 	var terminalHub *terminal.Hub
 	var terminalAgent *terminal.Agent
-	if terminalID != "" || terminalCenter != "" || terminalTokenFile != "" || terminalCenterCA != "" {
+	var cloudSIM *cloudSIMRuntime
+	var remoteSIMDeviceIDs []string
+	if terminalID != "" || terminalCenter != "" || terminalTokenFile != "" || terminalCenterCA != "" || terminalCenterDNS != "" || terminalSIMDevices != "" {
 		if terminalRegistry != "" || terminalID == "" || terminalCenter == "" || terminalTokenFile == "" {
 			log.Fatal("terminal agent requires -terminal-id, -terminal-center and -terminal-token-file")
 		}
-		agent, err := terminal.NewAgentWithCA(terminalID, terminalCenter, terminalTokenFile, terminalCenterCA)
+		var err error
+		remoteSIMDeviceIDs, err = parseTerminalSIMDevices(terminalSIMDevices)
+		if err != nil {
+			log.Fatalf("invalid -terminal-sim-devices: %v", err)
+		}
+		agent, err := terminal.NewAgentWithCenterDNS(terminalID, terminalCenter, terminalTokenFile, terminalCenterCA, terminalCenterDNS)
 		if err != nil {
 			log.Fatalf("初始化插卡终端失败: %v", err)
 		}
@@ -89,6 +102,12 @@ func main() {
 			log.Fatalf("读取插卡终端注册表失败: %v", err)
 		}
 		terminalHub = hub
+		if cloudSIMLinesPath != "" {
+			cloudSIM, err = loadCloudSIMRuntime(cloudSIMLinesPath, hub)
+			if err != nil {
+				log.Fatalf("加载云端 SIM 线路失败: %v", err)
+			}
+		}
 	}
 
 	// 1. 加载配置
@@ -187,6 +206,11 @@ func main() {
 
 	dynamicInterfaceMapper := openwrt.NewMapper(cfg.System.OpenWRTDynamicInterfaces)
 	pool := device.NewPoolWithDynamicInterfaceMapper(cfg, dynamicInterfaceMapper)
+	if len(remoteSIMDeviceIDs) > 0 {
+		if err := pool.ReserveTerminalSIMDevices(remoteSIMDeviceIDs); err != nil {
+			log.Fatalf("配置云端 SIM 专用槽位失败: %v", err)
+		}
+	}
 	mbnService := mbn.New(mbn.Options{Context: pool.Context(), Store: mbn.NewDatabaseStore(db.DB), Files: mbn.DiskFiles{Directory: "data/mbn"}, Gateway: device.MBNGateway{Pool: pool, Probe: func(ctx context.Context, iface, target string) error {
 		return netprobe.New(netprobe.Config{Interface: iface, Timeout: 15 * time.Second}).Check(ctx, target)
 	}}})
@@ -250,7 +274,7 @@ func main() {
 		_ = pool.StartAll()
 	}
 	if terminalAgent != nil {
-		runNetworkTerminal(terminalAgent, cfg, pool, voiceGW, proxyMgr, configPath)
+		runNetworkTerminal(terminalAgent, cfg, pool, voiceGW, proxyMgr, configPath, remoteSIMDeviceIDs)
 		return
 	}
 
@@ -290,13 +314,24 @@ func main() {
 	}
 	apiServer := api.New(cfg, pool, staticFS, proxyMgr, voiceGW, notifyMgr, configPath, terminalHub)
 	apiServer.SetTerminalCenterOnly(terminalCenterOnly)
+	if cloudSIM != nil {
+		cloudSIM.pool = pool
+		apiServer.SetCloudSIMVoiceState(cloudSIM.state)
+		apiServer.SetCloudSIMVoiceInventory(cloudSIM.voiceInventory)
+		apiServer.SetCloudSIMSMSSender(cloudSIM.sendSMS)
+	}
 	marketingSMSCtx, stopMarketingSMS := context.WithCancel(context.Background())
 	defer stopMarketingSMS()
 	go apiServer.RunMarketingSMS(marketingSMSCtx)
 	phoneGateway := &volte.Mux{
-		BeforeDial:     pool.AuthorizeOutboundCall,
+		BeforeDial: func(ctx context.Context, deviceID, number string) error {
+			if apiServer.IsCloudSIMVoiceDevice(deviceID) {
+				return nil
+			}
+			return pool.AuthorizeOutboundCall(ctx, deviceID, number)
+		},
 		VoiceUsesProxy: apiServer.VoiceUsesProxy,
-		IMS:            voiceGW,
+		IMS:            cloudSIMVoiceGateway{Gateway: voiceGW, server: apiServer},
 		Native:         pool.NativeVoLTEController(),
 		IsNative:       pool.IsNativeVoLTE,
 		Modem:          pool.ModemVoiceController(),
@@ -307,7 +342,9 @@ func main() {
 		defer stopStream()
 		go apiServer.RunNetworkTerminalSMS(streamCtx)
 		phoneGateway.Remote = terminalvoice.New(streamCtx, terminalHub, apiServer.AuthorizeNetworkTerminalCall)
-		phoneGateway.IsRemote = apiServer.NetworkTerminalDevice
+		phoneGateway.IsRemote = func(deviceID string) bool {
+			return apiServer.NetworkTerminalDevice(deviceID) && !apiServer.IsCloudSIMVoiceDevice(deviceID)
+		}
 		if address := os.Getenv("SKY_CARD_TERMINAL_MEDIA_LISTEN"); address != "" {
 			addr, err := terminalHub.ListenMedia(address, os.Getenv("SKY_CARD_TERMINAL_MEDIA_PUBLIC_PORT"),
 				os.Getenv("SKY_CARD_TERMINAL_MEDIA_TLS_CERT"), os.Getenv("SKY_CARD_TERMINAL_MEDIA_TLS_KEY"))
@@ -336,8 +373,9 @@ func main() {
 		NewRealtimeCodec: func(codec, fmtp string) (phone.RealtimeCodec, error) {
 			return audioTranscoder.NewRealtimeCodec(codec, fmtp)
 		},
-		ResolveICCID:   apiServer.ResolveVoiceICCID,
-		SharedIncoming: apiServer.SharedIncomingEnabled,
+		ResolveICCID:       apiServer.ResolveVoiceICCID,
+		ResolvePhoneRegion: apiServer.ResolveVoicePhoneRegion,
+		SharedIncoming:     apiServer.SharedIncomingEnabled,
 		// T-Mobile 310240 accepted AMR-WB in testing but delivered only
 		// comfort-noise frames to the caller. G.711 restored both directions.
 		PreferG711Inbound: func(deviceID string) bool {
@@ -369,8 +407,8 @@ func main() {
 		notifyMgr.StartCommandReceivers()
 	}
 	apiServer.SetVoiceRecordingDirectory(voiceRecordingDirectory)
-	api.StartLocalCallQuality(apiServer, voiceRecordingDirectory, qualityWhisper)
 	apiServer.SetPhoneService(phoneService)
+	api.StartLocalCallQuality(apiServer, voiceRecordingDirectory, qualityWhisper)
 	apiServer.StartScheduledProfileSwitches()
 	go apiServer.RunNumberLocationSync()
 	api.StartAIVoice(apiServer, voiceRecordingDirectory)
@@ -400,6 +438,15 @@ func main() {
 			apiErrCh <- err
 		}
 	}()
+	cloudSIMCtx, stopCloudSIM := context.WithCancel(context.Background())
+	defer stopCloudSIM()
+	cloudSIMDone := make(chan struct{})
+	go func() {
+		defer close(cloudSIMDone)
+		if cloudSIM != nil {
+			cloudSIM.run(cloudSIMCtx, voiceGW)
+		}
+	}()
 
 	logger.Info("所有服务已启动")
 
@@ -423,6 +470,11 @@ func main() {
 
 	done := make(chan struct{})
 	go func() {
+		stopCloudSIM()
+		select {
+		case <-cloudSIMDone:
+		case <-shutdownCtx.Done():
+		}
 		if err := apiServer.Shutdown(shutdownCtx); err != nil {
 			logger.Error("关闭 API 服务器时出错", "err", err)
 		}

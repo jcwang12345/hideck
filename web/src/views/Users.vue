@@ -18,6 +18,7 @@ import { useAuthStore } from '../stores/auth'
 import type { ManagedUserResource } from '../types/admin-resources'
 import { passwordError, usernameError } from '../utils/resourceManagement'
 import { displayDate } from '../utils/resourcePresentation'
+import { departmentOptions } from '../utils/enterpriseDepartments'
 import { t } from '../i18n'
 
 const auth = useAuthStore()
@@ -30,7 +31,10 @@ const pendingUserID = ref('')
 const formError = ref('')
 const enterprises = useResourceCollection(enterpriseService.list)
 const enterpriseNames = computed(() => new Map(enterprises.items.value.map(row => [row.id, row.name])))
-const draft = reactive({ username: '', nickname: '', password: '', role: 'member' as 'admin' | 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' as 'employee' | 'admin' })
+const draft = reactive({ username: '', nickname: '', password: '', role: 'member' as 'admin' | 'member', disabled: false, enterpriseID: '', departmentID: '', enterpriseRole: 'employee' as 'employee' | 'admin' })
+const departmentsByEnterprise = computed(() => new Map(enterprises.items.value.map(row => [row.id, departmentOptions(row.departments)])))
+const selectedDepartments = computed(() => departmentsByEnterprise.value.get(draft.enterpriseID) ?? [])
+const departmentLabels = computed(() => new Map([...departmentsByEnterprise.value.values()].flat().map(row => [row.id, row.label])))
 const planUser = ref<ManagedUserResource | null>(null)
 const planOpen = ref(false)
 
@@ -93,7 +97,7 @@ function displayName(user: ManagedUserResource | undefined) {
 
 function openCreate() {
   selectedUserID.value = ''
-  Object.assign(draft, { username: '', nickname: '', password: '', role: 'member', disabled: false, enterpriseID: '', enterpriseRole: 'employee' })
+  Object.assign(draft, { username: '', nickname: '', password: '', role: 'member', disabled: false, enterpriseID: '', departmentID: '', enterpriseRole: 'employee' })
   formError.value = ''
   drawerOpen.value = true
 }
@@ -107,6 +111,7 @@ function openEdit(user: ManagedUserResource | undefined) {
     password: '',
     role: user.role === 'admin' ? 'admin' : 'member',
     enterpriseID: user.enterprise_id || '',
+    departmentID: user.department_id || '',
     enterpriseRole: user.enterprise_role || 'employee',
     disabled: user.disabled === true
   })
@@ -150,8 +155,12 @@ async function saveUser() {
   busy.value = true
   formError.value = ''
   try {
-    const enterprise = draft.role === 'member' ? draft.enterpriseID : ''
-    const membership = { enterprise_id: enterprise, enterprise_role: enterprise ? draft.enterpriseRole : '' }
+    const enterprise = draft.role === 'member' ? draft.enterpriseID || '' : ''
+    const membership = {
+      enterprise_id: enterprise,
+      enterprise_role: enterprise ? draft.enterpriseRole : '',
+      department_id: enterprise ? draft.departmentID || '' : ''
+    }
     if (existing) {
       await adminResourcesService.updateUser(existing.id, {
         username: draft.username.trim(), nickname: draft.nickname.trim(), role: draft.role, disabled: draft.disabled, ...membership
@@ -278,6 +287,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
           <col class="col-role" />
           <col class="col-status" />
           <col class="col-plan" />
+          <col class="col-incoming" />
           <col class="col-login" />
           <col v-if="auth.isAdmin" class="col-actions" />
         </colgroup>
@@ -287,6 +297,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
             <th scope="col">角色</th>
             <th scope="col">状态</th>
             <th scope="col">套餐</th>
+            <th scope="col">接听号码</th>
             <th scope="col">最近登录</th>
             <th v-if="auth.isAdmin" scope="col" class="actions-heading">操作</th>
           </tr>
@@ -301,6 +312,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
             <td class="user-role" role="cell">
               {{ roleLabel(user) }}
               <small v-if="user.enterprise_id" class="enterprise-name">{{ enterpriseNames.get(user.enterprise_id) || user.enterprise_id }}</small>
+              <small v-if="user.department_id" class="enterprise-name">{{ departmentLabels.get(user.department_id) }}</small>
             </td>
             <td class="user-status" role="cell">
               <span class="account-status" :class="{ 'is-disabled': user.disabled }">{{ user.disabled ? '已停用' : '可登录' }}</span>
@@ -311,6 +323,18 @@ function deleteUser(user: ManagedUserResource | undefined) {
                 <small>{{ user.plan.pending ? `${user.plan.starts_on} 生效` : `已绑定 ${user.plan.number_count} 个号码` }}</small>
               </template>
               <span v-else>{{ user.role === 'admin' ? '—' : '未开通' }}</span>
+            </td>
+            <td class="user-incoming" role="cell" data-label="接听号码">
+              <ul
+                v-if="user.plan?.incoming_numbers?.length"
+                class="incoming-numbers"
+                :class="{ 'has-scroll': user.plan.incoming_numbers.length > 4 }"
+                :tabindex="user.plan.incoming_numbers.length > 4 ? 0 : undefined"
+                :aria-label="`${displayName(user)}的接听号码`"
+              >
+                <li v-for="number in user.plan.incoming_numbers" :key="number">{{ number }}</li>
+              </ul>
+              <span v-else>—</span>
             </td>
             <td class="user-login" role="cell" data-label="最近登录">
               <time v-if="user.last_login_at" :datetime="user.last_login_at">{{ displayDate(user.last_login_at) }}</time>
@@ -371,8 +395,13 @@ function deleteUser(user: ManagedUserResource | undefined) {
         </el-radio-group>
       </el-form-item>
       <el-form-item v-if="draft.role === 'member'" label="所属企业">
-        <el-select v-model="draft.enterpriseID" placeholder="不归属企业" clearable :loading="enterprises.loading.value">
+        <el-select v-model="draft.enterpriseID" placeholder="不归属企业" clearable :loading="enterprises.loading.value" @change="draft.departmentID = ''">
           <el-option v-for="enterprise in enterprises.items.value" :key="enterprise.id" :label="enterprise.name" :value="enterprise.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="draft.role === 'member' && draft.enterpriseID" label="所属部门">
+        <el-select v-model="draft.departmentID" aria-label="所属部门" :placeholder="selectedDepartments.length ? '未分配部门' : '该企业暂无部门'" clearable filterable :disabled="!selectedDepartments.length">
+          <el-option v-for="department in selectedDepartments" :key="department.id" :label="department.label" :value="department.id" />
         </el-select>
       </el-form-item>
       <el-form-item v-if="draft.role === 'member' && draft.enterpriseID" label="企业角色">
@@ -412,11 +441,12 @@ function deleteUser(user: ManagedUserResource | undefined) {
 .user-filters { display: grid; grid-template-columns: minmax(190px, 270px) repeat(2, minmax(104px, 122px)); align-items: center; gap: 8px; }
 .users-count { white-space: nowrap; color: var(--ui-text-muted); font-size: 13px; }
 .users-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: 13px; }
-.col-account { width: 23%; }
-.col-role { width: 12%; }
-.col-status { width: 11%; }
-.col-plan { width: 20%; }
-.col-login { width: 19%; }
+.col-account { width: 17%; }
+.col-role { width: 10%; }
+.col-status { width: 9%; }
+.col-plan { width: 15%; }
+.col-incoming { width: 18%; }
+.col-login { width: 15%; }
 .users-table th { padding: 11px 16px; background: var(--ui-surface-muted); color: var(--ui-text-muted); font-weight: 600; white-space: nowrap; }
 .users-table td { height: 63px; box-sizing: border-box; padding: 10px 16px; border-top: 1px solid var(--ui-border-muted); color: var(--ui-text-muted); }
 .users-table th:first-child, .users-table td:first-child { padding-left: 18px; }
@@ -425,6 +455,8 @@ function deleteUser(user: ManagedUserResource | undefined) {
 .user-identity strong, .user-plan strong { display: block; overflow: hidden; color: var(--ui-text); text-overflow: ellipsis; white-space: nowrap; }
 .user-identity strong { font-size: 14px; font-weight: 650; }
 .user-identity small, .user-plan small { display: block; margin-top: 3px; font-size: 12px; }
+.incoming-numbers { margin: 0; padding: 0; list-style: none; color: var(--ui-text); font-variant-numeric: tabular-nums; line-height: 1.5; }
+.incoming-numbers.has-scroll { max-height: 6em; overflow: auto; }
 .user-identity .current-account { color: var(--ui-primary); }
 .account-status { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: var(--ui-radius-pill); color: var(--ui-success); background: var(--ui-success-surface); white-space: nowrap; }
 .account-status::before { content: ''; width: 5px; height: 5px; border-radius: 100%; background: currentColor; }
@@ -439,9 +471,6 @@ function deleteUser(user: ManagedUserResource | undefined) {
 .user-security-actions .el-button { min-height: 44px; margin: 0; }
 
 @media (max-width: 1190px) {
-  .col-account { width: 20%; }
-  .col-role, .col-status { width: 11%; }
-  .col-plan, .col-login { width: 18%; }
   .users-table th, .users-table td { padding-left: 12px; padding-right: 12px; }
 }
 @media (max-width: 1060px) {
@@ -457,6 +486,7 @@ function deleteUser(user: ManagedUserResource | undefined) {
   .user-status { grid-column: 2; grid-row: 2; }
   .user-plan { grid-column: 1; grid-row: 3; }
   .user-login { grid-column: 2; grid-row: 3; }
+  .user-incoming { grid-column: 1 / -1; grid-row: 4; }
   .users-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; color: var(--ui-text-muted); font-size: 12px; font-weight: 600; }
   .user-action-group .el-button { min-height: 44px; }
   .user-action-group .user-more { width: 44px; }

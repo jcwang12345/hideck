@@ -40,7 +40,7 @@ func (s *Server) serveTerminalCallQuality(c *gin.Context) {
 		return
 	}
 	action := strings.TrimPrefix(c.Request.URL.Path, terminal.QualityPath)
-	s.callQuality.ServeTerminalJob(c.Writer, c.Request, id, action)
+	s.callQuality.ServeTerminalJob(c.Writer, c.Request, id, action, s.networkTerminals.QualityPeers(id))
 }
 
 func (s *Server) registerCallQualityRoutes(api *gin.RouterGroup) {
@@ -88,22 +88,69 @@ func (s *Server) qualityScope(c *gin.Context) (*gorm.DB, string, bool) {
 }
 
 type qualityCall struct {
-	ID              string    `json:"id"`
-	Username        string    `json:"username"`
-	Peer            string    `json:"peer"`
-	SourceNumber    string    `json:"source_number"`
-	Direction       string    `json:"direction"`
-	StartedAt       time.Time `json:"started_at"`
-	DurationSeconds int64     `json:"duration_seconds"`
-	RecordingName   string    `json:"-"`
-	Status          string    `json:"status"`
-	Suspected       int       `json:"suspected"`
-	NeedsReview     int       `json:"needs_review"`
-	Scope           string    `json:"-"`
+	ID              string        `json:"id"`
+	Username        string        `json:"username"`
+	Peer            string        `json:"peer"`
+	SourceNumber    string        `json:"source_number"`
+	Direction       string        `json:"direction"`
+	StartedAt       time.Time     `json:"started_at"`
+	DurationSeconds int64         `json:"duration_seconds"`
+	RecordingName   string        `json:"-"`
+	Status          string        `json:"status"`
+	Suspected       int           `json:"suspected"`
+	NeedsReview     int           `json:"needs_review"`
+	Scope           string        `json:"-"`
+	Queue           *qualityQueue `json:"queue,omitempty" gorm:"-"`
+	NextRun         *time.Time    `json:"-"`
+	Attempts        int           `json:"-"`
+	Failure         string        `json:"-"`
+	HasTranscript   bool          `json:"-"`
+}
+
+type qualityQueue struct {
+	State  string     `json:"state"`
+	Reason string     `json:"reason,omitempty"`
+	Next   *time.Time `json:"next_at,omitempty"`
+}
+
+func (row *qualityCall) describeQueue(schedule *callquality.ScheduleStatus, now time.Time) {
+	if row.Status != callquality.Queued {
+		return
+	}
+	queue := qualityQueue{State: "waiting_terminal", Reason: row.Failure}
+	if row.HasTranscript {
+		queue.State = "waiting_review"
+	}
+	delayed := row.NextRun != nil && row.NextRun.After(now)
+	if row.Failure != callquality.SchedulePauseReason && (row.Failure != "" || !row.HasTranscript && row.Attempts > 0 || delayed) {
+		queue.State = "retry"
+		if delayed {
+			queue.Next = row.NextRun
+		}
+	}
+	if schedule != nil {
+		switch schedule.State {
+		case "busy":
+			queue.State, queue.Reason = "paused", "通话占用达到 50%，已让路给通话"
+		case "unavailable":
+			queue.State, queue.Reason = "paused", "暂未取得可通话卡状态"
+		case "waiting":
+			queue.State = "scheduled"
+			if row.Failure == callquality.SchedulePauseReason {
+				queue.State = "paused"
+			}
+		}
+		if (queue.State == "paused" || queue.State == "scheduled") && schedule.Next.After(now) {
+			queue.Next = &schedule.Next
+		}
+	}
+	row.Queue = &queue
 }
 
 const qualityCallFields = `c.call_id AS id, COALESCE(u.username, '') AS username, c.peer, c.source_number, c.direction,
-	c.started_at, c.duration_seconds, c.recording_name, COALESCE(q.status, 'unprocessed') AS status, COALESCE(q.enterprise_id, '') AS scope`
+	c.started_at, c.duration_seconds, c.recording_name, COALESCE(q.status, 'unprocessed') AS status, COALESCE(q.enterprise_id, '') AS scope,
+	q.next_run, COALESCE(q.attempts, 0) AS attempts, COALESCE(q.failure, '') AS failure,
+	(q.remote_duration_ms IS NOT NULL OR q.semantic_rows IS NOT NULL) AS has_transcript`
 
 const effectiveQualityReview = `(SELECT r.decision FROM call_quality_reviews AS r
 	WHERE r.call_id = c.call_id AND r.transcript_revision = q.transcript_revision AND r.rule_id = json_extract(f.value, '$.rule_id')
@@ -173,7 +220,11 @@ func (s *Server) listQualityCalls(c *gin.Context) {
 		qualityError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"calls": rows, "total": total, "transcriber_available": s.callQuality.TranscriptionAvailable()})
+	schedule, now := s.callQuality.Schedule.Status(), time.Now()
+	for i := range rows {
+		rows[i].describeQueue(schedule, now)
+	}
+	c.JSON(http.StatusOK, gin.H{"calls": rows, "total": total, "transcriber_available": s.callQuality.TranscriptionAvailable(), "schedule": schedule})
 }
 
 func (s *Server) findQualityCall(c *gin.Context) (*gorm.DB, string, qualityCall, bool) {
@@ -214,6 +265,10 @@ func (s *Server) getQualityCall(c *gin.Context) {
 			return
 		}
 	}
+	row.Status, row.Failure, row.NextRun = job.Status, job.Failure, &job.NextRun
+	row.Attempts = job.Attempts
+	row.HasTranscript = job.RemoteDurationMS != nil || job.SemanticRows != nil
+	row.describeQueue(s.callQuality.Schedule.Status(), time.Now())
 	c.JSON(http.StatusOK, gin.H{"call": row, "job": job, "reviews": reviews, "semantic_available": s.callQuality.DeepSeek.Available(),
 		"agent_roles_ready": callquality.CanAssessAgent(job.AudioMode, job.Segments)})
 }
@@ -599,6 +654,7 @@ func qualityError(c *gin.Context, err error) {
 func StartLocalCallQuality(server *Server, directory string, whisper callquality.Whisper) {
 	if db.DB != nil {
 		server.StartCallQuality(callquality.Worker{DB: db.DB, Directory: directory, Whisper: whisper, DeepSeek: callquality.LocalDeepSeek(),
-			TerminalTranscription: server.networkTerminals != nil, CenterOnly: server.terminalCenterOnly})
+			TerminalTranscription: server.networkTerminals != nil, CenterOnly: server.terminalCenterOnly,
+			Schedule: callquality.NewSchedule(server.qualityCallOccupancy)})
 	}
 }

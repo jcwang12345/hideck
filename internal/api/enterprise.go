@@ -14,7 +14,13 @@ func (s *Server) registerEnterpriseRoutes(api *gin.RouterGroup) {
 	admin.POST("", s.saveEnterprise)
 	admin.PATCH("/:id", s.saveEnterprise)
 	admin.DELETE("/:id", s.deleteEnterprise)
+	admin.POST("/:id/departments", s.saveEnterpriseDepartment)
+	admin.PATCH("/:id/departments/:department", s.saveEnterpriseDepartment)
+	admin.DELETE("/:id/departments/:department", s.deleteEnterpriseDepartment)
 	api.GET("/enterprise/users", s.listEnterpriseUsers)
+	api.GET("/enterprise/users/:id/call-records", s.enterpriseEmployeeCallRecords)
+	api.GET("/enterprise/call-records/export", s.exportEnterpriseCallRecords)
+	api.GET("/enterprise/recordings/export", s.exportEnterpriseRecordings)
 	api.GET("/enterprise/billing", s.enterpriseBilling)
 	api.GET("/enterprise/dashboard", s.enterpriseDashboard)
 }
@@ -29,7 +35,50 @@ func (s *Server) listEnterprises(c *gin.Context) {
 		writeIdentityError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"enterprises": rows})
+	departments, err := service.Departments(c.Request.Context())
+	if err != nil {
+		writeIdentityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"enterprises": rows, "departments": departments})
+}
+
+func (s *Server) saveEnterpriseDepartment(c *gin.Context) {
+	service, ok := s.requireIdentityService(c)
+	if !ok {
+		return
+	}
+	var request struct {
+		Name     string `json:"name"`
+		ParentID string `json:"parent_id"`
+	}
+	if c.ShouldBindJSON(&request) != nil {
+		writeIdentityError(c, identity.ErrDepartmentInvalid)
+		return
+	}
+	id := c.Param("department")
+	row, err := service.SaveDepartment(c.Request.Context(), c.Param("id"), id, request.ParentID, request.Name)
+	if err != nil {
+		writeIdentityError(c, err)
+		return
+	}
+	status := http.StatusOK
+	if id == "" {
+		status = http.StatusCreated
+	}
+	c.JSON(status, gin.H{"department": row})
+}
+
+func (s *Server) deleteEnterpriseDepartment(c *gin.Context) {
+	service, ok := s.requireIdentityService(c)
+	if !ok {
+		return
+	}
+	if err := service.DeleteDepartment(c.Request.Context(), c.Param("id"), c.Param("department")); err != nil {
+		writeIdentityError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (s *Server) saveEnterprise(c *gin.Context) {
@@ -112,6 +161,8 @@ func (s *Server) enterpriseBilling(c *gin.Context) {
 	type callTime struct {
 		StartedAt        *time.Time `json:"started_at,omitempty"`
 		ConnectedSeconds int64      `json:"connected_seconds"`
+		SourceNumber     string     `json:"source_number,omitempty"`
+		Peer             string     `json:"peer,omitempty"`
 	}
 	type summary struct {
 		Month            string     `json:"month"`
@@ -136,7 +187,10 @@ func (s *Server) enterpriseBilling(c *gin.Context) {
 		for _, call := range row.Calls {
 			stat.BilledSeconds += call.BilledSeconds
 			if includeCallTimes {
-				stat.CallTimes = append(stat.CallTimes, callTime{StartedAt: call.StartedAt, ConnectedSeconds: call.ConnectedSeconds})
+				stat.CallTimes = append(stat.CallTimes, callTime{
+					StartedAt: call.StartedAt, ConnectedSeconds: call.ConnectedSeconds,
+					SourceNumber: call.SourceNumber, Peer: call.Peer,
+				})
 			}
 		}
 		result = append(result, stat)

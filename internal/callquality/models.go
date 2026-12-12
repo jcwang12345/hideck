@@ -23,6 +23,7 @@ type Job struct {
 	Status             string    `gorm:"index" json:"status"`
 	Attempts           int       `json:"-"`
 	RunToken           string    `json:"-"`
+	TerminalWorkerID   string    `gorm:"not null;default:'';index" json:"-"`
 	NextRun            time.Time `gorm:"index" json:"-"`
 	RemoteDurationMS   *int64    `json:"-"`
 	AudioMode          string    `json:"audio_mode"`

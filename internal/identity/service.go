@@ -81,7 +81,7 @@ func Migrate(database *gorm.DB) error {
 	if database == nil {
 		return errors.New("identity: database is nil")
 	}
-	if err := database.AutoMigrate(&User{}, &WebSession{}, &Enterprise{}); err != nil {
+	if err := database.AutoMigrate(&User{}, &WebSession{}, &Enterprise{}, &Department{}); err != nil {
 		return err
 	}
 	return database.Transaction(func(tx *gorm.DB) error {
@@ -282,10 +282,10 @@ type LoginResult struct {
 }
 
 func (s *Service) Login(ctx context.Context, username, password string) (LoginResult, error) {
-	return s.LoginForClient(ctx, username, password, SessionWeb)
+	return s.LoginForClient(ctx, username, password, SessionWeb, false)
 }
 
-func (s *Service) LoginForClient(ctx context.Context, username, password string, client SessionClient) (LoginResult, error) {
+func (s *Service) LoginForClient(ctx context.Context, username, password string, client SessionClient, turnstileVerified bool) (LoginResult, error) {
 	if client != SessionWeb && client != SessionApp {
 		return LoginResult{}, ErrInvalidCredentials
 	}
@@ -293,7 +293,7 @@ func (s *Service) LoginForClient(ctx context.Context, username, password string,
 	if err != nil {
 		return LoginResult{}, err
 	}
-	return s.issueSession(ctx, user, client)
+	return s.issueSession(ctx, user, client, turnstileVerified)
 }
 
 func (s *Service) VerifyCredentials(ctx context.Context, username, password string) (User, error) {
@@ -318,17 +318,18 @@ func (s *Service) verifyCredentials(ctx context.Context, username, password stri
 	return user, nil
 }
 
-func (s *Service) issueSession(ctx context.Context, user User, client SessionClient) (LoginResult, error) {
+func (s *Service) issueSession(ctx context.Context, user User, client SessionClient, turnstileVerified bool) (LoginResult, error) {
 	token, digest, err := s.newToken()
 	if err != nil {
 		return LoginResult{}, err
 	}
 	session := WebSession{
-		ID:             uuid.NewString(),
-		UserID:         user.ID,
-		Client:         client,
-		TokenDigest:    digest,
-		SessionVersion: user.SessionVersion,
+		ID:                uuid.NewString(),
+		UserID:            user.ID,
+		Client:            client,
+		TurnstileVerified: client == SessionWeb && turnstileVerified,
+		TokenDigest:       digest,
+		SessionVersion:    user.SessionVersion,
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize session replacement and reject credentials checked before
@@ -393,14 +394,15 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Principal, We
 		session.LastSeenAt = now
 	}
 	return Principal{
-		UserID:         session.User.ID,
-		Username:       session.User.Username,
-		Role:           session.User.Role,
-		SessionID:      session.ID,
-		SessionVersion: session.User.SessionVersion,
-		Client:         session.Client,
-		EnterpriseID:   session.User.EnterpriseID,
-		EnterpriseRole: session.User.EnterpriseRole,
+		UserID:            session.User.ID,
+		Username:          session.User.Username,
+		Role:              session.User.Role,
+		SessionID:         session.ID,
+		SessionVersion:    session.User.SessionVersion,
+		Client:            session.Client,
+		TurnstileVerified: session.TurnstileVerified,
+		EnterpriseID:      session.User.EnterpriseID,
+		EnterpriseRole:    session.User.EnterpriseRole,
 	}, session, nil
 }
 
@@ -464,6 +466,10 @@ func (s *Service) CreateUserInEnterprise(ctx context.Context, username, password
 }
 
 func (s *Service) CreateUserWithNickname(ctx context.Context, username, nickname, password string, role Role, enterpriseID string, enterpriseRole EnterpriseRole) (User, error) {
+	return s.CreateUserWithDepartment(ctx, username, nickname, password, role, enterpriseID, enterpriseRole, "")
+}
+
+func (s *Service) CreateUserWithDepartment(ctx context.Context, username, nickname, password string, role Role, enterpriseID string, enterpriseRole EnterpriseRole, departmentID string) (User, error) {
 	nickname, err := normalizedNickname(nickname)
 	if err != nil {
 		return User{}, err
@@ -488,12 +494,16 @@ func (s *Service) CreateUserWithNickname(ctx context.Context, username, nickname
 		Role:               role,
 		EnterpriseID:       strings.TrimSpace(enterpriseID),
 		EnterpriseRole:     enterpriseRole,
+		DepartmentID:       strings.TrimSpace(departmentID),
 		SessionVersion:     1,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := validateEnterpriseMembership(tx, user.Role, user.EnterpriseID, user.EnterpriseRole); err != nil {
+			return err
+		}
+		if err := validateUserDepartment(tx, user.EnterpriseID, user.DepartmentID); err != nil {
 			return err
 		}
 		return tx.Create(&user).Error
@@ -510,6 +520,7 @@ type UserPatch struct {
 	Disabled       *bool
 	EnterpriseID   *string
 	EnterpriseRole *EnterpriseRole
+	DepartmentID   *string
 }
 
 func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (User, error) {
@@ -576,6 +587,16 @@ func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (U
 		if err := validateEnterpriseMembership(tx, willBeRole, enterpriseID, enterpriseRole); err != nil {
 			return err
 		}
+		departmentID := user.DepartmentID
+		if enterpriseID != user.EnterpriseID {
+			departmentID = ""
+		}
+		if patch.DepartmentID != nil {
+			departmentID = strings.TrimSpace(*patch.DepartmentID)
+		}
+		if err := validateUserDepartment(tx, enterpriseID, departmentID); err != nil {
+			return err
+		}
 		invalidateSessions := willBeRole != user.Role || willBeDisabled != (user.DisabledAt != nil) ||
 			enterpriseID != user.EnterpriseID || enterpriseRole != user.EnterpriseRole
 		if patch.Username != nil {
@@ -593,6 +614,7 @@ func (s *Service) UpdateUser(ctx context.Context, id string, patch UserPatch) (U
 		}
 		user.Role = willBeRole
 		user.EnterpriseID, user.EnterpriseRole = enterpriseID, enterpriseRole
+		user.DepartmentID = departmentID
 		if willBeDisabled && user.DisabledAt == nil {
 			now := s.now().UTC()
 			user.DisabledAt = &now
@@ -754,7 +776,7 @@ func (s *Service) ChangePassword(ctx context.Context, principal Principal, oldPa
 	if client == "" {
 		client = SessionWeb
 	}
-	return s.issueSession(ctx, user, client)
+	return s.issueSession(ctx, user, client, principal.TurnstileVerified)
 }
 
 func (s *Service) RevokeUserSessions(ctx context.Context, id string) error {

@@ -63,6 +63,7 @@ func respondBillingError(c *gin.Context, err error) {
 	default:
 		logger.Error("套餐请求失败", "err", err)
 	}
+	noteOutboundAttemptFailure(c, code)
 	c.JSON(status, gin.H{"code": code, "message": message, "request_id": requestID(c)})
 }
 
@@ -121,27 +122,28 @@ func (s *Server) getUserBilling(c *gin.Context) {
 		respondBillingError(c, err)
 		return
 	}
-	countryRouting, err := s.billing.CountryRouting(c.Request.Context(), c.Param("id"))
+	routing, err := s.billing.Routing(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		respondBillingError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"subscriptions": items, "country_routing": countryRouting})
+	c.JSON(http.StatusOK, struct {
+		Subscriptions []billing.Subscription `json:"subscriptions"`
+		billing.RoutingSettings
+	}{Subscriptions: items, RoutingSettings: routing})
 }
 
 func (s *Server) updateUserBillingRouting(c *gin.Context) {
 	if !s.requireBilling(c) {
 		return
 	}
-	var input struct {
-		CountryRouting *bool `json:"country_routing" binding:"required"`
-	}
+	var input billing.RoutingUpdate
 	if err := c.ShouldBindJSON(&input); err != nil {
 		respondBillingError(c, billing.ErrInvalid)
 		return
 	}
 	userID := c.Param("id")
-	if err := s.billing.SetCountryRouting(c.Request.Context(), userID, *input.CountryRouting); err != nil {
+	if err := s.billing.SetRouting(c.Request.Context(), userID, input); err != nil {
 		respondBillingError(c, err)
 		return
 	}

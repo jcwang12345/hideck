@@ -20,6 +20,7 @@ import (
 	euicchttp "github.com/damonto/euicc-go/http"
 	"github.com/damonto/euicc-go/lpa"
 	sgp22 "github.com/damonto/euicc-go/v2"
+	qmimanager "github.com/iniwex5/quectel-qmi-go/pkg/manager"
 	qmiq "github.com/iniwex5/quectel-qmi-go/pkg/qmi"
 	"github.com/yibaiba/hideck/internal/backend"
 	"golang.org/x/sync/singleflight"
@@ -1338,6 +1339,24 @@ func TestGetEsimOverviewStillReturnsUnexpectedScanFailure(t *testing.T) {
 
 	if _, err := mgr.GetEsimOverview(); !errors.Is(err, wantErr) {
 		t.Fatalf("GetEsimOverview() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestGetEsimOverviewWaitsForUIMWithoutScanningOtherAIDs(t *testing.T) {
+	var calls atomic.Int32
+	mgr := NewManagerWithChannelFactory("qmi-starting", func([]byte) (*lpa.Client, error) {
+		calls.Add(1)
+		return nil, qmimanager.ErrServiceNotReady("UIM")
+	}, nil, nil, nil)
+
+	for attempt := int32(1); attempt <= 2; attempt++ {
+		_, err := mgr.GetEsimOverview()
+		if !IsUIMNotReady(err) || errors.Is(err, ErrNoEUICC) || strings.Contains(err.Error(), "未发现任何 eUICC") {
+			t.Fatalf("GetEsimOverview error = %v, want temporary UIM failure", err)
+		}
+		if calls.Load() != attempt {
+			t.Fatalf("LPA attempts = %d, want %d", calls.Load(), attempt)
+		}
 	}
 }
 

@@ -53,6 +53,9 @@ func (p *Pool) restoreSMSModeAfterVoWiFiTeardown(w *Worker) {
 }
 
 func (p *Pool) RestoreRadioAfterVoWiFi(deviceID string) error {
+	if p.IsTerminalSIMReserved(deviceID) {
+		return nil
+	}
 	p.mu.RLock()
 	isRebuilding := p.rebuilding[deviceID]
 	p.mu.RUnlock()

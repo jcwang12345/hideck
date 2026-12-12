@@ -33,7 +33,7 @@ type AuthState = {
 
 type LoginResult =
   | { ok: true; credential: PasswordCredentialStatus }
-  | { ok: false }
+  | { ok: false; code?: string }
 
 type LoginResponse = {
   token?: string
@@ -164,9 +164,11 @@ export const useAuthStore = defineStore('auth', {
         this.initializing = false
       }
     },
-    async login(username: string, password: string): Promise<LoginResult> {
+    async login(username: string, password: string, turnstileToken?: string): Promise<LoginResult> {
       try {
-        const res = await api.post<LoginResponse>('/auth/login', { username, password, client_type: 'web' })
+        const res = await api.post<LoginResponse>('/auth/web-login', {
+          username, password, turnstile_token: turnstileToken || undefined
+        })
         const token = String(res.data?.token || '')
         if (!token || !isCredentialStatus(res.data?.credential)) {
           throw new Error('登录响应缺少会话或凭证管理状态')
@@ -184,9 +186,9 @@ export const useAuthStore = defineStore('auth', {
         }
         return { ok: true, credential: res.data.credential }
       } catch (e) {
-        console.error(e)
+        const code = axios.isAxiosError<{ code?: string }>(e) ? e.response?.data?.code : undefined
         this.clearSession()
-        return { ok: false }
+        return { ok: false, code }
       }
     },
     clearSession() {
@@ -219,7 +221,7 @@ api.interceptors.response.use(
       }
       const auth = useAuthStore()
       const requestAuthorization = error.config?.headers?.get?.('Authorization') ?? error.config?.headers?.Authorization
-      if (!auth.token || requestAuthorization !== `Bearer ${auth.token}` || error.config?.url === '/auth/login') {
+      if (!auth.token || requestAuthorization !== `Bearer ${auth.token}` || error.config?.url === '/auth/web-login') {
         return Promise.reject(error)
       }
       auth.clearSession()

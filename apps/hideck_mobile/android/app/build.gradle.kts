@@ -14,7 +14,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.ljazg.hideck.hideck_mobile"
+        applicationId = "com.ljazg.hideck.hideck_mobile.cloudsim"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

@@ -27,6 +27,7 @@ type Service struct {
 	recordingDir        string
 	qualityScope        func(context.Context, string) (string, bool)
 	resolveICCID        func(string) string
+	resolvePhoneRegion  func(context.Context, string) string
 	sharedIncoming      func(context.Context, string, string) bool
 	preferG711Inbound   func(string) bool
 	recoveryGrace       time.Duration
@@ -65,9 +66,10 @@ func NewService(options ServiceOptions) (*Service, error) {
 		promptDecoder: options.PromptDecoder, qualityScope: options.QualityScope,
 		notifier: options.Notifier, events: newEventHub(), recordingDir: options.RecordingDir,
 		resolveICCID: options.ResolveICCID, preferG711Inbound: options.PreferG711Inbound,
-		sharedIncoming: options.SharedIncoming,
-		recoveryGrace:  options.RecoveryGrace,
-		ctx:            ctx, cancel: cancel, calls: make(map[string]*activeCall),
+		resolvePhoneRegion: options.ResolvePhoneRegion,
+		sharedIncoming:     options.SharedIncoming,
+		recoveryGrace:      options.RecoveryGrace,
+		ctx:                ctx, cancel: cancel, calls: make(map[string]*activeCall),
 		deviceCalls: make(map[string]string), mediaCalls: make(map[string]string),
 		mediaReservations: make(map[string]*mediaReservation),
 		pendingMediaDrops: make(map[string]*pendingMediaDrop),

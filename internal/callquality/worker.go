@@ -20,6 +20,7 @@ type Worker struct {
 	DeepSeek              DeepSeek
 	TerminalTranscription bool
 	CenterOnly            bool
+	Schedule              *Schedule
 }
 
 func (w Worker) TranscriptionAvailable() bool {
@@ -67,6 +68,14 @@ func Enqueue(tx *gorm.DB, callID, scope, mode string) error {
 }
 
 func (w Worker) Run(ctx context.Context) {
+	if w.Schedule != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.monitorSchedule(ctx)
+		}()
+		defer func() { <-done }()
+	}
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -84,18 +93,32 @@ func (w Worker) Run(ctx context.Context) {
 	}
 }
 
-func (w Worker) process(ctx context.Context) (bool, error) {
+func (w Worker) process(ctx context.Context) (processed bool, err error) {
+	ctx, stop := w.Schedule.workContext(ctx)
+	defer stop()
+	if ctx == nil {
+		return false, nil
+	}
 	whisperAvailable := w.Whisper.Available()
 	database := w.DB.WithContext(ctx)
 	now := time.Now().UTC()
 	var job Job
+	defer func() {
+		if ctx.Err() == nil || job.RunToken == "" {
+			return
+		}
+		reset, finish := context.WithTimeout(context.Background(), 3*time.Second)
+		defer finish()
+		lease := w.DB.WithContext(reset).Model(&Job{}).Where("call_id = ? AND run_token = ? AND status = ?", job.CallID, job.RunToken, Processing)
+		processed, err = false, returnQualityJob(lease, time.Now().UTC()).Error
+	}()
 	var recording struct {
 		RecordingName   string
 		UserID          string
 		Direction       string
 		DurationSeconds int64
 	}
-	err := database.Transaction(func(tx *gorm.DB) error {
+	err = database.Transaction(func(tx *gorm.DB) error {
 		// Claim before reading to avoid a concurrent writer upgrading a SQLite read transaction.
 		var claimed struct{ CallID string }
 		err := tx.Raw(`UPDATE call_quality_jobs SET status = ?, attempts = attempts + 1, run_token = ?, next_run = ?, updated_at = ?
@@ -141,10 +164,7 @@ func (w Worker) process(ctx context.Context) (bool, error) {
 		segments, mode, duration, runErr = w.Whisper.Transcribe(jobContext, w.Directory, recording.RecordingName, job.AudioMode, recording.DurationSeconds)
 	}
 	if ctx.Err() != nil {
-		reset, finish := context.WithTimeout(context.Background(), 3*time.Second)
-		defer finish()
-		return false, w.DB.WithContext(reset).Model(&Job{}).Where("call_id = ? AND run_token = ?", job.CallID, job.RunToken).
-			Updates(map[string]any{"status": Queued, "next_run": time.Now().UTC(), "attempts": gorm.Expr("MAX(0, attempts - 1)")}).Error
+		return false, nil
 	}
 	update := map[string]any{"status": Ready, "failure": "", "run_token": ""}
 	if runErr != nil {
@@ -174,10 +194,7 @@ func (w Worker) process(ctx context.Context) (bool, error) {
 		w.DeepSeek.TranslateApproved(semanticContext, segments, job.SemanticRows)
 		endSemantic()
 		if ctx.Err() != nil {
-			reset, finish := context.WithTimeout(context.Background(), 3*time.Second)
-			defer finish()
-			return false, w.DB.WithContext(reset).Model(&Job{}).Where("call_id = ? AND run_token = ?", job.CallID, job.RunToken).
-				Updates(map[string]any{"status": Queued, "next_run": time.Now().UTC(), "attempts": gorm.Expr("MAX(0, attempts - 1)")}).Error
+			return false, nil
 		}
 		segmentsJSON, err := JSON(segments)
 		if err != nil {

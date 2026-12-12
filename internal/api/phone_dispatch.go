@@ -94,17 +94,35 @@ func (s *Server) handlePhoneDispatchStatus(c *gin.Context) {
 	var byCountry bool
 	var dialCountries []dialCountryOption
 	if authorized && !admin {
-		byCountry, err = s.billing.CountryRouting(c.Request.Context(), principal.UserID)
-		if err != nil {
-			respondBillingError(c, err)
+		routing, routingErr := s.billing.Routing(c.Request.Context(), principal.UserID)
+		if routingErr != nil {
+			respondBillingError(c, routingErr)
 			return
 		}
-		if byCountry {
-			dialCountries = dialCountryOptions(access.Subscription.Lines)
+		byCountry = routing.NANPOnly || routing.CountryRouting || routing.CanadaFromUS || len(access.Subscription.Lines) > 1
+		var nanpNumbers []string
+		if routing.NANPOnly {
+			nanpNumbers = nanpNumberIDs(access.Subscription.Lines)
+			lines = slices.DeleteFunc(lines, func(line dialLine) bool { return !slices.Contains(nanpNumbers, line.ID) })
+			authorized = slices.ContainsFunc(pools, func(pool resourcecatalog.NumberPoolView) bool {
+				return slices.ContainsFunc(pool.Members, func(member resourcecatalog.NumberPoolMemberView) bool {
+					return slices.Contains(nanpNumbers, member.Number.ID)
+				})
+			})
+			if authorized {
+				dialCountries = []dialCountryOption{{Region: "US", Name: "北美编号区", Code: 1}}
+			}
+		} else if byCountry {
+			dialCountries = dialCountryOptions(access.Subscription.Lines, routing.CanadaFromUS)
 		}
 		candidates, err := s.buildDispatchCandidates(c.Request.Context(), false, pools...)
+		if routing.NANPOnly {
+			candidates = slices.DeleteFunc(candidates, func(candidate dispatch.Candidate) bool {
+				return !slices.Contains(nanpNumbers, candidate.NumberID)
+			})
+		}
 		if err == nil {
-			nextNumberID, err = s.dispatcher.NextRoundRobinNumber(c.Request.Context(), principal.UserID, candidates)
+			nextNumberID, err = s.dispatcher.NextLeastRecentlyUsedNumber(c.Request.Context(), principal.UserID, candidates)
 		}
 		if err != nil {
 			writeDispatchError(c, http.StatusInternalServerError, "dispatch_unavailable", "读取线路状态失败")
@@ -138,6 +156,8 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 		writeDispatchError(c, http.StatusBadRequest, "invalid_request", "目标号码和媒体会话不能为空")
 		return
 	}
+	attempt := trackOutboundAttempt(c, principal.UserID, &request)
+	defer attempt.recordFailure(c)
 	if admin && request.PoolID == "" {
 		writeDispatchError(c, http.StatusBadRequest, "invalid_request", "请先选择号码池")
 		return
@@ -165,6 +185,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 	automatic := !admin && request.NumberID == ""
 	var poolViews []resourcecatalog.NumberPoolView
 	var countryNumbers []string
+	var nanpOnly bool
 	if admin {
 		pool, err := s.resourceCatalog.GetNumberPool(ctx, request.PoolID, principal.UserID, true)
 		if err != nil {
@@ -202,21 +223,45 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 				return
 			}
 		}
-		byCountry, err := s.billing.CountryRouting(ctx, principal.UserID)
+		routing, err := s.billing.Routing(ctx, principal.UserID)
 		if err != nil {
 			respondBillingError(c, err)
 			return
 		}
-		if byCountry {
-			destination, region, err := resolveDialCountry(request.Callee, request.DestinationRegion)
-			if err == nil {
-				countryNumbers, err = authorizedCountryNumbers(access.Subscription.Lines, region, request.NumberID)
-			}
+		nanpOnly = routing.NANPOnly
+		if nanpOnly {
+			destination, err := resolveNANPDestination(request.Callee)
 			if err != nil {
 				respondManagedOutboundError(c, err)
 				return
 			}
 			request.Callee = destination
+			countryNumbers = nanpNumberIDs(access.Subscription.Lines)
+			if len(countryNumbers) == 0 {
+				writeDispatchError(c, http.StatusConflict, "destination_country_unavailable", "套餐暂无可用的 +1 主叫线路")
+				return
+			}
+			if request.NumberID != "" && !slices.Contains(countryNumbers, request.NumberID) {
+				writeDispatchError(c, http.StatusBadRequest, "caller_country_mismatch", "请选择套餐内的 +1 主叫号码，或使用自动选线")
+				return
+			}
+		} else if routing.CountryRouting || routing.CanadaFromUS || (automatic && len(access.Subscription.Lines) > 1) {
+			choice := request.DestinationRegion
+			if automatic && !routing.CountryRouting && strings.TrimSpace(choice) == "" &&
+				!strings.HasPrefix(request.Callee, "+") && !strings.HasPrefix(request.Callee, "00") {
+				if countries := dialCountryOptions(access.Subscription.Lines, routing.CanadaFromUS); len(countries) == 1 {
+					choice = countries[0].Region
+				}
+			}
+			destination, region, err := resolveDialCountry(request.Callee, choice)
+			if err == nil {
+				request.Callee = destination
+				countryNumbers, err = authorizedCountryNumbers(access.Subscription.Lines, region, request.NumberID, routing.CanadaFromUS)
+			}
+			if err != nil {
+				respondManagedOutboundError(c, err)
+				return
+			}
 		}
 		poolViews = pools
 	}
@@ -229,6 +274,9 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 	noResourceCode, noResource := "no_resource", "当前没有可分配的外呼线路"
 	if len(countryNumbers) > 0 {
 		noResourceCode, noResource = "destination_country_unavailable", "该国家或地区暂无可用线路"
+		if nanpOnly {
+			noResource = "暂无可用的 +1 主叫线路"
+		}
 		candidates = slices.DeleteFunc(candidates, func(candidate dispatch.Candidate) bool {
 			return !slices.Contains(countryNumbers, candidate.NumberID)
 		})
@@ -280,7 +328,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 				UserID: principal.UserID, PoolID: request.PoolID, Callee: request.Callee,
 			}, candidates)
 		} else if automatic {
-			reservation, reserveErr = s.dispatcher.ReserveRoundRobin(ctx, principal.UserID, request.Callee, candidates, countryNumbers...)
+			reservation, reserveErr = s.dispatcher.ReserveLeastRecentlyUsed(ctx, principal.UserID, request.Callee, candidates)
 		} else {
 			reservation, reserveErr = s.dispatcher.ReserveAutomatic(ctx, principal.UserID, request.Callee, candidates)
 		}
@@ -344,6 +392,7 @@ func (s *Server) handleDispatchCallRequest(c *gin.Context) {
 			SourceNumber: member.Number.E164, ExpectedICCID: member.Profile.ICCID, RequestID: lease.RequestID, ResourceLeaseID: lease.ID,
 			CallTaskItemID: request.CallTaskItemID, CallTaskSequence: request.CallTaskSequence,
 		})
+		attempt.callCreated = strings.TrimSpace(call.CallID) != ""
 		if dialErr != nil && strings.TrimSpace(call.CallID) == "" {
 			if !admin {
 				if err := s.billing.DiscardUndialed(ctx, lease.RequestID); err != nil {
@@ -452,7 +501,7 @@ func (s *Server) buildDispatchCandidates(ctx context.Context, rankByUsage bool, 
 			}
 			status := strings.ToLower(strings.TrimSpace(member.Number.Status))
 			enabled := pool.Enabled && member.Enabled && status != "disabled" && status != "suspended"
-			if !current && member.Card.Type != resourcecatalog.CardContainerTypeEUICC {
+			if !current && (member.Card.Type != resourcecatalog.CardContainerTypeEUICC || s.IsCloudSIMVoiceDevice(deviceID)) {
 				enabled = false
 			}
 			busy := busyDevices[deviceID] || route.Busy
@@ -480,6 +529,9 @@ func (s *Server) prepareDispatchLease(parent context.Context, lease dispatch.Res
 		return lease, dispatchAttemptError{code: "no_resource", err: errors.New("线路设备已离线")}
 	}
 	current := sameICCID(route.ICCID, member.Profile.ICCID)
+	if !current && s.IsCloudSIMVoiceDevice(lease.DeviceID) {
+		return lease, dispatchAttemptError{code: "no_resource", err: errCloudSIMFixedProfile}
+	}
 	originalICCID := ""
 	switched := false
 	defer func() {
@@ -530,6 +582,9 @@ func (s *Server) prepareDispatchLease(parent context.Context, lease dispatch.Res
 }
 
 func (s *Server) switchDispatchProfileAndWait(ctx context.Context, deviceID, iccid, aid string) error {
+	if s.IsCloudSIMVoiceDevice(deviceID) {
+		return errCloudSIMFixedProfile
+	}
 	if s != nil && s.dispatchProfileSwitch != nil {
 		return s.dispatchProfileSwitch(ctx, deviceID, iccid, aid)
 	}
@@ -553,6 +608,9 @@ func (s *Server) ensureCallRegistrationReady(ctx context.Context, deviceID strin
 	if s == nil || s.pool == nil {
 		return errors.New("device pool is unavailable")
 	}
+	if s.IsCloudSIMVoiceDevice(deviceID) {
+		return s.waitCloudSIMVoiceReady(ctx, deviceID)
+	}
 	if s.NetworkTerminalDevice(deviceID) {
 		return s.terminalVoicePreparation(ctx, deviceID, terminalVoiceReady, "", "")
 	}
@@ -574,6 +632,9 @@ func (s *Server) ensureCallRegistrationReady(ctx context.Context, deviceID strin
 }
 
 func (s *Server) restoreDispatchProfile(deviceID, iccid string) error {
+	if s.IsCloudSIMVoiceDevice(deviceID) {
+		return errCloudSIMFixedProfile
+	}
 	iccid = strings.TrimSpace(iccid)
 	if iccid == "" || s.pool == nil {
 		return errors.New("original profile identity is unavailable")
@@ -650,5 +711,6 @@ func writeDispatchReserveError(c *gin.Context, err error) {
 }
 
 func writeDispatchError(c *gin.Context, status int, code, message string) {
+	noteOutboundAttemptFailure(c, code)
 	c.JSON(status, gin.H{"status": "error", "code": code, "message": message, "request_id": requestID(c)})
 }

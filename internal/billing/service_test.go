@@ -3,6 +3,7 @@ package billing
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +29,58 @@ type storedCall struct {
 }
 
 func (storedCall) TableName() string { return "voice_call_records" }
+
+func TestUserPlanSummaryShowsOnlyCurrentIncomingNumbers(t *testing.T) {
+	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "billing.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.December, 10, 8, 0, 0, 0, time.UTC)
+	service, err := New(database, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.AutoMigrate(&resourcecatalog.PhoneNumber{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Create(&resourcecatalog.PhoneNumber{ID: "n1", E164: "+12025550100", Status: "available"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	subscriptions := []Subscription{
+		{ID: "current", UserID: "u1", StartsOn: "2026-12-01", EndsOn: "2026-12-20"},
+		{ID: "next", UserID: "u1", StartsOn: "2026-12-20"},
+		{ID: "scheduled", UserID: "u2", StartsOn: "2026-12-20"},
+		{ID: "expired", UserID: "u3", StartsOn: "2026-12-01", EndsOn: "2026-12-10"},
+	}
+	if err := database.Create(&subscriptions).Error; err != nil {
+		t.Fatal(err)
+	}
+	lines := []Line{
+		{SubscriptionID: "current", NumberID: "n1", Number: "+12025550102"},
+		{SubscriptionID: "current", NumberID: "n2", Number: "+12025550101"},
+		{SubscriptionID: "current", NumberID: "n3", Number: "+12025550103", OutboundOnly: true},
+		{SubscriptionID: "next", NumberID: "n4", Number: "+12025550104"},
+		{SubscriptionID: "scheduled", NumberID: "n5", Number: "+12025550105"},
+		{SubscriptionID: "expired", NumberID: "n6", Number: "+12025550106"},
+	}
+	if err := database.Create(&lines).Error; err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := service.UserPlanSummaries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := summaries["u1"]
+	if current.Pending || current.NumberCount != 3 || !slices.Equal(current.IncomingNumbers, []string{"+12025550100", "+12025550101"}) {
+		t.Fatalf("current user summary = %+v", current)
+	}
+	if pending := summaries["u2"]; !pending.Pending || len(pending.IncomingNumbers) != 0 {
+		t.Fatalf("scheduled user summary = %+v", pending)
+	}
+	if expired, exists := summaries["u3"]; exists {
+		t.Fatalf("expired user summary = %+v", expired)
+	}
+}
 
 func TestBillingRetainsIncomingAccessOnExistingBindings(t *testing.T) {
 	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "billing.db")), &gorm.Config{})

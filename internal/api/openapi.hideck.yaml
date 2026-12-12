@@ -411,10 +411,30 @@ paths:
         '403': { description: 需要管理员角色 }
         '409': { description: 构建号必须高于当前版本 }
         '413': { description: APK 超过大小限制 }
+  /auth/login-config:
+    get:
+      tags: [auth]
+      summary: 读取登录页公开配置
+      security: []
+      responses:
+        '200':
+          description: 人机验证站点密钥
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [turnstile_site_key]
+                properties:
+                  turnstile_site_key:
+                    type: string
+                    description: 未启用 Cloudflare Turnstile 时为空
+        '503':
+          $ref: '#/components/responses/ErrorMessage'
   /auth/login:
     post:
       tags: [auth]
       summary: 登录
+      description: App 保持使用此地址和 client_type 为 app，签发限个人业务的会话。兼容使用此地址的网页客户端同样受网页验证策略约束。
       security: []
       requestBody:
         required: true
@@ -433,7 +453,41 @@ paths:
           $ref: '#/components/responses/ErrorMessage'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ErrorMessage'
         '429':
+          $ref: '#/components/responses/ErrorMessage'
+        '503':
+          $ref: '#/components/responses/ErrorMessage'
+
+  /auth/web-login:
+    post:
+      tags: [auth]
+      summary: 网页登录
+      description: 开启 Cloudflare Turnstile 时必须提交网页验证令牌。此入口只签发网页会话。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 网页登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/ErrorMessage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ErrorMessage'
+        '429':
+          $ref: '#/components/responses/ErrorMessage'
+        '503':
           $ref: '#/components/responses/ErrorMessage'
 
   /rotateip:
@@ -5385,6 +5439,10 @@ components:
           enum: [web, app]
           default: web
           description: 同一账号每种客户端可保留一个有效会话
+        turnstile_token:
+          type: string
+          maxLength: 2048
+          description: 启用 Cloudflare Turnstile 时，网页登录请求须携带登录组件签发的一次性验证令牌
 
     LoginResponse:
       type: object

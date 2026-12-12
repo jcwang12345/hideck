@@ -107,9 +107,13 @@ type Server struct {
 	networkTerminals         *terminal.Hub
 	terminalCenterOnly       bool
 	terminalResources        *terminalResourceCache
+	cloudSIMVoiceState       func(string) (CloudSIMVoiceState, bool)
+	cloudSIMVoiceInventory   func() map[string][]string
+	cloudSIMSMSSend          CloudSIMSMSSender
 	pool                     *device.Pool // 设备工作器池
 	utClient                 utClientFunc
 	auth                     config.WebConfig // Web 认证配置
+	loginTurnstile           *loginTurnstile
 	identityService          *identity.Service
 	identityInitErr          error
 	deviceBridge             *deviceBridgeCredential
@@ -209,6 +213,7 @@ func New(cfg *config.Config, pool *device.Pool, fs http.FileSystem, proxyMgr *se
 		cfg:                   cfg.Server,
 		fullCfg:               cfg,
 		auth:                  cfg.Web,
+		loginTurnstile:        loadLoginTurnstile(),
 		pool:                  pool,
 		fs:                    fs,
 		configPath:            configPath,
@@ -485,6 +490,8 @@ func (s *Server) newRouter() *gin.Engine {
 	// 登录接口 (无需鉴权)
 	api.GET("/docs", s.handleAPIDocs)
 	api.GET("/docs/assets/*filepath", s.handleDocsAsset)
+	api.GET("/auth/login-config", s.handleLoginConfig)
+	api.POST("/auth/web-login", s.handleWebLogin)
 	api.POST("/auth/login", s.handleLogin)
 	api.POST("/login", s.handleLogin) // legacy client compatibility
 	api.GET("/phone/ca.crt", s.handlePhoneCACertificate)
@@ -1229,10 +1236,19 @@ func (s *Server) handleDeleteSMSThread(c *gin.Context) {
 // ---------------- 鉴权与静态服务 ----------------
 
 func (s *Server) handleLogin(c *gin.Context) {
+	s.login(c, false)
+}
+
+func (s *Server) handleWebLogin(c *gin.Context) {
+	s.login(c, true)
+}
+
+func (s *Server) login(c *gin.Context, webOnly bool) {
 	var req struct {
-		Username string                 `json:"username"`
-		Password string                 `json:"password"`
-		Client   identity.SessionClient `json:"client_type"`
+		Username       string                 `json:"username"`
+		Password       string                 `json:"password"`
+		Client         identity.SessionClient `json:"client_type"`
+		TurnstileToken string                 `json:"turnstile_token"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "参数错误"})
@@ -1241,9 +1257,24 @@ func (s *Server) handleLogin(c *gin.Context) {
 	if req.Client == "" {
 		req.Client = identity.SessionWeb
 	}
-	if req.Client != identity.SessionWeb && req.Client != identity.SessionApp {
+	if req.Client != identity.SessionWeb && (req.Client != identity.SessionApp || webOnly) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "登录端类型无效"})
 		return
+	}
+	turnstile := s.loginTurnstile
+	if req.Client == identity.SessionApp {
+		turnstile = nil
+	}
+	if turnstile != nil {
+		if !turnstile.configured() {
+			abortAuthorization(c, http.StatusServiceUnavailable, "turnstile_unavailable", "人机验证服务暂不可用")
+			return
+		}
+		req.TurnstileToken = strings.TrimSpace(req.TurnstileToken)
+		if req.TurnstileToken == "" || len(req.TurnstileToken) > turnstileTokenLimit {
+			abortAuthorization(c, http.StatusForbidden, "turnstile_required", "请先完成人机验证")
+			return
+		}
 	}
 
 	clientIP := c.ClientIP()
@@ -1259,7 +1290,21 @@ func (s *Server) handleLogin(c *gin.Context) {
 		return
 	}
 
-	session, authenticated, err := s.createLoginSession(c.Request.Context(), req.Username, req.Password, req.Client)
+	if turnstile != nil {
+		valid, err := turnstile.verify(c.Request.Context(), req.TurnstileToken, clientIP, c.Request.Host)
+		if err != nil {
+			release()
+			logger.Warn("Cloudflare Turnstile 登录验证暂不可用", "request_id", requestID(c), "err", err)
+			abortAuthorization(c, http.StatusServiceUnavailable, "turnstile_unavailable", "人机验证服务暂不可用，请稍后重试")
+			return
+		}
+		if !valid {
+			abortAuthorization(c, http.StatusForbidden, "turnstile_invalid", "人机验证无效或已过期，请重新验证")
+			return
+		}
+	}
+
+	session, authenticated, err := s.createLoginSession(c.Request.Context(), req.Username, req.Password, req.Client, turnstile != nil)
 	if authenticated {
 		release()
 		if err != nil {
@@ -1267,7 +1312,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 			status := http.StatusInternalServerError
 			code := "internal_error"
 			message := "登录失败"
-			if s.identityInitErr != nil {
+			if s.identityInitErr != nil || errors.Is(err, errIdentityRequiredForLogin) {
 				status = http.StatusServiceUnavailable
 				code = "identity_unavailable"
 				message = "身份服务不可用"

@@ -37,7 +37,7 @@ const terminals = ref<NetworkTerminal[]>([])
 const localCardsEnabled = ref(false)
 const terminalSelectionError = ref('')
 const terminalSelectionLoading = ref(true)
-const hasProxyTarget = computed(() => localCardsEnabled.value || Boolean(targetTerminal.value))
+const hasOutboundTarget = computed(() => localCardsEnabled.value || Boolean(targetTerminal.value))
 const outboundRequestGate = createLatestRequestGate()
 
 // ══════════════════════════════════════════════════════
@@ -283,7 +283,7 @@ function editOutboundInstance(id: string) {
   if (instance) void openDrawer(instance)
 }
 
-const pollEnabled = computed(() => !initialLoading.value && instances.value.length > 0)
+const pollEnabled = computed(() => activeTab.value === 'outbound' && !initialLoading.value && instances.value.length > 0)
 usePollingScheduler(() => fetchOverview({ silent: true }), 5000, {
   enabled: pollEnabled,
   maxIntervalMs: 60000,
@@ -358,7 +358,7 @@ async function fetchUpstream(opts: { silent?: boolean; initial?: boolean } = {})
   upstreamError.value = null
 
   try {
-    const result = await upstreamStore.fetchAll(targetTerminal.value)
+    const result = await upstreamStore.fetchAll()
     if (!request.isCurrent()) return
     const error = result.ok ? upstreamStore.error : result.error
     if (error) throw error
@@ -422,12 +422,12 @@ async function saveUpstreamForm() {
   try {
     if (editingUpstream.value) {
       // 更新
-      const result = await upstreamStore.updateProxy(form.id, form, targetTerminal.value)
+      const result = await upstreamStore.updateProxy(form.id, form)
       if (!result.ok) throw new Error(result.error.message || '更新失败')
       showUpstreamSaveResult(result.data, '前置代理已更新')
     } else {
       // 新增
-      const result = await upstreamStore.createProxy(form, targetTerminal.value)
+      const result = await upstreamStore.createProxy(form)
       if (!result.ok) throw new Error(result.error.message || '创建失败')
       showUpstreamSaveResult(result.data, '前置代理已创建')
     }
@@ -458,7 +458,7 @@ async function deleteUpstream(proxy: UpstreamProxy) {
   if (!confirmed) return
 
   try {
-    const result = await upstreamStore.deleteProxy(proxy.id, targetTerminal.value)
+    const result = await upstreamStore.deleteProxy(proxy.id)
     if (!result.ok) throw new Error(result.error.message || '删除失败')
     ElMessage.success('前置代理已删除')
     await fetchUpstream()
@@ -503,7 +503,7 @@ async function doUpsertCountryRule() {
     const result = await upstreamStore.upsertCountryRule(selectedCountryCode.value, {
       upstream_proxy_id: countryRuleTargetProxy.value.id,
       enabled: true
-    }, targetTerminal.value)
+    })
     if (!result.ok) throw new Error(result.error.message || '保存规则失败')
     ElMessage.success('国家规则已保存，VoWiFi 重连后生效')
     selectedCountryCode.value = ''
@@ -516,7 +516,7 @@ async function doUpsertCountryRule() {
 
 async function doDeleteCountryRule(countryCode: string) {
   try {
-    const result = await upstreamStore.deleteCountryRule(countryCode, countryRuleTargetProxy.value?.id || '', targetTerminal.value)
+    const result = await upstreamStore.deleteCountryRule(countryCode, countryRuleTargetProxy.value?.id || '')
     if (!result.ok) throw new Error(result.error.message || '删除规则失败')
     ElMessage.success('已从该代理移除这个国家')
     await fetchUpstream()
@@ -527,15 +527,14 @@ async function doDeleteCountryRule(countryCode: string) {
 }
 
 // ── 统一初始化 ──
-function refreshTerminalProxyLists() {
-  if (!hasProxyTarget.value) return
+function refreshOutboundList() {
+  if (activeTab.value !== 'outbound' || !hasOutboundTarget.value) return
   instances.value = []
   devices.value = []
   void fetchOverview({ initial: true })
-  void fetchUpstream({ initial: true })
 }
 
-watch(targetTerminal, refreshTerminalProxyLists)
+watch([targetTerminal, activeTab], refreshOutboundList)
 
 async function loadTerminalProxyTargets() {
   terminalSelectionLoading.value = true
@@ -549,13 +548,16 @@ async function loadTerminalProxyTargets() {
   terminals.value = result.data.terminals
   localCardsEnabled.value = result.data.localCardsEnabled
   if (localCardsEnabled.value || targetTerminal.value) {
-    refreshTerminalProxyLists()
+    refreshOutboundList()
   } else {
     targetTerminal.value = terminals.value.find(terminal => terminal.online)?.id || ''
   }
 }
 
-onMounted(loadTerminalProxyTargets)
+onMounted(() => {
+  void fetchUpstream({ initial: true })
+  void loadTerminalProxyTargets()
+})
 
 // 前置代理轮询
 const autoProbe = ref(true)
@@ -573,7 +575,7 @@ usePollingScheduler(() => fetchUpstream({ silent: true }), upstreamProbeInterval
     <PageHeader :title="t('proxy.title')" :subtitle="t('proxy.subtitle')" />
 
     <el-select
-      v-if="terminals.length"
+      v-if="activeTab === 'outbound' && terminals.length"
       v-model="targetTerminal"
       aria-label="代理所属终端"
       :disabled="drawerOpen || upstreamDrawerOpen || countryRuleDrawerOpen || saving"
@@ -582,21 +584,7 @@ usePollingScheduler(() => fetchUpstream({ silent: true }), upstreamProbeInterval
       <el-option v-if="localCardsEnabled" label="本机" value="" />
       <el-option v-for="terminal in terminals" :key="terminal.id" :value="terminal.id" :label="terminal.name" :disabled="!terminal.online" />
     </el-select>
-    <ErrorState
-      v-if="terminalSelectionError"
-      title="加载插卡终端失败"
-      :message="terminalSelectionError"
-      retry-text="重试"
-      @retry="loadTerminalProxyTargets"
-    />
-    <ErrorState
-      v-else-if="!terminalSelectionLoading && !hasProxyTarget"
-      title="暂无在线插卡终端"
-      message="终端接入后可管理代理。"
-      retry-text="刷新"
-      @retry="loadTerminalProxyTargets"
-    />
-    <section v-else-if="hasProxyTarget" class="proxy-workspace ui-card ui-workspace-glow">
+    <section class="proxy-workspace ui-card ui-workspace-glow">
       <ProxyModeSwitch
         v-model="activeTab"
         :enabled-upstream-count="enabledUpstreamCount"
@@ -633,7 +621,21 @@ usePollingScheduler(() => fetchUpstream({ silent: true }), upstreamProbeInterval
 
         <div v-else key="outbound" class="proxy-workspace-content">
           <ErrorState
-            v-if="loadError"
+            v-if="terminalSelectionError"
+            title="加载插卡终端失败"
+            :message="terminalSelectionError"
+            retry-text="重试"
+            @retry="loadTerminalProxyTargets"
+          />
+          <ErrorState
+            v-else-if="!terminalSelectionLoading && !hasOutboundTarget"
+            title="暂无在线插卡终端"
+            message="终端接入后可管理本地出站代理。"
+            retry-text="刷新"
+            @retry="loadTerminalProxyTargets"
+          />
+          <ErrorState
+            v-else-if="loadError"
             class="m-4"
             title="加载代理配置失败"
             :message="loadError.message"
@@ -643,6 +645,7 @@ usePollingScheduler(() => fetchUpstream({ silent: true }), upstreamProbeInterval
           />
 
           <ProxyOutboundInventory
+            v-if="hasOutboundTarget && !terminalSelectionError"
             :loading="initialLoading"
             :refreshing="refreshing"
             :rows="outboundRows"

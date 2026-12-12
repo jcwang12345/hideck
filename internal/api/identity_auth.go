@@ -20,6 +20,8 @@ const (
 	webSessionGinKey = "identity.web_session"
 )
 
+var errIdentityRequiredForLogin = errors.New("identity service is required for scoped login sessions")
+
 func (s *Server) initializeIdentity() {
 	if db.DB == nil {
 		return
@@ -70,9 +72,21 @@ func (s *Server) authenticateSession(ctx context.Context, token string, now time
 		return identity.Principal{}, identity.WebSession{}, s.identityInitErr
 	}
 	if s.identityService != nil {
-		return s.identityService.Authenticate(ctx, token)
+		principal, session, err := s.identityService.Authenticate(ctx, token)
+		if err != nil {
+			return identity.Principal{}, identity.WebSession{}, err
+		}
+		if session.Client == identity.SessionApp {
+			if principal.Role == identity.RoleAdmin {
+				principal.Role = identity.RoleMember
+			}
+			principal.EnterpriseRole = ""
+		} else if session.Client != identity.SessionWeb || (s.loginTurnstile != nil && !session.TurnstileVerified) {
+			return identity.Principal{}, identity.WebSession{}, identity.ErrUnauthorized
+		}
+		return principal, session, nil
 	}
-	if !s.isLegacySessionTokenValid(token, now) {
+	if s.loginTurnstile != nil || !s.isLegacySessionTokenValid(token, now) {
 		return identity.Principal{}, identity.WebSession{}, identity.ErrUnauthorized
 	}
 	credentials := s.authSnapshot()
@@ -325,6 +339,7 @@ func (s *Server) handleAdminCreateUser(c *gin.Context) {
 		Role           identity.Role           `json:"role"`
 		EnterpriseID   string                  `json:"enterprise_id"`
 		EnterpriseRole identity.EnterpriseRole `json:"enterprise_role"`
+		DepartmentID   string                  `json:"department_id"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_request", "message": "参数错误"})
@@ -337,7 +352,7 @@ func (s *Server) handleAdminCreateUser(c *gin.Context) {
 		writeWeakPassword(c)
 		return
 	}
-	user, err := service.CreateUserWithNickname(c.Request.Context(), request.Username, request.Nickname, request.Password, request.Role, request.EnterpriseID, request.EnterpriseRole)
+	user, err := service.CreateUserWithDepartment(c.Request.Context(), request.Username, request.Nickname, request.Password, request.Role, request.EnterpriseID, request.EnterpriseRole, request.DepartmentID)
 	if err != nil {
 		writeIdentityError(c, err)
 		return
@@ -357,6 +372,7 @@ func (s *Server) handleAdminUpdateUser(c *gin.Context) {
 		Disabled       *bool                    `json:"disabled"`
 		EnterpriseID   *string                  `json:"enterprise_id"`
 		EnterpriseRole *identity.EnterpriseRole `json:"enterprise_role"`
+		DepartmentID   *string                  `json:"department_id"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "code": "invalid_request", "message": "参数错误"})
@@ -369,6 +385,7 @@ func (s *Server) handleAdminUpdateUser(c *gin.Context) {
 		Disabled:       request.Disabled,
 		EnterpriseID:   request.EnterpriseID,
 		EnterpriseRole: request.EnterpriseRole,
+		DepartmentID:   request.DepartmentID,
 	})
 	if err != nil {
 		writeIdentityError(c, err)
@@ -474,7 +491,15 @@ func writeIdentityError(c *gin.Context, err error) {
 	case errors.Is(err, identity.ErrEnterpriseTaken):
 		c.JSON(http.StatusConflict, gin.H{"code": "enterprise_name_taken", "message": "企业名称已存在"})
 	case errors.Is(err, identity.ErrEnterpriseInUse):
-		c.JSON(http.StatusConflict, gin.H{"code": "enterprise_in_use", "message": "请先移出该企业的用户"})
+		c.JSON(http.StatusConflict, gin.H{"code": "enterprise_in_use", "message": "请先移出该企业的用户并删除部门"})
+	case errors.Is(err, identity.ErrDepartmentInvalid):
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_department", "message": "部门名称或归属无效，请检查所属企业和上级部门"})
+	case errors.Is(err, identity.ErrDepartmentNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"code": "department_not_found", "message": "部门不存在"})
+	case errors.Is(err, identity.ErrDepartmentTaken):
+		c.JSON(http.StatusConflict, gin.H{"code": "department_name_taken", "message": "同一上级下已有同名部门"})
+	case errors.Is(err, identity.ErrDepartmentInUse):
+		c.JSON(http.StatusConflict, gin.H{"code": "department_in_use", "message": "请先移出部门成员和下级部门"})
 	case errors.Is(err, identity.ErrInvalidCredentials):
 		c.JSON(http.StatusUnauthorized, gin.H{"status": "error", "code": "invalid_credentials", "message": "用户名或密码错误"})
 	case errors.Is(err, identity.ErrUnauthorized):

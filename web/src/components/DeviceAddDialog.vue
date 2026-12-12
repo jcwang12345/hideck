@@ -133,7 +133,7 @@ watch(
             </template>
           </div>
           <div v-if="d.degraded" class="add-device-option-warn">
-            {{ d.hardware_kind === 'pcsc' ? '读卡器内没有可用卡片，暂不可添加。' : '无法读取 IMEI（控制口可能挂死），请稍后重试。' }}
+            {{ d.hardware_kind === 'pcsc' ? '读卡器内没有可用卡片，暂不可添加。' : '暂未读取到 IMEI，无法确认设备身份。' }}
           </div>
         </button>
         <div v-if="unconfiguredDiscovered.length === 0" class="add-device-empty">

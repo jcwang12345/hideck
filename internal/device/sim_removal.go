@@ -38,9 +38,14 @@ func (p *Pool) reconcilePolledSIM(worker *Worker) {
 	if !p.workerLifecycleOwnerCurrent(owner) {
 		return
 	}
+	releasePoll, pollAllowed := p.tryCardOnlyQMIPoll(worker)
+	if !pollAllowed {
+		return
+	}
 	ctx, cancel := context.WithTimeout(p.Context(), 3*time.Second)
 	iccid, _ := reader.GetICCIDLive(ctx)
 	cancel()
+	releasePoll()
 
 	worker.cacheMu.RLock()
 	previous := normalizeSIMIdentityForCompare(worker.state.Identity.ICCID)

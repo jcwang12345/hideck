@@ -263,6 +263,8 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 		p.mu.Unlock()
 		return nil, fmt.Errorf("%s", FreeDeviceWorkerLimitMessage())
 	}
+	p.terminalSIMOwnershipFrozen = true
+	p.projectTerminalSIMConfigLocked(devCfg.ID, &devCfg)
 	p.rebuilding[devCfg.ID] = true
 	attempt := p.beginRebuildAttemptLocked(devCfg.ID)
 	p.mu.Unlock()
@@ -448,7 +450,11 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 			md := matched.ToQMIManagerDevice()
 			managerDevice = &md
 		}
-		qmiCore = qmicore.New(devCfg, managerDevice)
+		if p.IsTerminalSIMReserved(devCfg.ID) && backendMode == backend.BackendQMI {
+			qmiCore = qmicore.NewSIMOnly(devCfg, managerDevice)
+		} else {
+			qmiCore = qmicore.New(devCfg, managerDevice)
+		}
 	}
 	var mbimCore *mbimcore.Manager
 	var mbimSource backend.MBIMSource
@@ -759,7 +765,12 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 		p.enterAirplaneModeFromPolicy(w, "device_bind_default")
 	}
 
+	cardOnlyQMI := p.isCardOnlyQMI(w)
 	go func(worker *Worker) {
+		// The startup policy retry below hydrates live identity for card-only QMI slots.
+		if cardOnlyQMI {
+			return
+		}
 		select {
 		case <-p.ctx.Done():
 			return
@@ -787,8 +798,9 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 			case <-time.After(delay):
 			}
 
-			_, err := p.refreshIdentityAndApplyCardPolicy(worker, "startup_post_apply")
-			if err == nil && worker.CurrentICCID() != "" {
+			identity, err := p.refreshIdentityAndApplyCardPolicy(worker, "startup_post_apply")
+			if err == nil && worker.CurrentICCID() != "" &&
+				(!cardOnlyQMI || (identity.ICCID != "" && identity.IMSI != "")) {
 				return
 			}
 
@@ -801,6 +813,9 @@ func (p *Pool) AddWorkerFromConfig(devCfg config.DeviceConfig) (*Worker, error) 
 	}(w)
 
 	go func(worker *Worker) {
+		if cardOnlyQMI {
+			return
+		}
 		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()
 		for {

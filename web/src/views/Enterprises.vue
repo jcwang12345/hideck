@@ -7,6 +7,7 @@ import { billingDateTime, billingToday, cny } from '../services/billing'
 import { toAppError } from '../services/http'
 import { useAuthStore } from '../stores/auth'
 import { formatDuration } from '../utils/phone'
+import { departmentOptions, departmentTree, type DepartmentNode } from '../utils/enterpriseDepartments'
 import type { AuthUser } from '../types/admin-resources'
 
 const auth = useAuthStore()
@@ -15,22 +16,52 @@ const users = ref<AuthUser[]>([])
 const invoices = ref<EnterpriseInvoice[]>([])
 const month = ref(billingToday().slice(0, 7))
 const user = ref('')
-const editing = ref<Enterprise | null>(null)
+type OrganizationRow = {
+  id: string
+  name: string
+  enterpriseID: string
+  parentID: string
+  kind: 'enterprise' | 'department'
+  children: OrganizationRow[]
+}
+const editing = ref<Pick<OrganizationRow, 'id' | 'kind' | 'enterpriseID'> | null>(null)
 const editingOpen = ref(false)
 const saving = ref(false)
 const name = ref('')
+const parentID = ref('')
 const error = ref('')
 const loading = ref(false)
 let revision = 0
 
+function departmentRow(row: DepartmentNode): OrganizationRow {
+  return {
+    id: row.id, name: row.name, enterpriseID: row.enterprise_id, parentID: row.parent_id,
+    kind: 'department', children: row.children.map(departmentRow)
+  }
+}
+
+const organization = computed<OrganizationRow[]>(() => enterprises.value.map(row => ({
+  id: row.id, name: row.name, enterpriseID: row.id, parentID: '',
+  kind: 'enterprise', children: departmentTree(row.departments).map(departmentRow)
+})))
+const parentOptions = computed(() => {
+  const node = editing.value
+  if (node?.kind !== 'department') return []
+  const enterprise = enterprises.value.find(row => row.id === node.enterpriseID)
+  return departmentOptions(enterprise?.departments ?? []).filter(row => row.id !== node.id && !row.ancestorIDs.includes(node.id))
+})
+const editorTitle = computed(() => {
+  const node = editing.value
+  if (node?.kind === 'department') return node.id ? '编辑部门' : '添加部门'
+  return node ? '编辑企业' : '新建企业'
+})
+
 const totals = computed(() => invoices.value.reduce(
   (total, row) => ({
-    monthly: total.monthly + row.monthly_cents,
     usage: total.usage + row.usage_cents,
     count: total.count + row.calls,
-    connected: total.connected + row.connected_seconds,
-    amount: total.amount + row.total_cents
-  }), { monthly: 0, usage: 0, count: 0, connected: 0, amount: 0 }
+    connected: total.connected + row.connected_seconds
+  }), { usage: 0, count: 0, connected: 0 }
 ))
 
 async function load() {
@@ -57,9 +88,17 @@ async function load() {
   }
 }
 
-function edit(row: Enterprise | null) {
+function edit(row: OrganizationRow | null) {
   editing.value = row
   name.value = row?.name ?? ''
+  parentID.value = row?.parentID ?? ''
+  editingOpen.value = true
+}
+
+function addDepartment(parent: OrganizationRow) {
+  editing.value = { id: '', kind: 'department', enterpriseID: parent.enterpriseID }
+  name.value = ''
+  parentID.value = parent.kind === 'department' ? parent.id : ''
   editingOpen.value = true
 }
 
@@ -67,7 +106,12 @@ async function save() {
   if (saving.value || !name.value.trim()) return
   saving.value = true
   try {
-    await enterpriseService.save(name.value.trim(), editing.value?.id)
+    const node = editing.value
+    if (node?.kind === 'department') {
+      await enterpriseService.saveDepartment(node.enterpriseID, { name: name.value.trim(), parent_id: parentID.value }, node.id)
+    } else {
+      await enterpriseService.save(name.value.trim(), node?.id)
+    }
     editingOpen.value = false
     await load()
   } catch (cause) {
@@ -77,14 +121,16 @@ async function save() {
   }
 }
 
-async function remove(row: Enterprise) {
+async function remove(row: OrganizationRow) {
+  const label = row.kind === 'enterprise' ? '企业' : '部门'
   try {
-    await ElMessageBox.confirm(`确定删除「${row.name}」？`, '删除企业', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除「${row.name}」？`, `删除${label}`, { type: 'warning' })
   } catch {
     return
   }
   try {
-    await enterpriseService.remove(row.id)
+    if (row.kind === 'department') await enterpriseService.removeDepartment(row.enterpriseID, row.id)
+    else await enterpriseService.remove(row.id)
     await load()
   } catch (cause) {
     ElMessage.error(toAppError(cause).message)
@@ -97,18 +143,23 @@ watch([month, user], () => { invoices.value = []; void load() })
 
 <template>
   <main class="app-page">
-    <PageHeader :title="auth.isAdmin ? '企业管理' : '企业账单'" :subtitle="auth.isAdmin ? '创建企业后，在用户管理中设置企业归属和角色。' : '按当前企业成员汇总每月账单。'">
+    <PageHeader :title="auth.isAdmin ? '企业管理' : '企业账单'" :subtitle="auth.isAdmin ? '维护企业和部门，在用户管理中分配员工归属。' : '按当前企业成员汇总每月账单。'">
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
         <el-button v-if="auth.isAdmin" type="primary" @click="edit(null)">新建企业</el-button>
       </template>
     </PageHeader>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <section v-if="auth.isAdmin" class="ui-card panel" aria-label="企业列表">
-      <el-table :data="enterprises" empty-text="暂无企业">
-        <el-table-column prop="name" label="企业名称" min-width="160" />
-        <el-table-column label="操作" width="150">
+    <section v-if="auth.isAdmin" class="ui-card panel" aria-label="企业和部门">
+      <el-table :data="organization" row-key="id" :indent="22" default-expand-all empty-text="暂无企业">
+        <el-table-column label="企业 / 部门" min-width="185">
           <template #default="{ row }">
+            <span :class="{ 'organization-root': row.kind === 'enterprise' }">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="220">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="addDepartment(row)">{{ row.kind === 'enterprise' ? '添加部门' : '添加子部门' }}</el-button>
             <el-button link type="primary" @click="edit(row)">编辑</el-button>
             <el-button link type="danger" @click="remove(row)">删除</el-button>
           </template>
@@ -123,11 +174,9 @@ watch([month, user], () => { invoices.value = []; void load() })
         </el-select>
       </div>
       <dl class="totals">
-        <div><dt>月费</dt><dd>{{ cny(totals.monthly) }}</dd></div>
         <div><dt>通话费</dt><dd>{{ cny(totals.usage) }}</dd></div>
         <div><dt>计费通话</dt><dd>{{ totals.count }}</dd></div>
-        <div><dt>接通时长合计</dt><dd>{{ formatDuration(totals.connected) }}</dd></div>
-        <div><dt>合计</dt><dd>{{ cny(totals.amount) }}</dd></div>
+        <div><dt>接通时长</dt><dd>{{ formatDuration(totals.connected) }}</dd></div>
       </dl>
       <el-table :data="invoices" :empty-text="loading ? '正在加载' : '该账期暂无账单'">
         <el-table-column type="expand">
@@ -137,6 +186,12 @@ watch([month, user], () => { invoices.value = []; void load() })
                 <el-table-column label="开始时间（北京时间）" min-width="169">
                   <template #default="{ row: call }">{{ billingDateTime(call.started_at) }}</template>
                 </el-table-column>
+                <el-table-column label="主叫号码" min-width="128">
+                  <template #default="{ row: call }">{{ call.source_number || '—' }}</template>
+                </el-table-column>
+                <el-table-column label="被叫号码" min-width="128">
+                  <template #default="{ row: call }">{{ call.peer || '—' }}</template>
+                </el-table-column>
                 <el-table-column label="接通时长" min-width="96">
                   <template #default="{ row: call }">{{ formatDuration(call.connected_seconds) }}</template>
                 </el-table-column>
@@ -145,20 +200,24 @@ watch([month, user], () => { invoices.value = []; void load() })
           </template>
         </el-table-column>
         <el-table-column prop="username" label="成员" min-width="100" />
-        <el-table-column label="月费" min-width="90"><template #default="{ row }">{{ cny(row.monthly_cents) }}</template></el-table-column>
         <el-table-column label="通话费" min-width="90"><template #default="{ row }">{{ cny(row.usage_cents) }}</template></el-table-column>
         <el-table-column prop="calls" label="计费通话" min-width="85" />
         <el-table-column label="接通时长" min-width="96">
           <template #default="{ row }">{{ formatDuration(row.connected_seconds) }}</template>
         </el-table-column>
         <el-table-column prop="billed_seconds" label="计费秒数" min-width="85" />
-        <el-table-column label="合计" min-width="90"><template #default="{ row }">{{ cny(row.total_cents) }}</template></el-table-column>
       </el-table>
     </section>
-    <el-dialog v-if="auth.isAdmin" v-model="editingOpen" :title="editing ? '编辑企业' : '新建企业'" width="min(460px, 94vw)">
+    <el-dialog v-if="auth.isAdmin" v-model="editingOpen" :title="editorTitle" width="min(460px, 94vw)">
       <el-form label-position="top" @submit.prevent="save">
-        <el-form-item label="企业名称" required><el-input v-model="name" maxlength="120" /></el-form-item>
-        <el-button type="primary" native-type="submit" :disabled="!name.trim()" :loading="saving">保存企业</el-button>
+        <el-form-item :label="editing?.kind === 'department' ? '部门名称' : '企业名称'" required><el-input v-model="name" maxlength="120" /></el-form-item>
+        <el-form-item v-if="editing?.kind === 'department'" label="上级部门">
+          <el-select v-model="parentID" :empty-values="[null, undefined]" aria-label="上级部门" filterable>
+            <el-option label="直接隶属企业" value="" />
+            <el-option v-for="department in parentOptions" :key="department.id" :label="department.label" :value="department.id" />
+          </el-select>
+        </el-form-item>
+        <el-button type="primary" native-type="submit" :disabled="!name.trim()" :loading="saving">保存</el-button>
       </el-form>
     </el-dialog>
   </main>
@@ -166,6 +225,7 @@ watch([month, user], () => { invoices.value = []; void load() })
 
 <style scoped>
 .panel { padding: 16px; min-width: 0; margin-top: 12px; }
+.organization-root { font-weight: 650; color: var(--ui-text); }
 .filters { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .filters input { color: var(--ui-text); border: 1px solid var(--ui-border); border-radius: 6px; min-height: 32px; padding: 3px 8px; background: var(--ui-surface); }
 .filters :deep(.el-select) { width: 180px; }

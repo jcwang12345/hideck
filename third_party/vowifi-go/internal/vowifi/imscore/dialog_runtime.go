@@ -3,6 +3,7 @@ package imscore
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"time"
 
@@ -141,7 +142,13 @@ func (s *Service) sendDialogRequestByMode(
 		logDialogInviteRequest(request, handle)
 	}
 	if request.IsAck() {
-		return nil, s.writeDialogACK(ctx, request, sender)
+		s.traceDialogACK(request, handle)
+		wire := request.String()
+		if err := s.writeDialogACK(ctx, request, sender, wire); err != nil {
+			return nil, err
+		}
+		s.scheduleInitialInviteACKReplay(handle, request, sender, wire)
+		return nil, nil
 	}
 	callbacks := sipTransactionCallbacks{}
 	if options.OnResponse != nil && template.Method == sip.INVITE {
@@ -208,6 +215,7 @@ func (s *Service) writeDialogACK(
 	ctx context.Context,
 	request *sip.Request,
 	sender func(string) error,
+	wire string,
 ) error {
 	if err := contextError(ctx); err != nil {
 		return err
@@ -215,7 +223,7 @@ func (s *Service) writeDialogACK(
 	if sender == nil {
 		return errors.New("dialog SIP transport sender 为空")
 	}
-	err := sender(request.String())
+	err := sender(wire)
 	s.handleDialogRequestError(request, err)
 	return err
 }
@@ -233,14 +241,24 @@ func (s *Service) prepareDialogRequest(
 ) (*sip.Request, func(string) error, bool, error) {
 	request := stripDialogOwnedHeaders(template)
 	handle.mu.Lock()
-	defer handle.mu.Unlock()
 	if handle.closed {
+		handle.mu.Unlock()
 		return nil, nil, false, errors.New("dialog 已关闭")
 	}
 	applyDialogRecipient(request, handle)
 	applyDialogCoreHeaders(s, request, handle)
 	request.SetTransport(handle.inviteRequest.Transport())
-	return request, s.dialogSenderLocked(handle), handle.server != nil, nil
+	sender := s.dialogSenderLocked(handle)
+	server := handle.server != nil
+	var peer net.Conn
+	if s.uses310280InitialACKProfile() && initialTCPACK(handle, request) {
+		// ACK does not refresh the dialog target. Do not advertise a second
+		// Contact binding to the interconnect on this request.
+		request.RemoveHeader("Contact")
+		peer = handle.initialACKPeer
+	}
+	handle.mu.Unlock()
+	return request, s.initialACKSender(peer, sender), server, nil
 }
 
 func logDialogInviteRequest(request *sip.Request, handle *imscoreDialogHandle) {

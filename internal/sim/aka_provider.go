@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -59,6 +60,25 @@ func (d *ATAKAProvider) withDevice(kv ...interface{}) []interface{} {
 	return out
 }
 
+// Modem errors may contain the full command or response, including AKA data.
+// Only stable categories are safe to include in an AKA diagnostic.
+func akaErrorCategory(err error) string {
+	switch {
+	case errors.Is(err, swusim.ErrAuthFailure):
+		return "card_rejected"
+	case errors.Is(err, swusim.ErrSyncFailure):
+		return "card_resynchronization_required"
+	case errors.Is(err, swusim.ErrAPDUBusy):
+		return "card_busy"
+	case errors.Is(err, context.Canceled):
+		return "operation_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "operation_timeout"
+	default:
+		return "transport_or_protocol_failure"
+	}
+}
+
 // NewATAKAProvider 创建通用 AT AKA 驱动封装，用于读取 SIM 信息与执行 AKA 计算。
 func NewATAKAProvider(m ATModem) *ATAKAProvider {
 	return &ATAKAProvider{m: m}
@@ -111,9 +131,9 @@ func (d *ATAKAProvider) CalculateAKAWithPreference(rand16, autn16 []byte, prefer
 		res, err := d.calculateAKAOnUSIM(rand16, autn16)
 		if err != nil {
 			if errors.Is(err, swusim.ErrSyncFailure) {
-				logger.Warn("AKA 同步失败，上送 AUTS", d.withDevice("err", err, "auts_len", len(res.AUTS))...)
+				logger.Warn("AKA 同步失败，上送 AUTS", d.withDevice("error_category", akaErrorCategory(err), "auts_len", len(res.AUTS))...)
 			} else {
-				logger.Error("AKA 计算失败：USIM 模式失败", d.withDevice("err", err)...)
+				logger.Error("AKA 计算失败：USIM 模式失败", d.withDevice("error_category", akaErrorCategory(err))...)
 			}
 			return res, err
 		}
@@ -133,10 +153,10 @@ func (d *ATAKAProvider) CalculateAKAWithPreference(rand16, autn16 []byte, prefer
 			)...)
 		return res, nil
 	} else {
-		if errors.Is(err, swusim.ErrSyncFailure) || pref == AKAAppPreferenceISIMStrict {
+		if errors.Is(err, swusim.ErrSyncFailure) || errors.Is(err, swusim.ErrAuthFailure) || pref == AKAAppPreferenceISIMStrict {
 			return res, err
 		}
-		logger.Warn("ISIM 逻辑通道 AKA 失败，回退 USIM 逻辑通道", d.withDevice("err", err)...)
+		logger.Warn("ISIM 逻辑通道 AKA 失败，回退 USIM 逻辑通道", d.withDevice("error_category", akaErrorCategory(err))...)
 	}
 
 	res, err := d.calculateAKAOnUSIM(rand16, autn16)
@@ -171,11 +191,11 @@ func (d *ATAKAProvider) resolveLogicalChannelAID(app string, fallbackAID string,
 				return full, source, nil
 			} else {
 				logger.Warn("SIMAuth 原生 AID 不可用，尝试 EF_DIR 兜底",
-					d.withDevice("app", app, "resolved_aid", aid, "expected_prefix", expectedPrefix, "err", verr)...)
+					d.withDevice("app", app, "expected_prefix", expectedPrefix, "error_category", akaErrorCategory(verr))...)
 			}
 		} else {
 			logger.Warn("SIMAuth 原生 AID 解析失败，尝试 EF_DIR 兜底",
-				d.withDevice("app", app, "fallback_aid", fallback, "err", err)...)
+				d.withDevice("app", app, "fallback_aid", fallback, "error_category", akaErrorCategory(err))...)
 		}
 	}
 
@@ -207,7 +227,7 @@ func (d *ATAKAProvider) openLogicalChannelWithCandidates(label, app, primaryAID,
 		return ch, aid, source, nil
 	}
 	logger.Warn(label+" 逻辑通道打开失败",
-		d.withDevice("app", app, "aid", aid, "aid_source", source, "err", err)...)
+		d.withDevice("app", app, "aid", aid, "aid_source", source, "error_category", akaErrorCategory(err))...)
 	return 0, "", "", err
 }
 
@@ -224,7 +244,7 @@ func (d *ATAKAProvider) calculateAKAOnUSIM(rand16, autn16 []byte) (AKAResult, er
 	logger.Debug("USIM 逻辑通道已打开", d.withDevice("channel", ch, "aid", openedAID, "aid_source", openedSource)...)
 	defer func() {
 		if err := d.m.CloseLogicalChannel(ch); err != nil {
-			logger.Warn("关闭 USIM 逻辑通道失败", d.withDevice("channel", ch, "err", err)...)
+			logger.Warn("关闭 USIM 逻辑通道失败", d.withDevice("channel", ch, "error_category", akaErrorCategory(err))...)
 		}
 	}()
 
@@ -237,17 +257,17 @@ func (d *ATAKAProvider) calculateAKAOnUSIM(rand16, autn16 []byte) (AKAResult, er
 		logger.Debug("AKA 使用的 SIM 应用", d.withDevice("app", "USIM", "channel", ch)...)
 		return res, nil
 	}
-	if errors.Is(err, swusim.ErrSyncFailure) {
+	if errors.Is(err, swusim.ErrSyncFailure) || errors.Is(err, swusim.ErrAuthFailure) {
 		return res, err
 	}
-	logger.Warn("USIM 逻辑通道首选 APDU 失败，尝试带 Le 变体", d.withDevice("err", err)...)
+	logger.Warn("USIM 逻辑通道首选 APDU 失败，尝试带 Le 变体", d.withDevice("error_category", akaErrorCategory(err))...)
 
 	apdu2, err2 := BuildUSIMAuthAPDU(rand16, autn16, true)
 	if err2 != nil {
 		return AKAResult{}, err2
 	}
 	res2, err2 := d.sendLogicalAuth(ch, apdu2)
-	if err2 == nil || errors.Is(err2, swusim.ErrSyncFailure) {
+	if err2 == nil || errors.Is(err2, swusim.ErrSyncFailure) || errors.Is(err2, swusim.ErrAuthFailure) {
 		if err2 == nil {
 			logger.Debug("AKA 使用的 SIM 应用", d.withDevice("app", "USIM", "channel", ch)...)
 		}
@@ -269,7 +289,7 @@ func (d *ATAKAProvider) calculateAKAOnISIMLogicalChannel(rand16, autn16 []byte) 
 	logger.Debug("ISIM 逻辑通道已打开", d.withDevice("channel", ch, "aid", isimAID, "aid_source", aidSource)...)
 	defer func() {
 		if err := d.m.CloseLogicalChannel(ch); err != nil {
-			logger.Warn("关闭 ISIM 逻辑通道失败", d.withDevice("channel", ch, "err", err)...)
+			logger.Warn("关闭 ISIM 逻辑通道失败", d.withDevice("channel", ch, "error_category", akaErrorCategory(err))...)
 		}
 	}()
 
@@ -278,17 +298,17 @@ func (d *ATAKAProvider) calculateAKAOnISIMLogicalChannel(rand16, autn16 []byte) 
 		return AKAResult{}, err
 	}
 	res, err := d.sendLogicalAuth(ch, apdu)
-	if err == nil || errors.Is(err, swusim.ErrSyncFailure) {
+	if err == nil || errors.Is(err, swusim.ErrSyncFailure) || errors.Is(err, swusim.ErrAuthFailure) {
 		return res, err
 	}
-	logger.Warn("ISIM 逻辑通道首选 APDU 失败，尝试带 Le 变体", d.withDevice("err", err)...)
+	logger.Warn("ISIM 逻辑通道首选 APDU 失败，尝试带 Le 变体", d.withDevice("error_category", akaErrorCategory(err))...)
 
 	apdu2, err2 := BuildUSIMAuthAPDU(rand16, autn16, true)
 	if err2 != nil {
 		return AKAResult{}, err2
 	}
 	res2, err2 := d.sendLogicalAuth(ch, apdu2)
-	if err2 == nil || errors.Is(err2, swusim.ErrSyncFailure) {
+	if err2 == nil || errors.Is(err2, swusim.ErrSyncFailure) || errors.Is(err2, swusim.ErrAuthFailure) {
 		return res2, err2
 	}
 	return AKAResult{}, fmt.Errorf("ISIM 逻辑通道 AKA 失败: first=%v second=%v", err, err2)
@@ -310,7 +330,7 @@ func (d *ATAKAProvider) sendAPDUOnLogicalChannel(channel int, apdu []byte) (body
 		respHex, err := d.m.TransmitAPDU(channel, hexAPDU)
 		if err != nil {
 			logger.Warn("APDU 执行失败",
-				d.withDevice("channel", channel, "apdu", maskHexString(hexAPDU), "err", err)...)
+				d.withDevice("channel", channel, "apdu", maskHexString(hexAPDU), "error_category", akaErrorCategory(err))...)
 			return nil, err
 		}
 		resp, err := hex.DecodeString(respHex)

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iniwex5/vowifi-go/runtimehost"
 	"github.com/stretchr/testify/require"
 	"github.com/yibaiba/hideck/internal/config"
 	"github.com/yibaiba/hideck/internal/device"
@@ -104,6 +105,7 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 
 	var lock sync.Mutex
 	added := map[string]bool{}
+	listBusy := map[string]bool{}
 	start := func(index int) (stop context.CancelFunc, done <-chan struct{}) {
 		id := ids[index]
 		tokenFile := filepath.Join(t.TempDir(), "terminal.token")
@@ -119,6 +121,9 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 				defer lock.Unlock()
 				switch request.Operation {
 				case "GET /devices":
+					if listBusy[id] {
+						return terminal.Reply{Status: http.StatusServiceUnavailable, Body: []byte(`{"code":"terminal_busy"}`)}
+					}
 					if request.Query != "" {
 						return terminal.Reply{Status: 400}
 					}
@@ -135,13 +140,17 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 					return terminal.Reply{Status: 404}
 				case terminalResourceInventoryOperation:
 					return terminal.Reply{Status: 200, Body: []byte(`[
-						{"id":"wwan0","online":true,"iccid":"8901000000000000071","number":"+12025550171"},
+						{"id":"wwan0","online":true,"iccid":"8901000000000000071","imsi":"310240123456789","number":"+12025550171"},
 						{"id":"replacement","online":true,"iccid":"8901000000000000071","number":"+12025550171"},
 						{"id":"missing","online":true,"iccid":"8901000000000000071","number":"+12025550171"},
 						{"id":"switching","online":true,"switching":true,"iccid":"8901000000000000071","number":"+12025550171"}
 					]`)}
 				case "GET /devices/:device_id/overview":
-					return terminal.Reply{Status: 200, Body: []byte(fmt.Sprintf(`{"devices":[{"id":%q,"name":%q}]}`, request.DeviceID, id))}
+					iccid := "8901000000000000071"
+					if request.Query == "stale=1" {
+						iccid = "8901000000000000072"
+					}
+					return terminal.Reply{Status: 200, Body: []byte(fmt.Sprintf(`{"devices":[{"id":%q,"name":%q,"modem":{"iccid":%q},"vowifi_active":false}]}`, request.DeviceID, id, iccid))}
 				case "GET /devices/discovered":
 					if request.Query != "with_imei=1" {
 						return terminal.Reply{Status: 400}
@@ -156,6 +165,8 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 					}
 					_ = terminal.SendProgress(rpcCtx, json.RawMessage(`{"step":"progress","msg":"install","pct":65}`))
 					return terminal.Reply{Status: 200, Body: []byte(`{"step":"done","pct":100}`)}
+				case "GET /devices/:device_id/esim":
+					return terminal.Reply{Status: 500, Body: []byte(`{"error":"未发现任何 eUICC: open logical channel: QMI 服务未就绪: UIM"}`)}
 				case "GET /upstream-proxies":
 					return terminal.Reply{Status: 200, Body: []byte(fmt.Sprintf(`[{"id":%q}]`, id))}
 				case "POST /devices/:device_id/actions/at":
@@ -177,6 +188,17 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 		statuses := hub.List()
 		return statuses[0].Online && statuses[1].Online
 	}, 3*time.Second, 10*time.Millisecond)
+	cloudID := terminal.DeviceKey("rack-a", "wwan0")
+	cloudGeneration := hub.ConnectionGeneration("rack-a")
+	s.SetCloudSIMVoiceState(func(id string) (CloudSIMVoiceState, bool) {
+		return CloudSIMVoiceState{
+			Generation: cloudGeneration,
+			Identity:   terminal.SIMIdentity{ICCID: "8901000000000000071", IMSI: "310240123456789"},
+			Number:     "+12025550211",
+			Runtime: runtimehost.State{DeviceID: cloudID, Phase: "ready", ProxyID: "center-egress",
+				SIMReady: true, AccessReady: true, TunnelReady: true, IMSReady: true},
+		}, id == cloudID
+	})
 
 	request := func(method, path, token, body string, status int) string {
 		t.Helper()
@@ -189,6 +211,29 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 	require.Contains(t, list, "rack-a")
 	require.Contains(t, list, "rack-b")
 	require.Contains(t, list, `"local_cards_enabled":false`)
+	lock.Lock()
+	listBusy["rack-a"] = true
+	lock.Unlock()
+	request(http.MethodGet, "/api/devices?terminal_id=rack-a", admin, "", http.StatusServiceUnavailable)
+	lock.Lock()
+	delete(listBusy, "rack-a")
+	lock.Unlock()
+	request(http.MethodGet, "/api/devices?terminal_id=rack-a", admin, "", http.StatusOK)
+	lock.Lock()
+	listBusy["rack-a"] = true
+	lock.Unlock()
+	stale := performIdentityRequest(router, http.MethodGet, "/api/devices?terminal_id=rack-a&rail=1", admin, "")
+	require.Equal(t, http.StatusOK, stale.Code, stale.Body.String())
+	require.Equal(t, "true", stale.Header().Get("X-Device-Inventory-Stale"))
+	require.Contains(t, stale.Body.String(), cloudID)
+	require.Contains(t, stale.Body.String(), `"control_online":false`)
+	require.NotContains(t, stale.Body.String(), `"vowifi_runtime"`)
+	lock.Lock()
+	delete(listBusy, "rack-a")
+	lock.Unlock()
+	esimPending := request(http.MethodGet, "/api/devices/"+cloudID+"/esim", admin, "", http.StatusServiceUnavailable)
+	require.Contains(t, esimPending, esimUIMNotReadyCode)
+	require.NotContains(t, esimPending, "未发现任何 eUICC")
 	request(http.MethodGet, "/api/terminals", "", "", 401)
 	badAgent := httptest.NewRequest(http.MethodGet, terminal.ConnectPath, nil)
 	badAgent.Header.Set("X-Sky-Card-Terminal", "rack-a")
@@ -221,7 +266,15 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(request(http.MethodGet, "/api/devices?terminal_id="+id+"&rail=1", admin, "", 200)), &rail))
 		require.Len(t, rail.Devices, 4)
 		require.Equal(t, "354000012345678", rail.Devices[0].RailIMEI)
-		require.Equal(t, "+12025550171", rail.Devices[0].RailPhone)
+		if key == cloudID {
+			require.Equal(t, "+12025550211", rail.Devices[0].RailPhone)
+			require.True(t, rail.Devices[0].VoWiFiActive)
+			require.NotNil(t, rail.Devices[0].VoWiFiRuntime)
+			require.True(t, rail.Devices[0].VoWiFiRuntime.IMSReady)
+		} else {
+			require.Equal(t, "+12025550171", rail.Devices[0].RailPhone)
+			require.Nil(t, rail.Devices[0].VoWiFiRuntime)
+		}
 		require.Empty(t, rail.Devices[1].RailPhone, "ICCID changed")
 		require.Equal(t, "355100012345670", rail.Devices[2].RailIMEI)
 		require.Empty(t, rail.Devices[2].RailPhone, "device absent")
@@ -231,6 +284,14 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 		require.NotContains(t, identities, `"rail_phone"`)
 		detail := request(http.MethodGet, "/api/devices/"+key+"/overview", admin, "", 200)
 		require.Contains(t, detail, key)
+		if key == cloudID {
+			require.Contains(t, detail, `"vowifi_active":true`)
+			require.Contains(t, detail, `"ims_ready":true`)
+			require.Contains(t, detail, `"local_phone":"+12025550211"`)
+			stale := request(http.MethodGet, "/api/devices/"+key+"/overview?stale=1", admin, "", 200)
+			require.Contains(t, stale, `"vowifi_active":false`)
+			require.NotContains(t, stale, `"local_phone"`)
+		}
 		result := request(http.MethodPost, "/api/devices/"+key+"/actions/at", admin, `{"cmd":"AT"}`, 200)
 		require.JSONEq(t, fmt.Sprintf(`{"response":%q}`, id), result)
 		proxies := request(http.MethodGet, "/api/upstream-proxies?terminal_id="+id, admin, "", 200)
@@ -254,7 +315,9 @@ func TestNetworkTerminalDeviceManagement(t *testing.T) {
 	request(http.MethodGet, "/api/devices?terminal_id=rack-b", admin, "", 200)
 	_, _ = start(0)
 	require.Eventually(t, func() bool { return hub.List()[0].Online }, 3*time.Second, 10*time.Millisecond)
-	request(http.MethodGet, "/api/devices?terminal_id=rack-a", admin, "", 200)
+	listAfterReconnect := request(http.MethodGet, "/api/devices?terminal_id=rack-a", admin, "", 200)
+	require.Contains(t, listAfterReconnect, `"vowifi_active":false`)
+	require.NotContains(t, listAfterReconnect, `"vowifi_runtime"`)
 }
 
 func TestTerminalAdapterUsesExistingDiscovery(t *testing.T) {

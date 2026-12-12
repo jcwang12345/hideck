@@ -47,15 +47,23 @@ var (
 )
 
 type Credential struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	TokenSHA256 string `json:"token_sha256"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	TokenSHA256  string `json:"token_sha256"`
+	CloudSIM     bool   `json:"cloud_sim,omitempty"`
+	QualityGroup string `json:"quality_group,omitempty"`
+}
+
+type QualityPeer struct {
+	ID     string
+	Online bool
 }
 
 type Status struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Online bool   `json:"online"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Online   bool   `json:"online"`
+	CloudSIM bool   `json:"cloud_sim,omitempty"`
 }
 
 type Request struct {
@@ -93,9 +101,11 @@ type peer struct {
 }
 
 type enrolledTerminal struct {
-	name string
-	hash [sha256.Size]byte
-	peer *peer
+	name         string
+	hash         [sha256.Size]byte
+	peer         *peer
+	cloudSIM     bool
+	qualityGroup string
 }
 
 type Hub struct {
@@ -162,6 +172,9 @@ func NewHub(entries []Credential) (*Hub, error) {
 		if !validID(entry.ID) || h.terminals[entry.ID] != nil {
 			return nil, fmt.Errorf("invalid or duplicate terminal ID %q", entry.ID)
 		}
+		if entry.QualityGroup != "" && !terminalIDPattern.MatchString(entry.QualityGroup) {
+			return nil, fmt.Errorf("invalid quality group for terminal %q", entry.ID)
+		}
 		digest, err := hex.DecodeString(entry.TokenSHA256)
 		if err != nil || len(digest) != sha256.Size {
 			return nil, fmt.Errorf("invalid token hash for terminal %q", entry.ID)
@@ -175,7 +188,7 @@ func NewHub(entries []Credential) (*Hub, error) {
 		if name == "" {
 			name = entry.ID
 		}
-		h.terminals[entry.ID] = &enrolledTerminal{name: name, hash: hash}
+		h.terminals[entry.ID] = &enrolledTerminal{name: name, hash: hash, cloudSIM: entry.CloudSIM, qualityGroup: entry.QualityGroup}
 	}
 	return h, nil
 }
@@ -201,9 +214,26 @@ func (h *Hub) List() []Status {
 	defer h.mu.RUnlock()
 	result := make([]Status, 0, len(h.terminals))
 	for id, t := range h.terminals {
-		result = append(result, Status{ID: id, Name: t.name, Online: t.peer != nil && t.peer.session.control.Load() != nil})
+		result = append(result, Status{ID: id, Name: t.name, Online: t.peer != nil && t.peer.session.control.Load() != nil, CloudSIM: t.cloudSIM})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	return result
+}
+
+// QualityPeers lists other explicitly enrolled workers permitted to share recordings.
+func (h *Hub) QualityPeers(id string) []QualityPeer {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	origin := h.terminals[id]
+	if h.closed || origin == nil || origin.qualityGroup == "" {
+		return nil
+	}
+	var result []QualityPeer
+	for peerID, node := range h.terminals {
+		if peerID != id && node.qualityGroup == origin.qualityGroup {
+			result = append(result, QualityPeer{ID: peerID, Online: node.peer != nil && node.peer.session.control.Load() != nil})
+		}
+	}
 	return result
 }
 

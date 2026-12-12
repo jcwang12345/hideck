@@ -80,6 +80,7 @@ type Config struct {
 	ProfileIndex uint8 // PDN Profile 索引 (对应 -n 参数, 默认 0 表示使用模组默认 Profile)
 	MuxID        uint8 // QMAP Mux ID (对应 -m 参数, 默认 0 表示不启用多路复用)
 	NoDial       bool  // Only open QMI services, don't perform WDS dialing / 仅打开 QMI 服务, 不进行 WDS 拨号
+	SIMOnly      bool  // Start the DMS and UIM services on a remote SIM terminal.
 
 	DataPlanePolicy DataPlanePolicy // Data-plane service allocation policy / 数据面服务分配策略
 	Timeouts        TimeoutConfig
@@ -607,7 +608,9 @@ func (m *Manager) StartCoreContext(ctx context.Context) error {
 	m.log.Info("QMI core started")
 
 	// 在底层 QMI 就绪后立即在后台异步全量加载设备标识。
-	m.PreWarmIdentities(true)
+	if !m.cfg.SIMOnly {
+		m.PreWarmIdentities(true)
+	}
 
 	return nil
 }
@@ -730,6 +733,9 @@ func (m *Manager) Disconnect() error {
 }
 
 func (m *Manager) ResetExistingDataConnection(ctx context.Context) (bool, error) {
+	if m.cfg.SIMOnly {
+		return false, nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -2460,78 +2466,81 @@ func (m *Manager) allocateServices(ctx context.Context) error {
 		m.log.Debug("Skipping data-plane service allocation at startup")
 	}
 
-	coreTasks := []startupServiceTask{
-		{
-			run: func(taskCtx context.Context) error {
-				m.log.Debug("Allocating NAS client...")
-				nas, err := m.createNASService(taskCtx)
-				if err != nil {
-					m.log.WithError(err).Warn("Failed to allocate NAS client")
-					return fmt.Errorf("failed to allocate NAS client: %w", err)
-				}
-				m.log.Debug("Allocated NAS client")
-				m.mu.Lock()
-				m.nas = nas
-				m.mu.Unlock()
+	allocateNAS := func(taskCtx context.Context) error {
+		m.log.Debug("Allocating NAS client...")
+		nas, err := m.createNASService(taskCtx)
+		if err != nil {
+			m.log.WithError(err).Warn("Failed to allocate NAS client")
+			return fmt.Errorf("failed to allocate NAS client: %w", err)
+		}
+		m.log.Debug("Allocated NAS client")
+		m.mu.Lock()
+		m.nas = nas
+		m.mu.Unlock()
 
-				indCtx, cancel := contextWithMaxTimeout(taskCtx, m.cfg.Timeouts.IndicationRegister)
-				defer cancel()
-				if err := m.registerNASIndicationsWithContext(indCtx, qmi.NASIndicationRegistration{
-					ServingSystemChanged:        true,
-					SystemInfo:                  true,
-					NetworkTime:                 true,
-					SignalInfo:                  true,
-					OperatorName:                true,
-					NetworkReject:               true,
-					IncrementalNetworkScan:      true,
-					EventReportSignalThresholds: []int8{-60, -85},
-				}); err != nil {
-					m.log.WithError(err).Warn("Failed to register NAS indications")
-					return fmt.Errorf("failed to register NAS indications: %w", err)
-				}
-				return nil
-			},
-		},
-		{
-			run: func(taskCtx context.Context) error {
-				m.log.Debug("Allocating DMS client...")
-				dms, err := m.createDMSService(taskCtx)
-				if err != nil {
-					m.log.WithError(err).Warn("Failed to allocate DMS client")
-					return fmt.Errorf("failed to allocate DMS client: %w", err)
-				}
-				m.log.Debug("Allocated DMS client")
-				m.mu.Lock()
-				m.dms = dms
-				m.mu.Unlock()
-				return nil
-			},
-		},
-		{
-			run: func(taskCtx context.Context) error {
-				m.log.Debug("Allocating UIM client...")
-				uim, err := m.createUIMService(taskCtx)
-				if err != nil {
-					m.log.WithError(err).Warn("Failed to allocate UIM client")
-					return fmt.Errorf("failed to allocate UIM client: %w", err)
-				}
-				m.log.Debug("Allocated UIM client")
-				m.mu.Lock()
-				m.uim = uim
-				m.mu.Unlock()
-
-				indCtx, cancel := contextWithMaxTimeout(taskCtx, m.cfg.Timeouts.IndicationRegister)
-				defer cancel()
-				acceptedMask, registerErr := m.registerUIMIndicationsWithContext(indCtx, uim)
-				if registerErr != nil {
-					m.log.WithError(registerErr).Warn("Failed to register UIM indications")
-					return fmt.Errorf("failed to register UIM indications: %w", registerErr)
-				}
-				m.log.WithField("requested_mask", m.uimIndicationRegistrationMask()).WithField("accepted_mask", acceptedMask).Info("UIM indications registered")
-				return nil
-			},
-		},
+		indCtx, cancel := contextWithMaxTimeout(taskCtx, m.cfg.Timeouts.IndicationRegister)
+		defer cancel()
+		if err := m.registerNASIndicationsWithContext(indCtx, qmi.NASIndicationRegistration{
+			ServingSystemChanged:        true,
+			SystemInfo:                  true,
+			NetworkTime:                 true,
+			SignalInfo:                  true,
+			OperatorName:                true,
+			NetworkReject:               true,
+			IncrementalNetworkScan:      true,
+			EventReportSignalThresholds: []int8{-60, -85},
+		}); err != nil {
+			m.log.WithError(err).Warn("Failed to register NAS indications")
+			return fmt.Errorf("failed to register NAS indications: %w", err)
+		}
+		return nil
 	}
+	allocateDMS := func(taskCtx context.Context) error {
+		m.log.Debug("Allocating DMS client...")
+		dms, err := m.createDMSService(taskCtx)
+		if err != nil {
+			m.log.WithError(err).Warn("Failed to allocate DMS client")
+			return fmt.Errorf("failed to allocate DMS client: %w", err)
+		}
+		m.log.Debug("Allocated DMS client")
+		m.mu.Lock()
+		m.dms = dms
+		m.mu.Unlock()
+		return nil
+	}
+	allocateUIM := func(taskCtx context.Context) error {
+		m.log.Debug("Allocating UIM client...")
+		uim, err := m.createUIMService(taskCtx)
+		if err != nil {
+			m.log.WithError(err).Warn("Failed to allocate UIM client")
+			return fmt.Errorf("failed to allocate UIM client: %w", err)
+		}
+		m.log.Debug("Allocated UIM client")
+		m.mu.Lock()
+		m.uim = uim
+		m.mu.Unlock()
+
+		indCtx, cancel := contextWithMaxTimeout(taskCtx, m.cfg.Timeouts.IndicationRegister)
+		defer cancel()
+		acceptedMask, registerErr := m.registerUIMIndicationsWithContext(indCtx, uim)
+		if registerErr != nil {
+			m.log.WithError(registerErr).Warn("Failed to register UIM indications")
+			return fmt.Errorf("failed to register UIM indications: %w", registerErr)
+		}
+		m.log.WithField("requested_mask", m.uimIndicationRegistrationMask()).WithField("accepted_mask", acceptedMask).Info("UIM indications registered")
+		return nil
+	}
+	if m.cfg.SIMOnly {
+		if err := allocateUIM(ctx); err != nil {
+			return err
+		}
+		// Flight mode can be checked over AT. DMS must not gate UIM startup.
+		dmsCtx, cancel := contextWithMaxTimeout(ctx, time.Second)
+		defer cancel()
+		_ = allocateDMS(dmsCtx)
+		return ctx.Err()
+	}
+	coreTasks := []startupServiceTask{{run: allocateNAS}, {run: allocateDMS}, {run: allocateUIM}}
 	if err := m.runStartupServiceTasks(ctx, true, coreTasks); err != nil {
 		return err
 	}
@@ -2719,7 +2728,7 @@ func (m *Manager) checkSIM() error {
 	}
 
 	// Fallback to DMS if UIM failed or not ready / 如果UIM失败或未就绪，回退到DMS
-	if err != nil || status != qmi.SIMReady {
+	if !m.cfg.SIMOnly && (err != nil || status != qmi.SIMReady) {
 		dmsStatus, dmsErr := withDMSRecoveryValue(m, "checkSIM.GetSIMStatus", func(dms *qmi.DMSService) (qmi.SIMStatus, error) {
 			return dms.GetSIMStatus(ctx)
 		})
@@ -3047,9 +3056,19 @@ func (m *Manager) handleModemResetEvent() {
 	}
 }
 
+var simOnlyStartupSlot = make(chan struct{}, 1)
+
 func (m *Manager) openClientAndAllocateServices(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if m.cfg.SIMOnly {
+		select {
+		case simOnlyStartupSlot <- struct{}{}:
+			defer func() { <-simOnlyStartupSlot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	if runtime.GOOS == "linux" {
 		rawIPPath := filepath.Join("/sys/class/net", m.cfg.Device.NetInterface, "qmi/raw_ip")

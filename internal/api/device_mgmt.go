@@ -2565,6 +2565,13 @@ func (s *Server) handleEsimGetOverview(c *gin.Context) {
 	s.useEsimGetOverview(c)
 }
 
+const esimUIMNotReadyCode = "esim_uim_not_ready"
+const esimUIMNotReadyMessage = "QMI 读卡服务尚未就绪，请稍后刷新 eSIM 档案"
+
+func respondEsimUIMNotReady(c businessContext) {
+	c.JSON(http.StatusServiceUnavailable, gin.H{"code": esimUIMNotReadyCode, "message": esimUIMNotReadyMessage})
+}
+
 func (s *Server) useEsimGetOverview(c businessContext) {
 	releaseOperation, allowed := s.acquireBusinessMutation(c)
 	if !allowed {
@@ -2582,6 +2589,10 @@ func (s *Server) useEsimGetOverview(c businessContext) {
 	refresh := c.Query("refresh") == "true"
 	if refresh {
 		if err := worker.EsimMgr.RefreshOverview(); err != nil {
+			if esim.IsUIMNotReady(err) {
+				respondEsimUIMNotReady(c)
+				return
+			}
 			if isEsimBusyError(err) {
 				respondEsimBusy(c, "refresh_overview", err)
 				return
@@ -2593,6 +2604,10 @@ func (s *Server) useEsimGetOverview(c businessContext) {
 
 	overview, err := worker.EsimMgr.GetEsimOverview()
 	if err != nil {
+		if esim.IsUIMNotReady(err) {
+			respondEsimUIMNotReady(c)
+			return
+		}
 		if isEsimBusyError(err) {
 			respondEsimBusy(c, "get_overview", err)
 			return

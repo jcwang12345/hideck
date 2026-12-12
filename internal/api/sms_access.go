@@ -136,7 +136,7 @@ func (s *Server) resolveAuthorizedSMSSendWorker(ctx context.Context, access smsR
 		}
 		detected := learnedProfileNumber(learned, member.Profile.ICCID, member.Profile.IMSI)
 		if s.NetworkTerminalDevice(member.Card.LastDeviceID) {
-			remote, _ := s.terminalDeviceResource(ctx, member.Card.LastDeviceID)
+			remote, _ := s.routingDevice(ctx, member.Card.LastDeviceID)
 			if sameICCID(remote.ICCID, member.Profile.ICCID) {
 				detected = remote.Number
 			}

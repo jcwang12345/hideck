@@ -30,6 +30,9 @@ const (
 	StatusFailed    = "failed"
 )
 
+// OutcomeNotPlaced represents a rejected dial request with no live call.
+const OutcomeNotPlaced = "not_placed"
+
 type VoiceGateway interface {
 	SubscribeIncomingCalls(func(voicehost.IncomingCall)) func()
 	SubscribeCallEvents(func(voicehost.CallEvent)) func()
@@ -120,25 +123,26 @@ type autoAnswerRecordingNotifier interface {
 }
 
 type ServiceOptions struct {
-	QualityScope      func(context.Context, string) (string, bool)
-	Gateway           VoiceGateway
-	Store             RecordStore
-	Transcoder        AudioTranscoder
-	PromptDecoder     AudioPromptDecoder
-	Notifier          ResultNotifier
-	RecordingDir      string
-	WebRTCUDPAddress  string
-	WebRTCPublicHost  string
-	WebRTCPublicPort  int
-	ICEServers        []string
-	RealtimeCodecs    []string
-	NewRealtimeCodec  RealtimeCodecFactory
-	RecoveryGrace     time.Duration
-	ResolveICCID      func(string) string
-	SharedIncoming    func(context.Context, string, string) bool
-	PreferG711Inbound func(string) bool
-	AutoAnswer        AutoAnswerConfig
-	OnTerminal        func(CallRecord)
+	QualityScope       func(context.Context, string) (string, bool)
+	Gateway            VoiceGateway
+	Store              RecordStore
+	Transcoder         AudioTranscoder
+	PromptDecoder      AudioPromptDecoder
+	Notifier           ResultNotifier
+	RecordingDir       string
+	WebRTCUDPAddress   string
+	WebRTCPublicHost   string
+	WebRTCPublicPort   int
+	ICEServers         []string
+	RealtimeCodecs     []string
+	NewRealtimeCodec   RealtimeCodecFactory
+	RecoveryGrace      time.Duration
+	ResolveICCID       func(string) string
+	ResolvePhoneRegion func(context.Context, string) string
+	SharedIncoming     func(context.Context, string, string) bool
+	PreferG711Inbound  func(string) bool
+	AutoAnswer         AutoAnswerConfig
+	OnTerminal         func(CallRecord)
 }
 
 type CallRecord struct {

@@ -224,6 +224,10 @@ type Pool struct {
 	inboundSMSHandlers        []InboundSMSHandler
 	rescanAndReconnectForTest func() error
 
+	// Terminal SIM ownership is protected by mu and fixed before startup.
+	terminalSIMDevices         map[string]struct{}
+	terminalSIMOwnershipFrozen bool
+
 	voiceGateway           *voicehost.Gateway
 	volteCtl               *volte.Controller
 	modemVoiceCtl          *modemvoicehost.Controller
@@ -422,6 +426,10 @@ func (p *Pool) registerWorkerStarting(worker *Worker) error {
 	if current := p.workers[worker.ID]; current != nil && current != worker {
 		p.mu.Unlock()
 		return fmt.Errorf("设备已存在")
+	}
+	p.terminalSIMOwnershipFrozen = true
+	if p.projectTerminalSIMConfigLocked(worker.ID, &worker.Config) {
+		worker.setCellularRadioSuppressed(true)
 	}
 	if worker.generation == 0 {
 		worker.generation = p.nextWorkerGenerationLocked(worker.ID)
@@ -1366,9 +1374,11 @@ func (p *Pool) handleConfirmedSIMRemoval(owner workerLifecycleOwner, source stri
 	}
 	w := owner.worker
 	deviceID := w.ID
-	refreshCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
-	_ = w.RefreshRuntime(refreshCtx, "sim_removed")
-	cancel()
+	if !p.isCardOnlyQMI(w) {
+		refreshCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		_ = w.RefreshRuntime(refreshCtx, "sim_removed")
+		cancel()
+	}
 	if !w.markSIMRemoved("sim_removed", generation) {
 		return
 	}
@@ -1740,8 +1750,28 @@ func (p *Pool) refreshWorkerIdentityState(worker *Worker, reason string, presenc
 	if worker == nil {
 		return liveSIMIdentityRefreshResult{}, fmt.Errorf("worker_nil")
 	}
-	_ = worker.RefreshRuntime(nil, reason)
+	cardOnlyQMI := p.isCardOnlyQMI(worker)
+	if !cardOnlyQMI {
+		_ = worker.RefreshRuntime(nil, reason)
+	} else if !presenceConfirmed {
+		// A confirmed insertion already owns the transition lock.
+		releasePoll, ready := p.tryCardOnlyQMIPoll(worker)
+		if !ready {
+			return liveSIMIdentityRefreshResult{}, ErrRemoteSIMBusy
+		}
+		defer releasePoll()
+	}
 	result, err := worker.refreshIdentityLiveWithPresence(nil, reason, presenceConfirmed)
+	if cardOnlyQMI && err == nil && result.ICCID != "" && result.IMSI != "" {
+		worker.cacheMu.Lock()
+		worker.state.Runtime.SimInserted = true
+		worker.cacheMu.Unlock()
+		if !presenceConfirmed {
+			// Inventory relies on cached health before the first periodic probe.
+			healthy, _ := worker.ProbeDeviceHealth()
+			worker.setCachedHealthy(healthy)
+		}
+	}
 	if p != nil {
 		p.PersistRuntimeState(worker)
 		if err == nil {
@@ -1881,17 +1911,70 @@ func (p *Pool) StartAll() error {
 	p.startPoolBackgroundServicesOnce()
 
 	devices := append([]config.DeviceConfig(nil), p.cfg.Devices...)
-	for i := range devices {
-		devCfg := devices[i]
+	p.startConfiguredDevices(devices, p.startConfiguredDeviceBootstrap)
+	return nil
+}
+
+const terminalSIMQMIStartupSpacing = time.Second
+
+func (p *Pool) startConfiguredDevices(devices []config.DeviceConfig, bootstrap func(config.DeviceConfig, string)) {
+	var terminalSIMQMIDevices []string
+	for _, devCfg := range devices {
 		if !FreeDeviceLimitAllowsConfiguredDevice(devices, devCfg.ID) {
 			logger.Warn("当前版本设备数量限制，跳过启动配置设备",
 				"device", devCfg.ID,
 				"limit", DefaultFreeDeviceLimit)
 			continue
 		}
-		go p.startConfiguredDeviceBootstrap(devCfg, "start_all")
+		if p.IsTerminalSIMReserved(devCfg.ID) && requiresQMICore(devCfg) {
+			terminalSIMQMIDevices = append(terminalSIMQMIDevices, devCfg.ID)
+			continue
+		}
+		go bootstrap(devCfg, "start_all")
 	}
-	return nil
+	if len(terminalSIMQMIDevices) != 0 {
+		go p.startTerminalSIMQMIDevices(terminalSIMQMIDevices, bootstrap)
+	}
+}
+
+func (p *Pool) startTerminalSIMQMIDevices(deviceIDs []string, bootstrap func(config.DeviceConfig, string)) {
+	for i, deviceID := range deviceIDs {
+		if p.ctx.Err() != nil {
+			return
+		}
+		// Bootstrap includes IMEI discovery, the first QMI Core attempt, and
+		// flight mode projection. Run one initial attempt at a time because
+		// discovery can probe the same unclaimed control node from multiple slots.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			releaseMutation := p.AcquireManagedDeviceMutation(deviceID)
+			defer releaseMutation()
+			// A slot can be deleted or reconfigured while waiting in the queue.
+			devices := p.managedDevices()
+			devCfg, ok := configuredDeviceByID(devices, deviceID)
+			if ok && p.ctx.Err() == nil && FreeDeviceLimitAllowsConfiguredDevice(devices, deviceID) {
+				bootstrap(devCfg, "start_all")
+			}
+		}()
+		if i == len(deviceIDs)-1 {
+			return
+		}
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-done:
+		case <-time.After(qmiWorkerBootstrapDeadline):
+			// The worker watchdog releases the slot at this deadline. A
+			// stuck initialization must not prevent the other slots starting.
+			logger.Warn("云托管 QMI 设备启动超时，继续启动其它槽位", "device", deviceID)
+		}
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-time.After(terminalSIMQMIStartupSpacing):
+		}
+	}
 }
 
 func (p *Pool) startPoolBackgroundServicesOnce() {
@@ -1899,6 +1982,9 @@ func (p *Pool) startPoolBackgroundServicesOnce() {
 		return
 	}
 	p.startOnce.Do(func() {
+		p.mu.Lock()
+		p.terminalSIMOwnershipFrozen = true
+		p.mu.Unlock()
 		go p.healthCheckLoop()
 		go p.overviewStreamLoop()
 		go p.startVoWiFiDesiredReconcileLoop()
@@ -2206,7 +2292,7 @@ func (p *Pool) overviewStreamLoop() {
 
 			var wg sync.WaitGroup
 			for _, w := range workers {
-				if w != nil && w.StreamSubCount() > 0 {
+				if w != nil && !p.isCardOnlyQMI(w) && w.StreamSubCount() > 0 {
 					wg.Add(1)
 					go func(worker *Worker) {
 						defer wg.Done()
@@ -2279,6 +2365,7 @@ func (p *Pool) SetWorkerNetworkPolicy(deviceID string, networkEnabled bool, ipVe
 		w.Config.IPVersion = strings.TrimSpace(ipVersion)
 	}
 	w.Config.APN = strings.TrimSpace(apn)
+	p.projectTerminalSIMConfigLocked(deviceID, &w.Config)
 	w.setCellularRadioSuppressed(shouldSuppressCellularRadio(w.Config))
 	return w
 }
@@ -2299,6 +2386,7 @@ func (p *Pool) SetWorkerVoWiFiPolicy(deviceID string, vowifiEnabled bool) *Worke
 	if vowifiEnabled {
 		applyPhoneRadioPolicy(&w.Config)
 	}
+	p.projectTerminalSIMConfigLocked(deviceID, &w.Config)
 	w.setCellularRadioSuppressed(shouldSuppressCellularRadio(w.Config))
 	return w
 }
@@ -2321,6 +2409,7 @@ func (p *Pool) SetWorkerAirplanePolicy(deviceID string, airplaneEnabled bool) *W
 	} else if cellularAlwaysData(w.Config) {
 		w.Config.NetworkEnabled = true
 	}
+	p.projectTerminalSIMConfigLocked(deviceID, &w.Config)
 	w.setCellularRadioSuppressed(shouldSuppressCellularRadio(w.Config))
 	return w
 }
@@ -2333,6 +2422,7 @@ func (p *Pool) UpdateWorkerConfig(id string, cfg config.DeviceConfig, applyAll b
 		return false
 	}
 	if applyAll {
+		p.projectTerminalSIMConfigLocked(id, &cfg)
 		w.Config = cfg
 		w.setCellularRadioSuppressed(shouldSuppressCellularRadio(cfg))
 	} else {
@@ -2463,6 +2553,9 @@ func (w *Worker) Rotate() (oldIP, newIP string, err error) {
 }
 
 func (w *Worker) StartNetwork() error {
+	if w != nil && w.Pool.IsTerminalSIMReserved(w.ID) {
+		return ErrTerminalSIMReserved
+	}
 	nc := w.NetworkController()
 	if w == nil || nc == nil {
 		return fmt.Errorf("network_not_available")

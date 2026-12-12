@@ -23,6 +23,7 @@ import (
 	"github.com/damonto/euicc-go/driver"
 	"github.com/damonto/euicc-go/lpa"
 	sgp22 "github.com/damonto/euicc-go/v2"
+	qmimanager "github.com/iniwex5/quectel-qmi-go/pkg/manager"
 	"github.com/yibaiba/hideck/internal/apduarbiter"
 	backendpkg "github.com/yibaiba/hideck/internal/backend"
 	"github.com/yibaiba/hideck/internal/modem"
@@ -345,6 +346,11 @@ var ErrOperationInProgress = fmt.Errorf("eSIM 操作进行中，请稍后重试"
 
 // ErrNoEUICC 表示所有候选 eUICC AID 均不存在；物理 SIM 卡属于正常的此状态。
 var ErrNoEUICC = errors.New("未检测到 eUICC")
+
+func IsUIMNotReady(err error) bool {
+	var notReady *qmimanager.ServiceNotReadyError
+	return errors.As(err, &notReady) && notReady.Service == "UIM"
+}
 
 type ManagerOptions struct {
 	DeviceID             string
@@ -1000,6 +1006,9 @@ func (m *Manager) forEachEUICC(fn func(client *lpa.Client, aid []byte, eidStr st
 	if foundAny {
 		return err
 	}
+	if IsUIMNotReady(err) {
+		return err
+	}
 
 	if errors.Is(err, ErrQMIUIMApplicationMissing) {
 		logger.Info("AID 扫描确认当前卡片不含 eUICC",
@@ -1202,6 +1211,9 @@ func (m *Manager) doForEachEUICC(aids [][]byte, fn func(client *lpa.Client, aid 
 		}()
 
 		if err != nil {
+			if IsUIMNotReady(err) && !foundAny {
+				return false, err
+			}
 			lastErr = err
 			if !errors.Is(err, ErrQMIUIMApplicationMissing) {
 				lastUnexpectedErr = err

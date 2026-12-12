@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -119,6 +120,45 @@ func TestATAKAProviderUSIMUsesLogicalChannel(t *testing.T) {
 	}
 	if !reflect.DeepEqual(modem.logicalClosed, []int{1}) {
 		t.Fatalf("logicalClosed = %#v, want channel 1 closed", modem.logicalClosed)
+	}
+}
+
+func TestATAKAProviderDoesNotRetryExplicitMACRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		preference string
+		responses  []string
+	}{
+		{name: "USIM status", preference: AKAAppPreferenceUSIM, responses: []string{"9862"}},
+		{name: "ISIM tag", preference: AKAAppPreferenceAuto, responses: []string{"DD009000"}},
+		{name: "USIM retry status", preference: AKAAppPreferenceUSIM, responses: []string{"6700", "9862"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modem := &akaProviderModemFake{
+				resolvedAIDByApp: map[string]string{
+					"isim": "A0000000871004FF01",
+					"usim": "A0000000871002FF01",
+				},
+				logicalResponses: append([]string(nil), tc.responses...),
+			}
+			provider := NewATAKAProvider(modem)
+			if _, err := provider.CalculateAKAWithPreference(bytes16(0x10), bytes16(0x20), tc.preference); !errors.Is(err, swusim.ErrAuthFailure) {
+				t.Fatalf("CalculateAKAWithPreference() error = %v, want typed authentication failure", err)
+			}
+			if len(modem.logicalCalls) != len(tc.responses) || len(modem.logicalAIDs) != 1 || len(modem.logicalClosed) != 1 {
+				t.Fatalf("expected one opened and closed channel with %d commands, got %d/%d/%d", len(tc.responses), len(modem.logicalAIDs), len(modem.logicalClosed), len(modem.logicalCalls))
+			}
+		})
+	}
+}
+
+func TestAKAErrorCategoryDoesNotExposeModemResponse(t *testing.T) {
+	const response = "+CGLA: 42,\"fake-sensitive-response\""
+	if got := akaErrorCategory(errors.New(response)); got != "transport_or_protocol_failure" {
+		t.Fatalf("transport error category = %q", got)
+	}
+	if got := akaErrorCategory(fmt.Errorf("%s: %w", response, swusim.ErrAuthFailure)); got != "card_rejected" {
+		t.Fatalf("authentication error category = %q", got)
 	}
 }
 

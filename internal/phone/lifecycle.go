@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iniwex5/vowifi-go/runtimehost/voicehost"
+	"github.com/yibaiba/hideck/internal/phonelookup"
 	"github.com/yibaiba/hideck/pkg/logger"
 )
 
@@ -19,6 +20,7 @@ func (s *Service) handleIncoming(incoming voicehost.IncomingCall) {
 		startedAt = time.Now()
 	}
 	call := s.newIncomingCall(incoming, startedAt)
+	peer := call.view.Peer
 	s.mu.Lock()
 	if _, duplicate := s.calls[incoming.CallID]; duplicate {
 		s.mu.Unlock()
@@ -37,7 +39,7 @@ func (s *Service) handleIncoming(incoming voicehost.IncomingCall) {
 				s.persist(call.record)
 				s.publish("call_waiting", call)
 				if s.notifier != nil {
-					go s.notifier.NotifyIncomingCall(incoming.DeviceID, incoming.Caller, incoming.Callee)
+					go s.notifier.NotifyIncomingCall(incoming.DeviceID, peer, incoming.Callee)
 				}
 			}
 			for _, event := range pending {
@@ -72,7 +74,7 @@ func (s *Service) handleIncoming(incoming voicehost.IncomingCall) {
 		s.persist(record)
 		s.publish("incoming_call", call)
 		if s.notifier != nil {
-			go s.notifier.NotifyIncomingCall(incoming.DeviceID, incoming.Caller, incoming.Callee)
+			go s.notifier.NotifyIncomingCall(incoming.DeviceID, peer, incoming.Callee)
 		}
 		s.scheduleAutoAnswer(call)
 	}
@@ -96,13 +98,14 @@ func (s *Service) handleCallWaiting(event voicehost.CallEvent) {
 }
 
 func (s *Service) newIncomingCall(incoming voicehost.IncomingCall, startedAt time.Time) *activeCall {
-	peer := strings.TrimSpace(incoming.Caller)
+	iccid := s.iccid(incoming.DeviceID)
+	peer := s.incomingPeer(incoming.DeviceID, incoming.Caller)
 	view := CallView{
 		CallID: incoming.CallID, DeviceID: incoming.DeviceID, Direction: "inbound",
 		Peer: peer, Status: StatusRinging, StartedAt: startedAt, ReadOnly: true,
 	}
 	record := CallRecord{
-		CallID: incoming.CallID, DeviceID: incoming.DeviceID, ICCID: s.iccid(incoming.DeviceID),
+		CallID: incoming.CallID, DeviceID: incoming.DeviceID, ICCID: iccid,
 		Direction: "inbound", Peer: peer, Status: StatusRinging, StartedAt: startedAt,
 	}
 	view.SharedIncoming = s.sharedIncoming != nil && s.sharedIncoming(s.ctx, record.ICCID, incoming.Callee)
@@ -113,6 +116,24 @@ func (s *Service) newIncomingCall(incoming voicehost.IncomingCall, startedAt tim
 		recordingBase:  s.captureBase(incoming.DeviceID, startedAt),
 		terminalDone:   make(chan struct{}), finalizedDone: make(chan struct{}),
 	}
+}
+
+func (s *Service) incomingPeer(deviceID, caller string) string {
+	peer := strings.TrimSpace(caller)
+	// Only infer a country code for dialable national numbers. Preserve
+	// international caller IDs and identifiers such as "anonymous".
+	if s.resolvePhoneRegion == nil || peer == "" || strings.HasPrefix(peer, "+") || strings.IndexFunc(peer, func(r rune) bool {
+		return (r < '0' || r > '9') && !strings.ContainsRune(" -().", r)
+	}) >= 0 {
+		return peer
+	}
+	region := s.resolvePhoneRegion(s.ctx, deviceID)
+	if region != "" {
+		if normalized := phonelookup.NormalizeWithRegion(peer, region); normalized != "" {
+			return normalized
+		}
+	}
+	return peer
 }
 
 func (s *Service) handleCallEvent(event voicehost.CallEvent) {

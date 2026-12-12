@@ -101,7 +101,7 @@ func TestReserveAutomaticKeepsSelectedPoolAndUserLimit(t *testing.T) {
 	}
 }
 
-func TestMemberRoundRobinPreviewAndReservation(t *testing.T) {
+func TestMemberLeastRecentlyUsedPreviewAndReservation(t *testing.T) {
 	now := time.Now()
 	service, _ := newTestService(t, &now)
 	candidates := []Candidate{
@@ -114,18 +114,18 @@ func TestMemberRoundRobinPreviewAndReservation(t *testing.T) {
 		candidates[i].Priority = 5 - i
 	}
 	candidates[1].PoolID = "pool-2"
-	for i, expected := range []string{"num-a", "num-c", "num-a", "num-b", "num-c"} {
+	for i, expected := range []string{"num-a", "num-c", "num-b", "num-a", "num-c"} {
 		now = now.Add(time.Second)
 		candidates[1].Busy = i == 1
-		next, err := service.NextRoundRobinNumber(t.Context(), "member", candidates)
+		next, err := service.NextLeastRecentlyUsedNumber(t.Context(), "member", candidates)
 		if err != nil || next != expected {
 			t.Fatalf("preview step %d = %q, %v; want %q", i, next, err, expected)
 		}
-		reservation, err := service.ReserveRoundRobin(t.Context(), "member", "+12025550100", candidates)
+		reservation, err := service.ReserveLeastRecentlyUsed(t.Context(), "member", "+12025550100", candidates)
 		if err != nil || reservation.Lease.NumberID != expected {
 			t.Fatalf("reserve step %d = %+v, %v; want %q", i, reservation, err, expected)
 		}
-		if _, err := service.ReserveRoundRobin(t.Context(), "member", "+12025550100", candidates); !errors.Is(err, ErrActiveUserLease) {
+		if _, err := service.ReserveLeastRecentlyUsed(t.Context(), "member", "+12025550100", candidates); !errors.Is(err, ErrActiveUserLease) {
 			t.Fatalf("second reservation err=%v", err)
 		}
 		if err := service.BindCall(t.Context(), reservation.Lease.ID, "call-"+reservation.Request.ID); err != nil {
@@ -135,15 +135,70 @@ func TestMemberRoundRobinPreviewAndReservation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	next, err := service.NextRoundRobinNumber(t.Context(), "another member", candidates[1:])
+	next, err := service.NextLeastRecentlyUsedNumber(t.Context(), "another member", candidates[1:])
 	if err != nil || next != "num-b" {
 		t.Fatalf("new member preview = %q, %v", next, err)
 	}
 }
 
-func TestCountryRoundRobinSkipsBusyDeviceAndKeepsSeparateHistory(t *testing.T) {
-	now := time.Now()
+func TestLeastRecentlyUsedPrefersActualCallEndAndKeepsHistoryPerMember(t *testing.T) {
+	base := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+	now := base.Add(-2 * time.Hour)
 	service, _ := newTestService(t, &now)
+	candidates := []Candidate{
+		eligibleCandidate("dev-a", "card-a", "profile-a", "num-a"),
+		eligibleCandidate("dev-b", "card-b", "profile-b", "num-b"),
+		eligibleCandidate("dev-c", "card-c", "profile-c", "num-c"),
+		eligibleCandidate("dev-d", "card-d", "profile-d", "num-d"),
+	}
+	ctx := t.Context()
+	for _, candidate := range candidates[:2] {
+		reservation, err := service.ReserveLeastRecentlyUsed(ctx, "member", "+12025550100", []Candidate{candidate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.BindCall(ctx, reservation.Lease.ID, "call-"+candidate.NumberID); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Release(ctx, reservation.Lease.ID, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+	}
+	for _, outcome := range []OutcomeInput{
+		{CallID: "call-num-a", UserID: "member", NumberID: "num-a", Kind: OutcomeCompleted, ObservedAt: base.Add(-time.Minute).In(time.FixedZone("CST", 8*3600))},
+		{CallID: "fast-reject", UserID: "member", NumberID: "num-c", Kind: OutcomeBusy, ObservedAt: base.Add(-20 * time.Minute)},
+		{CallID: "another-users-call", UserID: "another member", NumberID: "num-d", Kind: OutcomeCompleted, ObservedAt: base},
+	} {
+		if _, _, _, err := service.RecordOutcome(ctx, outcome); err != nil {
+			t.Fatal(err)
+		}
+	}
+	undialed, err := service.ReserveLeastRecentlyUsed(ctx, "member", "+12025550100", candidates[3:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Release(ctx, undialed.Lease.ID, "ims_not_ready", "registration failed before dialing"); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []int{3, 1, 2, 0} {
+		next, err := service.NextLeastRecentlyUsedNumber(ctx, "member", candidates)
+		if err != nil || next != candidates[expected].NumberID {
+			t.Fatalf("next = %q, %v; want %q", next, err, candidates[expected].NumberID)
+		}
+		candidates[expected].Busy = true
+	}
+}
+
+func TestCountryLeastRecentlyUsedKeepsSeparateHistoryAndLeases(t *testing.T) {
+	now := time.Now()
+	service, database := newTestService(t, &now)
+	sqlDB, err := database.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Production serializes SQLite writes using a single connection.
+	sqlDB.SetMaxOpenConns(1)
 	ctx := t.Context()
 	us := []Candidate{
 		eligibleCandidate("device-us-1", "card-us-1", "profile-us-1", "num-us-1"),
@@ -153,16 +208,13 @@ func TestCountryRoundRobinSkipsBusyDeviceAndKeepsSeparateHistory(t *testing.T) {
 	my[0].PoolID = "malaysia"
 	for _, step := range []struct {
 		candidates []Candidate
+		callee     string
 		want       string
 	}{
-		{us, "num-us-1"}, {my, "num-my-1"}, {us, "num-us-2"},
+		{us, "+12025550100", "num-us-1"}, {my, "+60123456789", "num-my-1"}, {us, "+12025550100", "num-us-2"},
 	} {
 		now = now.Add(time.Second)
-		var scope []string
-		for _, candidate := range step.candidates {
-			scope = append(scope, candidate.NumberID)
-		}
-		reservation, err := service.ReserveRoundRobin(ctx, "member", "+12025550100", step.candidates, scope...)
+		reservation, err := service.ReserveLeastRecentlyUsed(ctx, "member", step.callee, step.candidates)
 		if err != nil || reservation.Lease.NumberID != step.want {
 			t.Fatalf("selected %q, %v; want %q", reservation.Lease.NumberID, err, step.want)
 		}
@@ -173,13 +225,29 @@ func TestCountryRoundRobinSkipsBusyDeviceAndKeepsSeparateHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i, user := range []string{"first", "second"} {
-		reservation, err := service.ReserveRoundRobin(ctx, user, "+12025550100", us, "num-us-1", "num-us-2")
-		if err != nil || reservation.Lease.NumberID != us[i].NumberID {
-			t.Fatalf("shared reservation for %q = %q, %v", user, reservation.Lease.NumberID, err)
-		}
+	type attempt struct {
+		number string
+		err    error
 	}
-	if _, err := service.ReserveRoundRobin(ctx, "third", "+12025550100", us, "num-us-1", "num-us-2"); !errors.Is(err, ErrNoResource) {
+	start := make(chan struct{})
+	results := make(chan attempt, 2)
+	for _, user := range []string{"first", "second"} {
+		go func() {
+			<-start
+			reservation, err := service.ReserveLeastRecentlyUsed(ctx, user, "+12025550100", us)
+			results <- attempt{reservation.Lease.NumberID, err}
+		}()
+	}
+	close(start)
+	reserved := make(map[string]bool)
+	for range 2 {
+		result := <-results
+		if result.err != nil || reserved[result.number] {
+			t.Fatalf("concurrent reservation = %q, %v", result.number, result.err)
+		}
+		reserved[result.number] = true
+	}
+	if _, err := service.ReserveLeastRecentlyUsed(ctx, "third", "+12025550100", us); !errors.Is(err, ErrNoResource) {
 		t.Fatalf("third request with both lines occupied = %v", err)
 	}
 }

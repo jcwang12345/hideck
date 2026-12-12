@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,6 +79,7 @@ type ClientOptions struct {
 	TxQueueSize           int
 	IndicationQueueSize   int
 	UseProxy              bool
+	ExclusiveRaw          bool
 	ProxyPath             string
 	ProxyExecutable       string
 	ProxyOpenTimeout      time.Duration
@@ -193,6 +195,7 @@ type Client struct {
 	writeCh           chan writeRequest
 	closeCh           chan struct{}
 	closeOnce         sync.Once
+	releaseRawControl func()
 	wg                sync.WaitGroup
 
 	coalescedMu sync.Mutex
@@ -267,6 +270,52 @@ func logClientOption(opts ClientOptions, level ClientLogLevel, format string, ar
 	log.Printf(format, args...)
 }
 
+// libqmi's shared proxy has a small Unix socket backlog. Bound concurrent
+// handshakes across device paths without limiting requests on open clients.
+var proxyOpenSlots = make(chan struct{}, 1)
+
+type rawControlLease struct {
+	path string
+	file os.FileInfo
+}
+
+var rawControlLeases = struct {
+	sync.Mutex
+	active map[*rawControlLease]struct{}
+}{active: make(map[*rawControlLease]struct{})}
+
+func acquireRawControl(path string, conn qmiTransport) (func(), error) {
+	lease := &rawControlLease{path: filepath.Clean(path)}
+	if resolved, err := filepath.EvalSymlinks(lease.path); err == nil {
+		lease.path = resolved
+	}
+	if file, ok := conn.(interface{ Stat() (os.FileInfo, error) }); ok {
+		info, err := file.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("stat QMI control device %s: %w", path, err)
+		}
+		lease.file = info
+	}
+	rawControlLeases.Lock()
+	defer rawControlLeases.Unlock()
+	for held := range rawControlLeases.active {
+		same := held.path == lease.path
+		if held.file != nil && lease.file != nil {
+			// A new device node can reuse the name of a disconnected one.
+			same = os.SameFile(held.file, lease.file)
+		}
+		if same {
+			return nil, fmt.Errorf("QMI control device %s already has an exclusive client", path)
+		}
+	}
+	rawControlLeases.active[lease] = struct{}{}
+	return func() {
+		rawControlLeases.Lock()
+		delete(rawControlLeases.active, lease)
+		rawControlLeases.Unlock()
+	}, nil
+}
+
 // NewClientWithOptions creates a new QMI client connected to the given device path.
 func NewClientWithOptions(ctx context.Context, path string, opts ClientOptions) (*Client, error) {
 	opts = normalizeClientOptions(opts)
@@ -278,6 +327,17 @@ func NewClientWithOptions(ctx context.Context, path string, opts ClientOptions) 
 		var cancel context.CancelFunc
 		openCtx, cancel = context.WithTimeout(openCtx, opts.ProxyOpenTimeout)
 		defer cancel()
+	}
+	if opts.UseProxy {
+		select {
+		case proxyOpenSlots <- struct{}{}:
+			defer func() { <-proxyOpenSlots }()
+		case <-openCtx.Done():
+			return nil, openCtx.Err()
+		}
+		if err := openCtx.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	var (
@@ -301,7 +361,15 @@ func NewClientWithOptions(ctx context.Context, path string, opts ClientOptions) 
 		return nil, err
 	}
 
-	c := newClientWithTransport(path, opts, conn)
+	var releaseRaw func()
+	if !opts.UseProxy && opts.ExclusiveRaw {
+		releaseRaw, err = acquireRawControl(path, conn)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	c := newClientWithLease(path, opts, conn, releaseRaw)
 
 	if opts.UseProxy {
 		if err := c.openProxyDevice(openCtx, path); err != nil {
@@ -382,8 +450,13 @@ func (c *Client) GetCachedServiceVersions() map[uint8]ServiceVersion {
 }
 
 func newClientWithTransport(path string, opts ClientOptions, conn qmiTransport) *Client {
+	return newClientWithLease(path, opts, conn, nil)
+}
+
+func newClientWithLease(path string, opts ClientOptions, conn qmiTransport, releaseRawControl func()) *Client {
 	c := &Client{
 		conn:               conn,
+		releaseRawControl:  releaseRawControl,
 		path:               path,
 		opts:               opts,
 		transactions:       make(map[uint32]*transactionEntry),
@@ -417,6 +490,9 @@ func (c *Client) Close() error {
 		c.wg.Wait()
 		c.failPendingTransactions(fmt.Errorf("client closed"))
 		close(c.eventCh)
+		if c.releaseRawControl != nil {
+			c.releaseRawControl()
+		}
 	})
 	return err
 }
@@ -573,6 +649,11 @@ func (c *Client) readLoop() {
 			}
 			c.logf(ClientLogLevelWarn, "QMI: read failed: %v", err)
 			c.failPendingTransactions(err)
+			if c.releaseRawControl != nil {
+				// Close waits for this reader, so perform it after leaving
+				// the reader goroutine's synchronous path.
+				go func() { _ = c.Close() }()
+			}
 			return
 		}
 

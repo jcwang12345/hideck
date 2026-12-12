@@ -154,6 +154,45 @@ func TestIncomingCallNotifiesChannelsWhileRinging(t *testing.T) {
 	}
 }
 
+func TestInboundCallerDisplayUsesReceivingSIMRegion(t *testing.T) {
+	for _, test := range []struct {
+		name, region, caller, want string
+	}{
+		{"Malaysia national format", "MY", "01112345678", "+601112345678"},
+		{"international caller", "MY", "+12025550123", "+12025550123"},
+		{"unknown region", "", "01112345678", "01112345678"},
+		{"private caller", "MY", "anonymous", "anonymous"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gateway, store := newFakeVoiceGateway(), newMemoryCallStore()
+			service := newPhoneTestService(t, gateway, store, time.Second)
+			service.resolvePhoneRegion = func(_ context.Context, deviceID string) string {
+				if deviceID != "receiving-sim" {
+					t.Fatalf("region lookup for %q", deviceID)
+				}
+				return test.region
+			}
+			gateway.emitIncoming(voicehost.IncomingCall{
+				DeviceID: "receiving-sim", CallID: "incoming", Caller: test.caller,
+			})
+			backlog, _, cancel := service.Subscribe(0)
+			defer cancel()
+			if len(backlog) != 1 || backlog[0].Call.Peer != test.want {
+				t.Fatalf("incoming event: %+v, want peer %s", backlog, test.want)
+			}
+			if record := waitForRecordStatus(t, store, "incoming", StatusRinging); record.Peer != test.want {
+				t.Fatalf("record peer %q, want %q", record.Peer, test.want)
+			}
+			gateway.emitEvent(voicehost.CallEvent{
+				Type: "CallAnswered", DeviceID: "receiving-sim", CallID: "incoming", Time: time.Now(),
+			})
+			if calls := service.Active(""); len(calls) != 1 || calls[0].Status != StatusConnected || calls[0].Peer != test.want {
+				t.Fatalf("connected call: %+v, want peer %s", calls, test.want)
+			}
+		})
+	}
+}
+
 func waitForResultNotification(t *testing.T, notifications <-chan capturedNotification) capturedNotification {
 	t.Helper()
 	deadline := time.After(time.Second)

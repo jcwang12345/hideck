@@ -147,6 +147,9 @@ func (p *Pool) MarkRuntimeStarted(req vowifihost.RuntimeStartedRequest) {
 
 func (p *Pool) prepareVoWiFiStartContext(ctx context.Context, deviceID, traceID, runtimeEPDGOverride string) (voWiFiStartContext, error) {
 	startCtx := voWiFiStartContext{startedAt: time.Now()}
+	if p.IsTerminalSIMReserved(deviceID) {
+		return startCtx, ErrTerminalSIMReserved
+	}
 
 	w := p.GetWorker(deviceID)
 	if w == nil {

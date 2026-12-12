@@ -471,3 +471,28 @@ func TestManagerExecuteATReturnsResponseWhenRunning(t *testing.T) {
 		t.Fatalf("ExecuteAT() resp = %q, want %q", resp, "OK")
 	}
 }
+
+func TestATFlightModeReadbackReturnsPayloadAfterFinalOK(t *testing.T) {
+	m, err := New(config.DeviceConfig{ID: "dev-at", DeviceBackend: "at", ATPort: "/dev/ttyUSB6"})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	m.port = &timeoutSerialPort{}
+	request := commandRequest{
+		cmd: "AT+CFUN?", timeout: time.Second,
+		respChan: make(chan string, 1), errChan: make(chan error, 1),
+	}
+	m.rxChan <- rxMsg{Data: "+CFUN: 4"}
+	m.rxChan <- rxMsg{Data: "OK"}
+	m.handleCommand(request)
+	select {
+	case payload := <-request.respChan:
+		if payload != "+CFUN: 4" {
+			t.Fatalf("AT+CFUN? payload = %q, want +CFUN: 4", payload)
+		}
+	case err := <-request.errChan:
+		t.Fatalf("AT+CFUN? returned an error: %v", err)
+	default:
+		t.Fatal("AT+CFUN? did not return a result")
+	}
+}

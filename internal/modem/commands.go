@@ -395,7 +395,7 @@ func (m *Manager) openLogicalChannel(aid, leaseOwner, sessionOwner string, class
 	}
 	channel, ok := m.atProfile.dialect().parseCCHO(resp)
 	if !ok {
-		return -1, fmt.Errorf("解析 logical channel 响应失败: %s", resp)
+		return -1, fmt.Errorf("解析 logical channel 响应失败: %s", logATResponse(cmd, resp))
 	}
 	if lease != nil {
 		lease.Touch()
@@ -437,7 +437,7 @@ func (m *Manager) TransmitAPDU(channel int, apduHex string) (string, error) {
 	}
 	apduResp, ok := parseCGLA(resp)
 	if !ok {
-		return "", fmt.Errorf("解析 APDU 响应失败: %s", resp)
+		return "", errors.New("解析 APDU 响应失败")
 	}
 	if lease != nil {
 		lease.Touch()
@@ -523,7 +523,7 @@ func (m *Manager) TransmitBasicAPDU(apduHex string) (string, error) {
 	send := func(currentAPDUHex string) (string, error) {
 		apduBytes, err := hex.DecodeString(currentAPDUHex)
 		if err != nil {
-			return "", fmt.Errorf("APDU hex 解码失败: %w", err)
+			return "", errors.New("APDU hex 解码失败")
 		}
 		try := func(length int) (string, bool, error) {
 			cmd := fmt.Sprintf("AT+CSIM=%d,\"%s\"", length, currentAPDUHex)
@@ -533,7 +533,7 @@ func (m *Manager) TransmitBasicAPDU(apduHex string) (string, error) {
 			}
 			parsed, ok := parseCSIM(resp)
 			if !ok {
-				return "", false, fmt.Errorf("解析 CSIM 响应失败: %s", resp)
+				return "", false, errors.New("解析 CSIM 响应失败")
 			}
 			return parsed, false, nil
 		}
@@ -559,7 +559,7 @@ func (m *Manager) TransmitBasicAPDU(apduHex string) (string, error) {
 		if hexErr != nil {
 			return "", fmt.Errorf("CSIM 执行失败: hexlen_err=%v bytelen_err=%v", hexErr, byteErr)
 		}
-		return "", fmt.Errorf("CSIM 执行失败: hexlen_resp=%s bytelen_err=%v", parsed, byteErr)
+		return "", fmt.Errorf("CSIM 使用字节长度重试失败: %w", byteErr)
 	}
 
 	parsed, err := send(apduHex)
@@ -573,7 +573,7 @@ func followUpBasicAPDU(send func(string) (string, error), originalAPDUHex string
 	rspHex = strings.TrimSpace(rspHex)
 	rsp, err := hex.DecodeString(rspHex)
 	if err != nil {
-		return "", fmt.Errorf("APDU hex 解码失败: %w", err)
+		return "", errors.New("APDU 响应 hex 解码失败")
 	}
 	if len(rsp) < 2 || remaining <= 0 {
 		return rspHex, nil
@@ -592,10 +592,10 @@ func followUpBasicAPDU(send func(string) (string, error), originalAPDUHex string
 	case 0x6C:
 		original, err := hex.DecodeString(originalAPDUHex)
 		if err != nil {
-			return "", fmt.Errorf("APDU hex 解码失败: %w", err)
+			return "", errors.New("APDU hex 解码失败")
 		}
 		if len(original) < 5 {
-			return "", fmt.Errorf("APDU 收到 6C%02X 但原命令无 Le: %s", sw2, originalAPDUHex)
+			return "", fmt.Errorf("APDU 收到 6C%02X 但原命令无 Le", sw2)
 		}
 		original[len(original)-1] = sw2
 		nextAPDU := strings.ToLower(hex.EncodeToString(original))

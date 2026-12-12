@@ -186,6 +186,11 @@ func (s *Service) completeAcceptedClientInvite(
 		return errors.New("client INVITE final response 未解析")
 	}
 	dialog := s.promoteClientInviteDialog(handle, response.parsed)
+	if s.uses310280InitialACKProfile() && response.peer != nil {
+		dialog.mu.Lock()
+		dialog.initialACKPeer = response.peer
+		dialog.mu.Unlock()
+	}
 	handle.markDone(true)
 	handle.mu.Lock()
 	handle.dialog = dialog.client

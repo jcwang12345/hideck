@@ -183,7 +183,9 @@ func (s *Service) dispatchInboundSIPMessageWithPeer(
 			"warning", sipkit.FirstHeaderValue(parsed, "Warning", true),
 			"accept", sipkit.FirstHeaderValue(parsed, "Accept", true))
 		s.publishIMSEvent(s.buildIMSEventFromResponse(parsed))
-		s.transport.DeliverResponse(newSIPResponse(parsed))
+		response := newSIPResponse(parsed)
+		response.peer = peer
+		s.transport.DeliverResponse(response)
 		return nil
 	case *sip.Request:
 		s.inboundSIPParsedRequest.Add(1)

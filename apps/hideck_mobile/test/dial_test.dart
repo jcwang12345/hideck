@@ -728,7 +728,7 @@ void main() {
     final api = HideckApi(
       client: MockClient((request) async {
         expect(request.url.scheme, 'https');
-        expect(request.url.origin, 'https://vo.hisky.app');
+        expect(request.url.origin, HideckApi.server);
         expect(request.headers['authorization'], 'Bearer member-token');
         switch ((request.method, request.url.path)) {
           case ('GET', '/api/phone/dispatch-status'):

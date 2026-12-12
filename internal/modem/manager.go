@@ -1915,6 +1915,7 @@ func (m *Manager) executeAT(cmd string, timeout time.Duration, silent, highPrior
 		case <-req.errChan:
 		default:
 		}
+		req.cmd = ""
 		m.reqPool.Put(req)
 	}()
 

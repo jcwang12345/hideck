@@ -20,8 +20,9 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const terminalResourceInventoryOperation = "inventory.devices"
+const terminalResourceInventoryOperation = terminal.DeviceInventoryOperation
 const terminalInventoryTTL = 8 * time.Second
+const networkTerminalDirectVoiceEnv = "SKY_CARD_DIRECT_VOWIFI_TEST_TERMINALS"
 
 type terminalDeviceResource struct {
 	ID             string                            `json:"id"`
@@ -56,10 +57,11 @@ type terminalInventorySnapshot struct {
 }
 
 type terminalResourceCache struct {
-	hub        *terminal.Hub
-	mu         sync.RWMutex
-	byTerminal map[string]terminalInventorySnapshot
-	refresh    singleflight.Group
+	hub         *terminal.Hub
+	mu          sync.RWMutex
+	byTerminal  map[string]terminalInventorySnapshot
+	refresh     singleflight.Group
+	deviceLists terminalDeviceLists
 }
 
 func newTerminalResourceCache(hub *terminal.Hub) *terminalResourceCache {
@@ -131,6 +133,10 @@ func (c *terminalResourceCache) all(ctx context.Context) map[string]terminalDevi
 // snapshot reports whether every connected terminal supplied an inventory.
 // Routing may use partial results, but moving bindings requires a full view.
 func (c *terminalResourceCache) snapshot(ctx context.Context) (map[string]terminalDeviceResource, bool) {
+	return c.snapshotFiltered(ctx, nil)
+}
+
+func (c *terminalResourceCache) snapshotFiltered(ctx context.Context, skip func(terminal.Status) bool) (map[string]terminalDeviceResource, bool) {
 	result := make(map[string]terminalDeviceResource)
 	if c == nil {
 		return result, true
@@ -139,7 +145,7 @@ func (c *terminalResourceCache) snapshot(ctx context.Context) (map[string]termin
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	for _, status := range c.hub.List() {
-		if !status.Online {
+		if !status.Online || (skip != nil && skip(status)) {
 			continue
 		}
 		wg.Go(func() {
@@ -276,11 +282,16 @@ func cachedCardObservations(worker *device.Worker, observedAt time.Time) []resou
 // Dial authorization uses the profile captured in the central dispatch lease.
 func (s *Server) AuthorizeNetworkTerminalCall(ctx context.Context, req voicehost.BeginCallRequest) error {
 	d, ok := s.terminalDeviceResource(ctx, req.DeviceID)
-	if !ok || !d.Online || !d.VoiceBridge || d.Switching ||
-		!sameICCID(req.ExpectedICCID, d.ICCID) || d.Number == "" || d.Number != req.ExpectedSourceNumber || !s.uniqueNetworkTerminalSIM(ctx, req.DeviceID, d.ICCID) {
+	if !ok || s.IsCloudSIMVoiceDevice(req.DeviceID) || !s.networkTerminalDialMatches(ctx, req, d) {
 		return errors.New("远端设备未就绪或 SIM 号码已变化，请重新选择线路")
 	}
 	return s.pool.AuthorizeTerminalCall(ctx, req.Callee, d.ICCID, d.Number)
+}
+
+func (s *Server) networkTerminalDialMatches(ctx context.Context, req voicehost.BeginCallRequest, route terminalDeviceResource) bool {
+	return route.Online && route.VoiceBridge && !route.Switching &&
+		sameICCID(req.ExpectedICCID, route.ICCID) && route.Number != "" && route.Number == req.ExpectedSourceNumber &&
+		s.uniqueNetworkTerminalSIM(ctx, req.DeviceID, route.ICCID)
 }
 
 func (s *Server) NetworkTerminalDevice(deviceID string) bool {
@@ -298,9 +309,24 @@ func (s *Server) ResolveVoiceICCID(deviceID string) string {
 	return s.pool.CurrentICCIDForDevice(deviceID)
 }
 
+func (s *Server) ResolveVoicePhoneRegion(ctx context.Context, deviceID string) string {
+	if state, configured := s.cloudSIMVoice(deviceID); configured {
+		if region := device.PhoneNumberRegionForIMSI(state.Identity.IMSI); region != "" {
+			return region
+		}
+	}
+	if s.NetworkTerminalDevice(deviceID) {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		remote, _ := s.terminalDeviceResource(ctx, deviceID)
+		return device.PhoneNumberRegionForIMSI(remote.IMSI)
+	}
+	return s.phoneNumberRegion(deviceID)
+}
+
 func (s *Server) PreferNetworkTerminalG711(deviceID string) bool {
 	d, ok := s.terminalDeviceResource(context.Background(), deviceID)
-	return ok && d.PreferG711
+	return ok && s.projectCloudSIMVoice(d).PreferG711
 }
 
 func (s *Server) VoiceUsesProxy(deviceID string) bool {
@@ -308,7 +334,13 @@ func (s *Server) VoiceUsesProxy(deviceID string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		route, ok := s.terminalDeviceResource(ctx, deviceID)
-		return ok && networkTerminalVoiceRouteAllowed(deviceID, route, os.Getenv("SKY_CARD_DIRECT_VOWIFI_TEST_TERMINALS"))
+		if !ok {
+			return false
+		}
+		if state, configured := s.cloudSIMVoice(deviceID); configured {
+			return s.projectCloudSIMVoiceState(route, state).VoiceReady
+		}
+		return networkTerminalVoiceRouteAllowed(deviceID, route, os.Getenv(networkTerminalDirectVoiceEnv))
 	}
 	return s.pool.VoiceUsesProxy(deviceID)
 }
@@ -334,7 +366,8 @@ func networkTerminalVoiceRouteAllowed(deviceID string, route terminalDeviceResou
 
 func (s *Server) routingDevice(ctx context.Context, deviceID string) (terminalDeviceResource, bool) {
 	if s.NetworkTerminalDevice(deviceID) {
-		return s.terminalDeviceResource(ctx, deviceID)
+		route, ok := s.terminalDeviceResource(ctx, deviceID)
+		return s.projectCloudSIMVoice(route), ok
 	}
 	worker := s.pool.GetWorker(deviceID)
 	if worker == nil {
@@ -435,6 +468,7 @@ func (s *Server) uniqueNetworkTerminalSIM(ctx context.Context, deviceID, iccid s
 func (s *Server) listNetworkTerminalDevices(c *gin.Context) {
 	items := make([]gin.H, 0)
 	for id, remote := range s.terminalResources.all(c.Request.Context()) {
+		remote = s.projectCloudSIMVoice(remote)
 		if !remote.Online || !remote.VoiceBridge {
 			continue
 		}

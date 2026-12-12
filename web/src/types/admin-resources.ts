@@ -12,6 +12,7 @@ export type AuthUser = {
   permissions?: string[]
   enterprise_id?: string
   enterprise_role?: 'admin' | 'employee'
+  department_id?: string
 }
 
 export type AuthSession = {
@@ -129,7 +130,7 @@ export type ManagedUserResource = AuthUser & {
   last_login_at?: string
   active_call_count?: number
   pool_count?: number
-  plan?: { name: string; starts_on: string; number_count: number; pending: boolean }
+  plan?: { name: string; starts_on: string; number_count: number; pending: boolean; incoming_numbers?: string[] }
 }
 
 export type CallResourceType = 'device' | 'card' | 'profile' | 'number'

@@ -39,6 +39,39 @@ func TestServiceNotSupportedDoesNotTriggerRecovery(t *testing.T) {
 	}
 }
 
+func TestCardOnlyOperatingModeDoesNotAllocateMissingDMS(t *testing.T) {
+	m := newRecoveryTestManager()
+	m.cfg.SIMOnly = true
+	m.ensureDMSServiceHook = func() (*qmi.DMSService, error) {
+		t.Fatal("card-only mode must leave an unavailable DMS service alone")
+		return nil, nil
+	}
+	ctx := context.Background()
+	if _, err := m.GetOperatingMode(ctx); err == nil {
+		t.Fatal("expected unavailable DMS to fail the mode read")
+	}
+	if err := m.SetOperatingMode(ctx, qmi.ModePersistLow); err == nil {
+		t.Fatal("expected unavailable DMS to fail the mode write")
+	}
+}
+
+func TestCardOnlySIMIdentityUsesUIM(t *testing.T) {
+	m := newRecoveryTestManager()
+	m.cfg.SIMOnly = true
+	uimUnavailable := errors.New("UIM fixture unavailable")
+	m.ensureUIMServiceHook = func() (*qmi.UIMService, error) { return nil, uimUnavailable }
+	ctx := context.Background()
+	if _, err := m.GetIMSIStrictLive(ctx); !errors.Is(err, uimUnavailable) {
+		t.Fatalf("IMSI read must report the live UIM error: %v", err)
+	}
+	if _, err := m.GetICCIDStrictLive(ctx); !errors.Is(err, uimUnavailable) {
+		t.Fatalf("ICCID read must report the live UIM error: %v", err)
+	}
+	if _, err := m.GetSIMStatus(ctx); !errors.Is(err, uimUnavailable) {
+		t.Fatalf("SIM status must report the live UIM error: %v", err)
+	}
+}
+
 func recoverableQMIError(service uint8, msg uint16) error {
 	return &qmi.QMIError{
 		Service:   service,

@@ -77,7 +77,7 @@ export const useDevicesStore = defineStore('devices', () => {
     if (result.ok) {
       list.value = result.data.devices
       deviceLimit.value = result.data.deviceLimit
-      lastOkAt.value = Date.now()
+      if (!result.data.snapshotStale) lastOkAt.value = Date.now()
       error.value = null
     } else {
       error.value = result.error

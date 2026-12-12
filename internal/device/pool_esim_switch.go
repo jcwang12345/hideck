@@ -1099,6 +1099,10 @@ func (p *Pool) restoreRadioDataForSwitchSnapshot(deviceID string, worker *Worker
 	if worker != nil && worker.Backend != nil && resolvedBackendMode(worker.Config) == backend.BackendPCSC {
 		return
 	}
+	if p.IsTerminalSIMReserved(deviceID) {
+		p.enterAirplaneModeFromPolicy(worker, reason)
+		return
+	}
 	if p.keepLebaraUKRadioOffAfterSwitch(worker, snapshot, reason) {
 		return
 	}
@@ -1286,7 +1290,7 @@ func (p *Pool) handleESIMSwitchAfter(deviceID string, token uint64) {
 		return
 	}
 
-	allowPostSwitchRadioOnline := !snapshot.TargetLebaraCandidate && !snapshot.TargetClassifyFailed
+	allowPostSwitchRadioOnline := !p.IsTerminalSIMReserved(deviceID) && !snapshot.TargetLebaraCandidate && !snapshot.TargetClassifyFailed
 	if worker.Config.ESIMSwitch.RadioCycle && allowPostSwitchRadioOnline {
 		attachTimeout := time.Duration(worker.Config.ESIMSwitch.NASAttachTimeoutMS) * time.Millisecond
 		p.bringRadioOnlineAfterSwitch(deviceID, worker, snapshot, attachTimeout)

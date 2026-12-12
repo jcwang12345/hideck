@@ -17,8 +17,10 @@ func respondOutboundLimit(c businessContext, err error) bool {
 	if limited.RetryAfter > 0 {
 		c.Header("Retry-After", strconv.FormatInt(limited.RetrySeconds(), 10))
 	}
+	code := string(limited.Kind) + "_rate_limited"
+	noteOutboundAttemptFailure(c, code)
 	c.JSON(http.StatusTooManyRequests, gin.H{
-		"status": "error", "code": string(limited.Kind) + "_rate_limited",
+		"status": "error", "code": code,
 		"reason": limited.Reason, "message": limited.Error(),
 		"retry_after_seconds": limited.RetrySeconds(), "request_id": requestID(c),
 	})

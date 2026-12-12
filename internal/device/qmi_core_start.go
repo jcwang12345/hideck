@@ -61,7 +61,11 @@ func (p *Pool) startQMICoreWithStartupBudget(worker *Worker, reason string) erro
 	worker.markQMICoreStarting()
 	p.markQMILifecycleStarting(worker, reason)
 
-	result := runQMIStartCoreAttempt(p.ctx, worker.QMICore.StartCoreContext, qmiCoreStartupInlineBudget)
+	budget := qmiCoreStartupInlineBudget
+	if p.isCardOnlyQMI(worker) {
+		budget = 5 * time.Second
+	}
+	result := runQMIStartCoreAttempt(p.ctx, worker.QMICore.StartCoreContext, budget)
 	if result.err == nil {
 		cleanupWorkerStartupSIMAuthLogicalChannels(worker)
 		if _, resetErr := p.resetExistingQMIDataConnectionBeforePreference(worker, reason); resetErr != nil {
@@ -79,7 +83,7 @@ func (p *Pool) startQMICoreWithStartupBudget(worker *Worker, reason string) erro
 
 	logger.Warn(fmt.Sprintf("[%s] 启动 QMI Core 未就绪，转入后台重试", worker.ID),
 		"err", result.err,
-		"startup_budget", qmiCoreStartupInlineBudget.String())
+		"startup_budget", budget.String())
 	p.startQMICoreRetryLoop(worker)
 	return nil
 }

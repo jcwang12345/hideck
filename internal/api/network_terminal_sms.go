@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iniwex5/vowifi-go/runtimehost/messaging"
 	"github.com/yibaiba/hideck/internal/db"
 	"github.com/yibaiba/hideck/internal/device"
 	"github.com/yibaiba/hideck/internal/terminal"
@@ -49,7 +50,7 @@ func (s *Server) verifyTerminalSMS(ctx context.Context, selection smsSendSelecti
 		(selection.expectedIMSI != "" && selection.expectedIMSI != d.IMSI):
 		return d, &smsSendResolveError{http.StatusConflict, "sms_profile_inactive", "设备当前 SIM 与所选线路不一致"}
 	default:
-		return d, nil
+		return s.projectCloudSIMVoice(d), nil
 	}
 }
 
@@ -69,6 +70,9 @@ func (s *Server) sendTerminalSMS(ctx context.Context, selection smsSendSelection
 	d, conflict := s.verifyTerminalSMS(ctx, selection)
 	if conflict != nil {
 		return result, conflict
+	}
+	if s.IsCloudSIMVoiceDevice(d.ID) {
+		return s.sendCloudSIMSMS(ctx, d, gen, phone, message, opts)
 	}
 	body, err := json.Marshal(terminalSMSRequest{Phone: phone, Message: message, ICCID: d.ICCID, IMSI: d.IMSI, Options: opts})
 	if err != nil || len(body) > maxTerminalBody {
@@ -94,6 +98,46 @@ func (s *Server) sendTerminalSMS(ctx context.Context, selection smsSendSelection
 		logger.Warn("保存远端短信记录失败", "device", selection.remoteID, "error", err)
 	}
 	return result, nil
+}
+
+func (s *Server) sendCloudSIMSMS(ctx context.Context, route terminalDeviceResource, generation uint64, phone, message string, options smscodec.SubmitOptions) (terminalSMSResult, error) {
+	destination := device.NormalizeRoutedSMSDestination(phone, device.PhoneNumberRegionForIMSI(route.IMSI))
+	result := terminalSMSResult{Phone: phone, Destination: destination}
+	if s.cloudSIMSMSSend == nil {
+		return result, messaging.ErrSMSNotReady
+	}
+	owner := terminal.SIMIdentity{ICCID: route.ICCID, IMSI: route.IMSI}
+	outcome, err := s.cloudSIMSMSSend(ctx, route.ID, generation, owner, destination, message, options)
+	result.MessageID = outcome.MessageID
+	result.PartsTotal = outcome.PartsTotal
+	result.DeliveryState = outcome.DeliveryState
+	if outcome.MessageID != "" {
+		if delivery, lookupErr := db.GetSMSDeliveryStatus(outcome.MessageID); lookupErr == nil {
+			result.PartsConfirmed = delivery.Acks
+			result.DeliveryState = delivery.State
+		}
+	}
+	if err == nil {
+		// The IMS dispatcher records successful submissions and publishes inbox events.
+		result.Status = 2
+		return result, nil
+	}
+	if result.DeliveryState == db.SMSDeliveryStateUnknown || result.DeliveryState == db.SMSDeliveryStatePartialAck ||
+		result.PartsConfirmed > 0 || outcome.SIPCode >= 200 && outcome.SIPCode < 300 {
+		result.Status, result.SubmissionUnknown = db.SMSStatusSubmitUnconfirmed, true
+	} else if result.MessageID != "" {
+		result.Status = 3
+	}
+	if result.Status != 0 {
+		if saveErr := db.SaveSMSForIdentity(db.SMSRecord{
+			Identity: db.SMSIdentity{ICCID: owner.ICCID, IMSI: owner.IMSI}, LocalPhone: route.Number,
+			Sender: route.Number, Recipient: destination, Content: message,
+			Type: 2, Status: result.Status, Timestamp: time.Now(),
+		}); saveErr != nil {
+			logger.Warn("云端 IMS 短信结果入库失败", "device", route.ID, "err", saveErr)
+		}
+	}
+	return result, err
 }
 
 func (s *Server) handleTerminalSMSSubmit(ctx context.Context, req terminal.Request) terminal.Reply {
@@ -136,12 +180,16 @@ func (s *Server) respondTerminalSMS(c businessContext, selection smsSendSelectio
 	status, code, message := http.StatusOK, "ok", "短信已提交"
 	switch {
 	case result.SubmissionUnknown:
-		status, code, message = http.StatusAccepted, "uncertain", "远端短信提交结果未知，请勿重复发送整条"
+		status, code, message = http.StatusAccepted, "uncertain", "短信提交结果未知，请勿重复发送整条"
+	case errors.Is(err, messaging.ErrSMSNotReady):
+		status, code, message = http.StatusServiceUnavailable, "sms_ims_unavailable", "云端 IMS 短信尚未就绪"
+	case errors.Is(err, device.ErrSMSSelectorMismatch):
+		status, code, message = http.StatusConflict, "sms_profile_inactive", "设备当前 SIM 已变更"
 	case err != nil:
 		if respondOutboundLimit(c, err) {
 			return
 		}
-		status, code, message = http.StatusServiceUnavailable, "error", "远端插卡终端未能提交短信"
+		status, code, message = http.StatusServiceUnavailable, "error", "短信提交失败"
 	case result.Status != 2:
 		status, code, message = http.StatusBadGateway, "error", "远端线路发送短信失败"
 	}

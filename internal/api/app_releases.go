@@ -26,11 +26,12 @@ import (
 )
 
 const (
-	androidApplicationID = "com.ljazg.hideck.hideck_mobile"
-	maxAPKBytes          = 200 << 20
-	appAPKType           = "application/vnd.android.package-archive"
-	appAPKWriteTimeout   = 20 * time.Minute
-	appAPKCDNBaseEnv     = "SKY_CARD_APK_CDN_BASE_URL"
+	androidApplicationID      = "com.ljazg.hideck.hideck_mobile"
+	androidPilotApplicationID = androidApplicationID + ".cloudsim"
+	maxAPKBytes               = 200 << 20
+	appAPKType                = "application/vnd.android.package-archive"
+	appAPKWriteTimeout        = 20 * time.Minute
+	appAPKCDNBaseEnv          = "SKY_CARD_APK_CDN_BASE_URL"
 )
 
 var appReleaseID = regexp.MustCompile(`^[1-9][0-9]{0,9}-[0-9a-f]{64}$`)
@@ -159,7 +160,8 @@ func readAndroidAPKVersion(file io.ReaderAt, size int64) (string, int64, error) 
 		return "", 0, err
 	}
 	code, err := strconv.ParseInt(meta.VersionCode, 10, 32)
-	if err != nil || code <= 0 || meta.Package != androidApplicationID || meta.Split != "" || !appVersionName.MatchString(meta.VersionName) {
+	supportedPackage := meta.Package == androidApplicationID || meta.Package == androidPilotApplicationID
+	if err != nil || code <= 0 || !supportedPackage || meta.Split != "" || !appVersionName.MatchString(meta.VersionName) {
 		return "", 0, errors.New("invalid sky-card package or version")
 	}
 	return meta.VersionName, code, nil

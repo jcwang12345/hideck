@@ -202,6 +202,8 @@ func routeRegisteredBeforeMemberGuard(method, routePath string) bool {
 	switch key {
 	case memberRouteKey{http.MethodGet, "/api/docs"},
 		memberRouteKey{http.MethodGet, "/api/docs/assets/*filepath"},
+		memberRouteKey{http.MethodGet, "/api/auth/login-config"},
+		memberRouteKey{http.MethodPost, "/api/auth/web-login"},
 		memberRouteKey{http.MethodPost, "/api/auth/login"},
 		memberRouteKey{http.MethodPost, "/api/login"},
 		memberRouteKey{http.MethodPost, "/api/integrations/call-tasks/import"},

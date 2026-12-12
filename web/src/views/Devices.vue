@@ -844,7 +844,7 @@ async function fetchAll() {
     if (!listResult.ok) throw new Error(listResult.error.message)
     devices.value = listResult.data.devices as DeviceMgmtListItem[]
     railIdentitiesByTerminal.set(selectedTerminal.value, devices.value)
-    loadLastOkAt.value = Date.now()
+    if (!listResult.data.snapshotStale) loadLastOkAt.value = Date.now()
     applyRouteSelection()
 
     const selectableIds = devices.value
@@ -889,6 +889,8 @@ async function refreshListOnly() {
     if (!listResult.ok) throw new Error(listResult.error.message)
     devices.value = listResult.data.devices as DeviceMgmtListItem[]
     railIdentitiesByTerminal.set(selectedTerminal.value, devices.value)
+    loadError.value = null
+    if (!listResult.data.snapshotStale) loadLastOkAt.value = Date.now()
     // 自动刷新时如果当前选中的设备突然不在列表中，不要强行将其重置。
     // 这可以避免正在配置某设备时，因为网络或拔插一秒钟的掉线导致系统强制关闭当前配置并把页面顶上去拉回到第一项。
     if (!hasAutoSelected.value && !selectedId.value) {
@@ -1284,7 +1286,7 @@ function applyDiscoveredToAddConfig(d: DiscoveredDevice | null) {
 
 function selectDiscoveredForAdd(d: DiscoveredDevice) {
   if (d.degraded) {
-    ElMessage.warning(d.hardware_kind === 'pcsc' ? '读卡器内没有可用卡片' : '无法读取该设备 IMEI（可能控制口挂死），请执行 AT!RESET 或切换组态后重试')
+    ElMessage.warning(d.hardware_kind === 'pcsc' ? '读卡器内没有可用卡片' : '暂未验证到该设备的 IMEI，无法添加')
     return
   }
   const previousSuggestion = suggestedAddDeviceId(addSelected.value, managedDeviceIds.value)
@@ -1655,7 +1657,15 @@ usePollingScheduler(async () => {
               </div>
             </el-tab-pane>
             <el-tab-pane :label="t('devices.esim')" name="esim" lazy>
-              <DeviceEsimTab :key="selectedDevice.id" :terminal-id="selectedTerminal || undefined" :device-id="selectedDevice.id" :device-imei="selectedDevice.modem?.imei || ''" :is-active="activeTab === 'esim'" :device-online="selectedDevice.running === true" />
+              <DeviceEsimTab
+                :key="selectedDevice.id"
+                :terminal-id="selectedTerminal || undefined"
+                :device-id="selectedDevice.id"
+                :device-imei="selectedDevice.modem?.imei || ''"
+                :is-active="activeTab === 'esim'"
+                :device-online="selectedDevice.running === true"
+                :device-recovering="isRecoveryPhase(selectedDevice.lifecycle_phase)"
+              />
             </el-tab-pane>
             <el-tab-pane :label="t('devices.at')" name="at" lazy>
               <DeviceAtTab

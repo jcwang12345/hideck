@@ -89,14 +89,38 @@ type outboundSMSRequest struct {
 }
 
 func (p *Pool) authorizeSMS(ctx context.Context, request outboundSMSRequest) error {
-	if !outboundNumber.MatchString(strings.TrimSpace(request.To)) || strings.TrimSpace(request.Text) == "" {
-		return errors.New("短信号码或内容无效")
-	}
-	parts, _, err := smscodec.BuildSubmitTPDUsWithOptions(request.To, request.Text, request.Options)
+	parts, err := countOutboundSMSParts(request.To, request.Text, request.Options)
 	if err != nil {
 		return err
 	}
-	return p.consumeOutbound(ctx, request.Worker, outbound.Request{Kind: outbound.SMS, Units: len(parts)}, request.CheckOwner)
+	return p.consumeOutbound(ctx, request.Worker, outbound.Request{Kind: outbound.SMS, Units: parts}, request.CheckOwner)
+}
+
+func countOutboundSMSParts(to, message string, options smscodec.SubmitOptions) (int, error) {
+	if !outboundNumber.MatchString(strings.TrimSpace(to)) || strings.TrimSpace(message) == "" {
+		return 0, errors.New("短信号码或内容无效")
+	}
+	parts, _, err := smscodec.BuildSubmitTPDUsWithOptions(to, message, options)
+	return len(parts), err
+}
+
+// AuthorizeTerminalSMS charges the same per-card and per-segment limits as a
+// local worker. The caller must have verified the terminal's current card.
+func (p *Pool) AuthorizeTerminalSMS(ctx context.Context, iccid, destination, text string, options smscodec.SubmitOptions) error {
+	parts, err := countOutboundSMSParts(destination, text, options)
+	if err != nil {
+		return err
+	}
+	iccid = db.CanonicalICCID(iccid)
+	if iccid == "" {
+		return ErrSMSIdentityUnknown
+	}
+	p.outboundMu.RLock()
+	defer p.outboundMu.RUnlock()
+	if p.outboundLimiter == nil {
+		return ErrOutboundLimiterUnavailable
+	}
+	return p.outboundLimiter.Consume(ctx, outbound.Request{Kind: outbound.SMS, Units: parts, ICCID: iccid})
 }
 
 // A queued operation must not spend one SIM's budget on another.
@@ -182,6 +206,9 @@ func (p *Pool) AuthorizeTerminalCall(ctx context.Context, destination, iccid, so
 func (p *Pool) GuardTerminalDial(ctx context.Context, deviceID, iccid string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if p.IsTerminalSIMReserved(deviceID) {
+		return nil, ErrTerminalSIMReserved
 	}
 	worker := p.GetWorker(deviceID)
 	release, err := p.acquireOutboundOperation(worker)

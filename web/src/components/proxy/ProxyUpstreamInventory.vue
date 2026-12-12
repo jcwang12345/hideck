@@ -35,7 +35,7 @@ defineEmits<{
     kicker="ROAMING PROXY INVENTORY"
     :loading="loading"
     :refreshing="refreshing"
-    subtitle="通话必须经过代理，优先尝试 SIM 归属国家的出口。HTTPS 测得的出口地区用于排序，通话是否可用以运营商隧道为准。"
+    subtitle="由当前服务器使用并检测，优先选择 SIM 归属国家的出口。通话是否可用以运营商隧道为准。"
     title="漫游前置代理"
     title-id="upstream-inventory-title"
     tone="communication"

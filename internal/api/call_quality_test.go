@@ -71,6 +71,20 @@ func TestCallQualityEnterpriseScopePlaybackAndReview(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(env.server.voiceRecordingDirectory, call.RecordingName), []byte("test-audio"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	path := "/api/call-quality/calls/sample"
+	for _, endpoint := range []string{"/api/call-quality/calls", path} {
+		if value := request("manager", http.MethodGet, endpoint, "", 200); !strings.Contains(value, `"state":"waiting_terminal"`) {
+			t.Fatalf("expected waiting terminal, got %s", value)
+		}
+	}
+	if err := database.Model(&callquality.Job{}).Where("call_id = ?", call.CallID).
+		Updates(map[string]any{"failure": "测试录音下载失败", "next_run": now.Add(time.Minute)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if value := request("manager", http.MethodGet, path, "", 200); !strings.Contains(value, `"state":"retry"`) ||
+		!strings.Contains(value, `"next_at"`) {
+		t.Fatalf("expected retry time and status, got %s", value)
+	}
 	request("manager", http.MethodPut, "/api/call-quality/rules", `{"name":"Terms","kind":"forbidden","direction":"outbound","phrases":["guaranteed"],"enabled":true}`, 400)
 	request("manager", http.MethodPut, "/api/call-quality/rules", `{"name":"Terms","kind":"forbidden","direction":"outbound","phrases":["guaranteed"],"user_ids":["other-id"],"enabled":true}`, 400)
 	body := request("manager", http.MethodPut, "/api/call-quality/rules", `{"name":"Terms","kind":"forbidden","direction":"outbound","phrases":["guaranteed"],"user_ids":["employee-id"],"enabled":true}`, 200)
@@ -104,7 +118,6 @@ func TestCallQualityEnterpriseScopePlaybackAndReview(t *testing.T) {
 	if err := database.Model(&callquality.Job{}).Where("call_id = ?", call.CallID).Updates(map[string]any{"status": "ready", "findings": findings}).Error; err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/call-quality/calls/sample"
 	request("outsider", http.MethodGet, path, "", 404)
 	request("employee", http.MethodGet, path+"/audio", "", 403)
 	request("admin", http.MethodGet, path, "", 404)
